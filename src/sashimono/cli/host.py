@@ -46,6 +46,7 @@ from sashimono.core.model import (
     ProjectSettings,
     SceneId,
 )
+from sashimono.core.model_scope import ModelScope, set_scope_source
 from sashimono.core.reframe import ReframeStyle
 from sashimono.core.seams import SeamStyle
 from sashimono.core.search import SceneNote
@@ -116,6 +117,10 @@ class HeadlessHost:
         self._cache = cache if cache is not None else CacheStore()
         #: 読んだ波形（素材, 音の番号） 1 回のコマンドの中で同じ素材を 2 度読まない
         self._waveforms: dict[tuple[MediaId, int | None], Waveform] = {}
+        # 外の AI が置いたモデルの MTL と絵を、描く時（絵を見る道具）も作品のフォルダの中の物だけ
+        # 読ませる 素材ライブラリは画面と違って持たない（:attr:`material_library` が空）ので、
+        # 作品のフォルダだけ 置かないと、何も読めず灰色になる
+        set_scope_source(lambda: ModelScope.of(self._path, (), ()))
 
     # --- 作品と履歴 ---
 

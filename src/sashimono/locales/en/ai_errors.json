@@ -73,6 +73,8 @@
     "アプリの中の AI アシスタントが作業中です {seconds}待っても終わらなかったので、編集していません 終わってから頼み直してください": "The in-app AI assistant is working. It didn't finish after waiting {seconds}, so nothing was edited. Ask again after it finishes",
     "オブジェクトのファイルが、作品のフォルダとエクスプローラーに登録したフォルダの外の素材を指しているので、読み込みません: {written}": "The object file points to media outside the project folder and the folders registered in the explorer, so it isn't loaded: {written}",
     "外の AI からは、ファイルの場所をドライブから書いた絶対の場所で渡してください: {text}": "From an external AI, pass file locations as absolute paths including the drive: {text}",
+    "外の AI からは、開いていない本編のモデルファイルは変えられません": "From an external AI, model files in the main timeline cannot be changed while it is not open",
+    "番号の重なるモデルファイルがある作品は、外の AI から変えられません": "A project with model files sharing an ID cannot be changed by an external AI",
     "外の AI との接続が切れたので、編集していません": "The connection to the external AI was lost, so nothing was edited",
     "待つ間に作品が変わった（別の編集か取り消しが入った）ので、編集していません 今の作品を読み直してから頼み直してください": "The project changed while waiting (another edit or an undo happened), so nothing was edited. Re-read the current project and ask again",
     "待つ間に別の作品が開かれた（か新しい作品を作った）ので、編集していません 今の作品を読み直してから頼み直してください": "Another project was opened (or a new one created) while waiting, so nothing was edited. Re-read the current project and ask again",

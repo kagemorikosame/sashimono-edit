@@ -35,7 +35,7 @@ from sashimono.compat.aviutl.aup2 import (
 from sashimono.compat.aviutl.catalog import KIND_LABELS
 from sashimono.compat.aviutl.custom_object import custom_object_script
 from sashimono.compat.aviutl.exo import ExoFile, ExoObject, load_exo
-from sashimono.compat.aviutl.mapping import map_exo, media_paths
+from sashimono.compat.aviutl.mapping import map_exo, media_paths, model_paths
 from sashimono.compat.aviutl.motion import bake_budget, retimed_line
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 from sashimono.compat.catalog import MediaPlan, Probe, gather_media, place
@@ -416,12 +416,34 @@ def exo_media(exo: ExoFile, source: Path, probe: Probe, project: Project) -> Exo
     )
 
 
+#: 見つからなかったモデルファイルの記録 書いたパスのまま置くので、後から付け替えられる
+MISSING_MODEL = "見つからないモデルファイル（書かれたパスのまま置いた）"
+
+
+def model_files(exo: ExoFile, source: Path, log: CompatibilityReport) -> dict[str, str]:
+    """モデルファイルが書いたパスを、素材と同じ順（:func:`_exo_candidates`）で読み込み元のフォルダから
+    解く 見つかった物だけ解いたパスへの対応に入れ、見つからない物は記録して書いたパスのまま残す
+
+    相対のままだと描く側が作業中のフォルダから開き、隣の ``models`` に置いたモデルが見えない
+    見つからない物を黙って置くと、モデルが出ない訳を追えない（#654 の CodeRabbit）
+    """
+    found: dict[str, str] = {}
+    for raw in model_paths(exo):
+        path = next((c for c in _exo_candidates(raw, source) if c.is_file()), None)
+        if path is None:
+            log.note_missing(MISSING_MODEL)
+            continue
+        found[raw] = str(path.absolute())
+    return found
+
+
 def exo_commands(
     exo: ExoFile, source: Path, project: Project, probe: Probe
 ) -> tuple[ExoMedia, list[Command]]:
     """``.exo`` を置くコマンド（素材の登録を頭に足した物）と、読んだ素材 置ける物が無ければ空"""
     found = exo_media(exo, source, probe, project)
-    commands = map_exo(exo, project, media=found.ids, items=found.items)
+    files = model_files(exo, source, global_report)
+    commands = map_exo(exo, project, media=found.ids, items=found.items, files=files)
     if not commands:
         return found, []
     return found, [*found.commands, *commands]
@@ -458,6 +480,7 @@ def aup2_commands(
         objects=tuple(obj for scene in scenes for obj in scene.objects), generation=2
     )
     found = exo_media(everything, source, probe, project)
+    files = model_files(everything, source, log)
 
     referenced = {
         obj.content.integer("シーン", 0)
@@ -479,7 +502,7 @@ def aup2_commands(
     # 全部のシーンで焼くキーフレームを 1 つの枠に収める シーンごとの枠では、シーンが多いと
     # 合わせた量が保存の上限を越えうる（PR #647 の CodeRabbit の指摘）
     with bake_budget():
-        placed = _placed_scenes(inner, scenes, project, found, made, log)
+        placed = _placed_scenes(inner, scenes, project, found, made, log, files)
     if not any(isinstance(_inner_command(command), AddClip) for command in placed):
         return found, []
     return found, [*found.commands, *added, *placed]
@@ -492,6 +515,7 @@ def _placed_scenes(
     found: ExoMedia,
     made: dict[int, SceneId],
     log: CompatibilityReport,
+    files: dict[str, str],
 ) -> list[Command]:
     """シーンの中とルートのシーンを置くコマンド :func:`aup2_commands` から"""
     placed: list[Command] = []
@@ -506,6 +530,7 @@ def _placed_scenes(
             report=log,
             scenes=made,
             layer_settings=scene.layers,
+            files=files,
         )
         placed += [InScene(created.id, command) for command in commands]
     root = next((scene for scene in scenes if scene.is_root), None)
@@ -518,6 +543,7 @@ def _placed_scenes(
             report=log,
             scenes=made,
             layer_settings=root.layers,
+            files=files,
         )
     return placed
 

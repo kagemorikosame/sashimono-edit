@@ -124,6 +124,40 @@ def test_a_directional_light_casts_a_shadow(
     assert abs(_at(shaded, 230, 40)[0] - _at(lit, 230, 40)[0]) <= 4
 
 
+def test_a_clear_model_casts_no_shadow(
+    gl_context: OffscreenGLContext, white: MediaItem, tmp_path: Path
+) -> None:
+    # 不透明度 0 のモデルは影も落とさない 影が絵の濃さだけを見ると、見えないモデルの影が奥の板に
+    # 落ちる（#654 の CodeRabbit）
+    from sashimono.core.model import GeneratedSource
+    from sashimono.effects.sources import MODEL
+    from tests.engine.test_camera_render import _placed
+
+    obj = tmp_path / "板.obj"
+    obj.write_text(
+        "v -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\nvn 0 0 -1\nf 1//1 2//1 3//1 4//1\n",
+        encoding="utf-8",
+    )
+    source = GeneratedSource(kind=MODEL.kind, params={**MODEL.default_params(), "file": str(obj)})
+
+    def scene(opacity: float, shadow: bool) -> np.ndarray:
+        camera = _with(
+            _camera(), _effect("light_directional", brightness=50.0, longitude=30.0, shadow=shadow)
+        )
+        back = _object(white, scale=1000.0, pos_z=300.0)
+        model = replace(
+            _placed(Clip(timeline_start=0, duration=10, source=source), pos_z=-100.0),
+            opacity=AnimatedValue(opacity),
+        )
+        return _render(gl_context, (white,), camera, back, model)
+
+    # 影の付く場面で、見えるモデルは影を落とす（試験が影を見ている事の確かめ）
+    lit, shaded = scene(1.0, False), scene(1.0, True)
+    assert (np.abs(shaded - lit)[:, :, :3].max(axis=2) > 40).sum() > 50
+    hidden_lit, hidden_shaded = scene(0.0, False), scene(0.0, True)
+    assert (np.abs(hidden_shaded - hidden_lit)[:, :, :3].max(axis=2) > 40).sum() == 0
+
+
 def test_cull_hides_the_back_side(gl_context: OffscreenGLContext, red: MediaItem) -> None:
     # 壊れると、裏面を表示しないを入れても裏を向いた板が見える
     back = _object(red, scale=200.0, rotation_y=150.0)
@@ -155,6 +189,34 @@ def test_depth_blur_softens_far_planes(gl_context: OffscreenGLContext, red: Medi
 
     # 焦点（目標）から離れた板の縁は、ぼけて中間の濃さの画素が増える
     assert edge(20.0) > edge(0.0) + 6
+
+
+def test_a_strong_depth_blur_does_not_leave_a_sharp_picture(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 等倍・深度ぼけ 100・焦点 1024（既定のカメラ）・板の奥行き 100（カメラから 100 手前の所）
+    # ぼけの半径は 3.66 × 100 × 924 / 100 で 3000 画素を超え、拾う半径（256）より大きい 重みに
+    # 使う半径を抑えないと、届く重みがわずかで元の画素が 99% 残り、板がくっきり出る（#653 の Codex）
+    near = _object(red, scale=15.0, pos_z=-924.0)
+    sharp = _render(gl_context, (red,), _camera(), near)
+    blurred = _render(gl_context, (red,), _camera(depth_blur=100.0), near)
+    # 板（画面で約 60 画素）は、ぼけなければ真ん中が赤い ぼければ 512 画素の円へ広がって薄い
+    assert _at(sharp, 160, 90)[0] > 200
+    assert _at(blurred, 160, 90)[0] < 128
+
+
+def test_depth_blur_reaches_a_cube_centred_on_the_focus(
+    gl_context: OffscreenGLContext, red: MediaItem
+) -> None:
+    # 中心が焦点（既定のカメラで奥行き 1024）にある立方体でも、手前の面は焦点から外れてぼける
+    # 中心の奥行きだけで半径を決めると 0 になり、深度ぼけそのものを飛ばす（#654 の CodeRabbit）
+    def edge(blur: float) -> int:
+        cube = _with(_object(red, scale=100.0), _effect("shape_cube_3d", size=60.0))
+        seen = _render(gl_context, (red,), _camera(depth_blur=blur), cube)
+        row = seen[90, :, 0]
+        return int(((row > 20) & (row < 235)).sum())
+
+    assert edge(100.0) > edge(0.0) + 6
 
 
 def test_depth_blur_reaches_translucent_planes(

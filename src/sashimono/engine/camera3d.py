@@ -324,8 +324,12 @@ def _transform_matrix(
     frame: int,
     box: tuple[float, float, float, float] | None,
     origin: tuple[float, float] | None = None,
+    *,
+    solid: bool = False,
 ) -> np.ndarray:
     """変形 1 つを 4x4 の行列へ 板の上の点（Y 下向き 画面の中央が原点）を空間へ
+
+    ``solid`` なら奥行きにも全体の拡大を掛ける（立方体・球体・簡易変形・小物・モデル）
 
     シェーダ（``_TRANSFORM``）と同じ値の意味で、支点を引く → 拡大 → 回す → 支点と位置を足す
     ``box`` は絵が置かれた範囲（左・上・右・下 同じ座標 ``u_object`` 領域拡張で広がる） 中央や
@@ -355,7 +359,11 @@ def _transform_matrix(
         [
             max(read("scale_x", 100.0) / 100.0, 0.0001) * whole,
             max(read("scale_y", 100.0) / 100.0, 0.0001) * whole,
-            1.0,
+            # 立体の奥行きは全体の拡大だけを掛ける 立方体や球体は拡大率どおりに縮む（AviUtl2 で
+            # 拡大率 50 の立方体が奥行きも半分になった） 板は 1 のまま 板にも掛けると、中心 Z を
+            # 持つ板の支点の奥行きまで縮み、中心 Z 100・拡大率 50 の板が 50 奥へずれて小さく写る
+            # （#654 の CodeRabbit）
+            whole if solid else 1.0,
         ]
     )
     manner = params.get("manner")
@@ -402,8 +410,12 @@ def plane_pose(
     frame: int,
     box: tuple[float, float, float, float] | None = None,
     mirror: tuple[float, float, float, float] | None = None,
+    *,
+    solid: bool = False,
 ) -> np.ndarray:
     """固定の変形の並び（グループ制御の物を含む 近い物から）を 1 つの 4x4 にまとめる
+
+    ``solid`` は奥行きを持つ立体を置く時（:func:`_transform_matrix`）
 
     1 つ目がクリップ自身の変形で、後ろほど外側（グループ制御）から掛かる
     ``box`` はエフェクトを掛ける前の入れ物で、原点を選ぶ支点（その中央 ``u_origin``）を決める
@@ -418,7 +430,7 @@ def plane_pose(
         step = (
             _flip_matrix(effect.params, grown)
             if effect.kind == _FLIP
-            else _transform_matrix(effect.params, frame, grown, origin)
+            else _transform_matrix(effect.params, frame, grown, origin, solid=solid)
         )
         pose = step @ pose
     return pose

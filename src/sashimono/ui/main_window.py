@@ -243,6 +243,7 @@ from sashimono.core.model import (
     TrackId,
     heard_stream,
 )
+from sashimono.core.model_scope import ModelScope, set_scope_source
 from sashimono.core.reframe import CENTER, ReframeError, ReframeStyle
 from sashimono.core.relink import RelinkMedia, missing_media, moved_media
 from sashimono.core.seams import (
@@ -285,6 +286,7 @@ from sashimono.engine.checks.scan import LOUDNESS
 from sashimono.engine.decode import ProbeError, forget_probe, probe_media
 from sashimono.engine.decode.batch import ProbeBatch
 from sashimono.engine.encode import BitrateChoice, build_settings, chosen_range, export_target
+from sashimono.engine.encode.export_job import ScopeGuard
 from sashimono.engine.gpu import opengl_usable
 from sashimono.engine.package.archive import (
     PACKAGE_SUFFIX,
@@ -607,6 +609,15 @@ def _copy_note(path: Path, copy: Path | None) -> str:
     )
 
 
+def _scope_of(path: Path | None, preferences: Preferences) -> ModelScope:
+    """作品の場所と設定から、外の AI に使わせてよい場所を作る"""
+    return ModelScope.of(
+        path,
+        ((folder.path, folder.category) for folder in preferences.explorer_folders),
+        preferences.explorer_ai_categories,
+    )
+
+
 class MainWindow(QMainWindow):
     """編集画面"""
 
@@ -716,6 +727,16 @@ class MainWindow(QMainWindow):
         )
         set_user_shader_setting(self._preferences.aviutl_user_pixelshader)
         set_field_lua_allowed(self._preferences.ai_field_lua)
+        # 外の AI が置いたモデルの MTL と絵を描く時に読んでよい場所は、外の AI の見張りと同じ範囲
+        # （作品のフォルダと、素材ライブラリの AI に使わせる分類）で決める 描く側は作品の場所も
+        # 登録も知らないので、今の値を返す物を渡す 窓を掴み続けないよう弱い参照で持つ
+        window = weakref.ref(self)
+
+        def model_scope() -> ModelScope:
+            alive = window()
+            return alive.model_scope() if alive is not None else ModelScope()
+
+        set_scope_source(model_scope)
         #: プレビュー用の控えを作る係 **書き出しには渡さない**
         #: 渡すと、画面では気付かないまま低解像度の絵が最終出力に入る
         self._proxies = ProxyBuilder(
@@ -1760,6 +1781,10 @@ class MainWindow(QMainWindow):
             set_field_lua_allowed(preferences.ai_field_lua)
             # 許す設定は作品の止める値より上で効く AI が開いた作品の欄の Lua を走らせるか
             # 止めるかが替わり、絵が変わる
+            self._preview.refresh_all()
+        if _scope_of(self._path, previous) != _scope_of(self._path, preferences):
+            # 外の AI が置いたモデルの MTL と絵を読む範囲が変わった 描いてある絵は前の範囲の物
+            # なので描き直す（#654 の CodeRabbit）
             self._preview.refresh_all()
         self._request_all_proxies()
         self._apply_auto_quality()
@@ -3050,7 +3075,11 @@ class MainWindow(QMainWindow):
 
     def _on_explorer_folders(self, folders: tuple[LibraryFolder, ...]) -> None:
         """エクスプローラーで登録を変えた 設定に覚え、次に開いたときも同じ登録にする"""
+        before = self.model_scope()
         self._remember_preferences(replace(self._preferences, explorer_folders=tuple(folders)))
+        if self.model_scope() != before:
+            # 外の AI が置いたモデルの MTL と絵を読む範囲が変わった 前の範囲で描いた絵を捨てる
+            self._preview.refresh_all()
 
     def _place_explorer_files(self, paths: list[Path]) -> None:
         """エクスプローラーの〔タイムラインへ〕 読み込んで再生位置へ置く
@@ -4194,6 +4223,17 @@ class MainWindow(QMainWindow):
                 default=default,
                 error=exc,
             )
+        if made is not None and made.private:
+            # 元の作品を読めた人がいたのに、棚の許しとの重なりで控えを保存した人だけが読める形に
+            # なった 置けた事は戻せる事を意味しない 黙ると、戻す人が別の人の時に読めない控えしか
+            # 無いと後で分かる
+            # （#654 の CodeRabbit の講評）
+            note += tr(
+                "（バックアップの置き場 {place} の許しと作品の権限の重なりで、控えは自分だけが"
+                "読める形になった 戻す人が別の人なら読めないので、置き場の権限を確かめてください"
+                " 共有の読む許しがある古い控えは消していない）",
+                place=made.shelf.path,
+            )
         if most == 0:
             # 入れ替えるのは控えを書けた時だけ、書いた棚（控えの親）を 書けなかった（前の作品が
             # 無い）のに入れ替えると、新しい控えが無いまま古い控えを 1 本消す 棚を書く先から
@@ -4207,7 +4247,7 @@ class MainWindow(QMainWindow):
             if backed is not None and made is not None:
                 backed.append(made)
             return note
-        return note + self._backups_settled(stuck)
+        return note + self._backups_settled(stuck, private=made is not None and made.private)
 
     def _settle_backups(self, target: Path, made: MadeBackup) -> str:
         """本体を置けた後に、控えを書いた棚の古い控えを入れ替え（1 本まで）、容量の上限を整理する
@@ -4227,16 +4267,24 @@ class MainWindow(QMainWindow):
                     most=1,
                     failed=stuck,
                     shelf=made.shelf,
+                    private=made.private,
                 )
             except OSError as exc:
                 return tr("（古いバックアップを入れ替えられなかった: {error}）", error=exc)
-        return self._backups_settled(stuck)
+        return self._backups_settled(stuck, private=made.private)
 
-    def _backups_settled(self, stuck: list[Path]) -> str:
-        """控えの入れ替えの後に知らせる言葉 消せなかった控えと、上限を超えて片付けた物"""
+    def _backups_settled(self, stuck: list[Path], *, private: bool = False) -> str:
+        """控えの入れ替えの後に知らせる言葉 消せなかった控えと、上限を超えて片付けた物
+
+        ``private`` は今回の控えを持ち主だけで置いた時 その保存では容量の上限の整理もしない
+        古い順に消すと、戻す人が読める最後の世代を、知らせを見て棚を直す前に失う（#654 の
+        CodeRabbit の講評） 次に読める形で置けた保存で整理する
+        """
         note = ""
         if stuck:
             note += tr("（古いバックアップ {count} 本は消せなかったので残した）", count=len(stuck))
+        if private:
+            return note
         # 控えを足したぶん上限を超えうる 超えたら古い物から片付けて、何を消したかを添える
         trimmed = self._trim_state()
         return f"{note}（{trimmed}）" if trimmed else note
@@ -4256,18 +4304,32 @@ class MainWindow(QMainWindow):
         previous = self._path
         if not self._claim(Path(name)):
             return False
+        scope = self.model_scope()
         self._path = Path(name)
-        saved = self.save_project()
-        if not saved:
-            # 元の名前へ戻すのは、元の錠を取り直せたときだけ 取れないまま戻すと、
-            # 錠は新しい名前、保存先は元の名前、と食い違う
-            if previous is None:
-                self._release_lock()
-                self._path = None
-            elif self._claim(previous):
-                self._path = previous
+        try:
+            saved = self.save_project()
+            if not saved:
+                # 元の名前へ戻すのは、元の錠を取り直せたときだけ 取れないまま戻すと、
+                # 錠は新しい名前、保存先は元の名前、と食い違う
+                if previous is None:
+                    self._release_lock()
+                    self._path = None
+                elif self._claim(previous):
+                    self._path = previous
+        finally:
+            self._redraw_if_scope_changed(scope)
         self._update_title()
         return saved
+
+    def _redraw_if_scope_changed(self, before: ModelScope) -> None:
+        """作品の場所が変わって外の AI に使わせてよい場所が変わったら、プレビューを描き直す
+
+        作品のフォルダも範囲に入る 保存先を変えても描き直さないと、前の範囲で読んだ（読まな
+        かった）外の AI のモデルの材質のまま描き続ける（#654 の CodeRabbit） 戻した時も最後の
+        場所で比べる
+        """
+        if self.model_scope() != before:
+            self._preview.refresh_all()
 
     def _claim(self, path: Path, *, ask: bool = True) -> bool:
         """このファイルを開いている窓はここ、と錠で示す 別の窓が開いていれば尋ねる
@@ -4856,6 +4918,12 @@ class MainWindow(QMainWindow):
         （:func:`~sashimono.ai.safety.pinned` AI の書き出し #327 と同じ）
         """
         scratch = userdirs.cache_root() / "package-scratch"
+        # 外の AI が置いたモデルの MTL と絵は、描く側と同じ範囲で収める 書き出しの途中で設定を
+        # 変えても、始めた時の範囲で最後まで決める（裏のスレッドから設定を読まない）
+        scope = self.model_scope()
+        # 作り始めた後に外の AI の素材の許しを取り消されたら、収めたまま置かない（書き出しと同じ
+        # 見張り :class:`ScopeGuard`）
+        guard = ScopeGuard()
 
         def work(progress: Callable[[float, str], None], cancelled: Callable[[], bool]) -> object:
             def write(path: Path) -> PackResult:
@@ -4867,6 +4935,8 @@ class MainWindow(QMainWindow):
                     progress=progress,
                     cancelled=cancelled,
                     expect=expect,
+                    scope=scope,
+                    guard=guard,
                 )
 
             if check is None:
@@ -4921,6 +4991,7 @@ class MainWindow(QMainWindow):
                 *result.whole_instead,
                 *result.missing_files,
                 *result.unused_media,
+                *result.withheld_model_files,
             )
             job.note(summary)
             if not job.by_assistant:
@@ -5986,6 +6057,10 @@ class MainWindow(QMainWindow):
     def direction_taste(self) -> DirectionTaste:
         return self._preferences.direction_taste
 
+    def model_scope(self) -> ModelScope:
+        """外の AI に使わせてよい場所の今の値（:mod:`sashimono.core.model_scope`）"""
+        return _scope_of(self._path, self._preferences)
+
     @property
     def material_library(self) -> MaterialLibrary:
         preferences = self._preferences
@@ -6813,6 +6888,14 @@ class MainWindow(QMainWindow):
         聞くことになり、「変更を自動で承認」で席を外した人の前で止まる 断るときは
         :class:`ToolError` で AI に理由を返す
         """
+        scope = self.model_scope()
+        try:
+            return self._write_project(path, adopt=adopt, expect=expect)
+        finally:
+            self._redraw_if_scope_changed(scope)
+
+    def _write_project(self, path: Path, *, adopt: bool, expect: Expected) -> str:
+        """:meth:`write_project` の中身"""
         previous = self._path
         previous_lock = self._project_lock
         if adopt and path != previous:

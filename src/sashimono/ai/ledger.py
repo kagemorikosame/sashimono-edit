@@ -493,6 +493,8 @@ LEDGER: tuple[Entry, ...] = (
     same("タイムラインの右クリック/追加/フィルタ", "add_filter"),
     same("タイムラインの右クリック/追加/グループ制御", "add_group_control"),
     same("タイムラインの右クリック/追加/カメラ制御", "add_camera_control"),
+    same("タイムラインの右クリック/追加/ランダム小物配置", "add_random_props"),
+    same("タイムラインの右クリック/追加/モデルファイル", "add_model_file"),
     same("タイムラインの右クリック/追加/風景/*", "add_scenery", note="kind で種類を選ぶ"),
     same(
         "タイムラインの右クリック/追加/カスタムオブジェクト/*",

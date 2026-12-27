@@ -12,7 +12,8 @@ import os
 import stat
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -55,6 +56,239 @@ from sashimono.ui.workspace import (
     Preferences,
     PreferenceStore,
 )
+
+
+def _inherited_flags(acl: bytes) -> list[bool]:
+    """DACL（ACL の頭から）の許しごとに、親から受け継いだ印（``INHERITED_ACE``）があるか"""
+    count = int.from_bytes(acl[4:6], "little")
+    position = 8
+    found: list[bool] = []
+    for _ in range(count):
+        found.append(bool(acl[position + 1] & 0x10))
+        position += int.from_bytes(acl[position + 2 : position + 4], "little")
+    return found
+
+
+def _placed_like_the_app(shelf: Path, name: str, data: bytes) -> None:
+    """棚 ``shelf`` に、アプリが新しく置く控えと同じ作り方で ``name`` を置く
+
+    一時の物は棚の許しを受け継がない形で作り、置いた後に Windows は棚の許しを受け継ぎ直す
+    （:meth:`~sashimono.core.io.folder_pin.Folder.place_inherited`）
+    """
+    temporary = f".{name}.copying"
+    with folder_pin.folder_of(shelf, steady=True) as held:
+        with held.create_unshared(temporary, temporary + ".private") as writer:
+            writer.write(data)
+        found = held.stat(temporary)
+        if sys.platform == "win32":
+            held.place_inherited(temporary, name, (found.device, found.inode))
+        else:
+            held.rename(temporary, name, replace=False)
+
+
+def _inherit_nothing(folder: Path) -> None:
+    """``folder`` の DACL を、持ち主だけに許し中の物へ何も受け継がせない形にする（Windows）
+
+    icacls で受け継ぎを外すだけだと、元から明示で付いていた受け継がせる許し（CI の作業の
+    フォルダにある）が残る SDDL で DACL を丸ごと置き換える
+    """
+    if sys.platform != "win32":
+        pytest.skip("Windows の DACL の話")
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    descriptor = ctypes.c_void_p()
+    convert = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+    ]
+    # 持ち主の権利（OW）だけを、受け継がせない印で許し、親からも受け継がない（P）
+    assert convert("D:P(A;;FA;;;OW)", 1, ctypes.byref(descriptor), None), ctypes.get_last_error()
+    try:
+        put = advapi32.SetFileSecurityW
+        put.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
+        # DACL_SECURITY_INFORMATION と PROTECTED_DACL_SECURITY_INFORMATION
+        assert put(str(folder), 0x4 | 0x80000000, descriptor), ctypes.get_last_error()
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+#: /proc を覆った中で控えを置く 引数は棚・受け継いだと返るべきか（1 か 0）・umask（省ける）
+_PLACE_A_BACKUP = """
+import os
+import sys
+from pathlib import Path
+
+from sashimono.core.io import folder_pin
+
+assert not os.path.exists("/proc/self/fd"), "/proc が見えている"
+shelf, inherited = Path(sys.argv[1]), sys.argv[2] == "1"
+if len(sys.argv) > 3:
+    os.umask(int(sys.argv[3], 8))
+temporary, final = ".控え.sme.copying", "控え.sme"
+with folder_pin.folder_of(shelf, steady=True) as held:
+    with held.create_unshared(temporary, temporary + ".private") as writer:
+        writer.write(b"data")
+    found = held.stat(temporary)
+    placed = held.place_inherited(temporary, final, (found.device, found.inode), 0o640)
+    assert placed.inherited is inherited, placed
+assert (shelf / final).read_bytes() == b"data"
+"""
+
+#: /proc を覆った中で、棚の既定の ACL を読めない棚（0300）へ控えを置く 置く数字は棚の決まりを通す
+_PLACE_PRIVATELY = """
+import os
+import sys
+from pathlib import Path
+
+from sashimono.core.io import folder_pin
+
+assert not os.path.exists("/proc/self/fd"), "/proc が見えている"
+shelf = Path(sys.argv[1])
+temporary, final = ".控え.sme.copying", "控え.sme"
+with folder_pin.folder_of(shelf, steady=True) as held:
+    wanted = held.inherited_mode(0o644)
+    assert wanted == 0o600, oct(wanted)
+    with held.create_unshared(temporary, temporary + ".private") as writer:
+        writer.write(b"data")
+    found = held.stat(temporary)
+    placed = held.place_inherited(temporary, final, (found.device, found.inode), 0o644)
+    assert placed.private and placed.mode == 0o600, placed
+"""
+
+#: /proc を覆った中で、見た後に別のフォルダへ差し替えた仮のフォルダの権限を整えようとする
+_NARROW_A_SWAPPED_SHELTER = """
+import os
+import stat
+import sys
+from pathlib import Path
+
+from sashimono import native
+
+assert not os.path.exists("/proc/self/fd"), "/proc が見えている"
+place = Path(sys.argv[1])
+place.mkdir()
+shelter, other = place / "作品.sme.0123.private", place / "他の物"
+shelter.mkdir()
+other.mkdir()
+shelter.chmod(0o500)
+other.chmod(0o500)
+seen = shelter.stat()
+handle = os.open(place, os.O_RDONLY)
+try:
+    native.safe_io_narrow_shelter(handle, str(place), shelter.name, seen.st_dev, seen.st_ino, 0o700)
+    assert stat.S_IMODE(shelter.stat().st_mode) == 0o700
+    shelter.rename(place / "退けた物")
+    other.rename(shelter)
+    try:
+        native.safe_io_narrow_shelter(
+            handle, str(place), shelter.name, seen.st_dev, seen.st_ino, 0o700
+        )
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("差し替えた先の権限を変えた")
+    assert stat.S_IMODE(shelter.stat().st_mode) == 0o500
+finally:
+    os.close(handle)
+    shelter.chmod(0o700)
+"""
+
+
+def _run_without_proc(tmp_path: Path, script: str, *arguments: str) -> None:
+    """別の取り付けの名前空間で /proc を空の物で覆い、元の利用者に戻ってから ``script`` を走らせる
+    覆えない所（sudo の無い所など）では飛ばす
+    """
+    import shlex
+    import shutil
+    import subprocess
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("Linux の /proc の話")
+    written = tmp_path / "走らせる.py"
+    written.write_text(script, encoding="utf-8")
+    source = str(Path(__file__).resolve().parents[2] / "src")
+    # sudo は環境を消すので、読み込む場所は命令の中で渡す
+    parts = ("env", f"PYTHONPATH={source}", sys.executable, str(written), *arguments)
+    run = " ".join(shlex.quote(part) for part in parts)
+    cover = "mount -t tmpfs none /proc"
+    if not (shutil.which("unshare") and shutil.which("sudo") and shutil.which("setpriv")):
+        pytest.skip("/proc を覆う名前空間を作れない")
+    # 名前空間の中の root で覆い、元の利用者に戻ってから走らせる（利用者の名前空間では、棚の許しの
+    # nobody が写らない）
+    drop = f"setpriv --reuid={os.getuid()} --regid={os.getgid()} --clear-groups"
+    command = ["sudo", "-n", "unshare", "--mount", "sh", "-c"]
+    probe = subprocess.run(
+        [*command, f"{cover} && true"], capture_output=True, text=True, check=False
+    )
+    if probe.returncode != 0:
+        pytest.skip(f"/proc を覆う名前空間を作れない: {probe.stderr}")
+    done = subprocess.run(
+        [*command, f"{cover} && exec {drop} {run}"], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def _lending_to_nobody(shelf: Path) -> Callable[[Path], bool]:
+    """棚 ``shelf`` に、中に作る物を nobody に読ませる受け継がせる許しを付ける（Linux は既定の
+    ACL macOS は継承の印の付いた項目） 物がその許しを受け継いだかを見る関数を返す 付けられない
+    所では飛ばす
+    """
+    if sys.platform == "win32":
+        pytest.skip("Linux と macOS の ACL の話")
+    import pwd
+    import struct
+    import subprocess
+
+    try:
+        nobody = pwd.getpwnam("nobody").pw_uid
+    except KeyError:
+        pytest.skip("nobody の利用者が無い")
+    if sys.platform.startswith("linux"):
+        # 版 2 の頭と（種類・許し・番号）の並び 持ち主・名前付きの利用者・グループ・マスク・ほかの人
+        undefined = 0xFFFFFFFF
+        entries = [(0x01, 6, undefined), (0x02, 4, nobody), (0x04, 4, undefined)]
+        entries += [(0x10, 4, undefined), (0x20, 0, undefined)]
+        value = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+        try:
+            os.setxattr(shelf, "system.posix_acl_default", value)
+        except OSError as exc:
+            pytest.skip(f"既定の ACL を付けられない: {exc}")
+
+        def lent(path: Path) -> bool:
+            try:
+                found = os.getxattr(path, "system.posix_acl_access")
+            except OSError:
+                return False
+            return any(
+                struct.unpack_from("<HHI", found, 4 + 8 * index)[0::2] == (0x02, nobody)
+                for index in range((len(found) - 4) // 8)
+            )
+
+        return lent
+    if sys.platform == "darwin":
+        done = subprocess.run(
+            ["chmod", "+a", "nobody allow read,file_inherit", str(shelf)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            pytest.skip(f"継承の許しを付けられない: {done.stdout}{done.stderr}")
+
+        def listed(path: Path) -> bool:
+            shown = subprocess.run(
+                ["ls", "-le", str(path)], capture_output=True, text=True, check=False
+            ).stdout
+            return any("nobody" in line and "inherited" in line for line in shown.splitlines())
+
+        return listed
+    pytest.skip("Linux と macOS の ACL の話")
 
 
 def _setting(root: Path) -> str:
@@ -459,6 +693,7 @@ class TestTheBackups:
     ) -> None:
         # 一時の控え（.copying）は最後の名前へ置く時もまだ持ち主だけ 権限を付けてから置くと、
         # その間に落ちた時に広い権限の .copying が残る（#653 の CodeRabbit） 置いた後に付ける
+        # 棚が受け継がせる許しを持つ時だけは、置く前に許しと権限を当てる（下の試験）
         del qt_application
         if sys.platform == "win32":
             pytest.skip("POSIX の権限の話")
@@ -473,10 +708,16 @@ class TestTheBackups:
             plain = recovery_module._place_exclusive
             modes: list[int] = []
 
-            def place(held: folder_pin.Folder, temporary: str, final: str) -> bool:
+            def place(
+                held: folder_pin.Folder,
+                temporary: str,
+                final: str,
+                seen: tuple[int, int],
+                mode: int | None = None,
+            ) -> folder_pin.Placed | None:
                 if temporary.endswith(".copying"):
                     modes.append(stat.S_IMODE((shelf / temporary).stat().st_mode))
-                return plain(held, temporary, final)
+                return plain(held, temporary, final, seen, mode)
 
             monkeypatch.setattr(recovery_module, "_place_exclusive", place)
             created.execute(RenameProject("2 回目"))
@@ -484,6 +725,729 @@ class TestTheBackups:
             assert modes == [0o600]
             kept = sorted(shelf.iterdir())
             assert [stat.S_IMODE(found.stat().st_mode) for found in kept] == [0o640]
+        finally:
+            created.close()
+
+    def test_the_copy_does_not_take_the_acl_of_the_shelf_before_it_is_checked(
+        self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 棚が中に作る物へ許しを受け継がせる（macOS の継承の ACL・Linux の既定の ACL）とき、照らす
+        # 前の一時の控えが作った時からそれを持つと、元を読めない人が前の中身を読める（#653 の
+        # 承認の講評） 照らし終えて最後の名前へ置く控えは棚の許しを受け継ぐ 受け継がないと、棚の
+        # 許しで控えを読んでいた人（戻す人）が読めない（#654 の CodeRabbit の講評）
+        import shutil
+        import subprocess
+
+        del qt_application
+        if sys.platform == "win32":
+            pytest.skip("Windows の許しは DACL の話（下の試験）")
+        place = tmp_path / "退避"
+        place.mkdir()
+        if sys.platform == "darwin":
+            inherit = "file_inherit,directory_inherit"
+            command = ["chmod", "+a", f"everyone allow read,write,execute,{inherit}", str(place)]
+        else:
+            if shutil.which("setfacl") is None:
+                pytest.skip("setfacl が無い")
+            command = ["setfacl", "-d", "-m", "u:nobody:rwx", str(place)]
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            pytest.skip(f"ACL を付けられない: {done.stderr}")
+        probe = place / "試し.txt"
+        probe.write_text("", encoding="utf-8")
+        with probe.open("rb") as reader:
+            if not native.safe_io_has_acl(reader.fileno()):
+                pytest.skip("置き場の ACL が受け継がれない")
+        probe.unlink()
+        root = place / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+            seen: list[bool] = []
+            plain = recovery_module._digest_from
+
+            def digest(reader: BinaryIO) -> bytes:
+                seen.append(native.safe_io_has_acl(reader.fileno()))
+                return plain(reader)
+
+            monkeypatch.setattr(recovery_module, "_digest_from", digest)
+            created.execute(RenameProject("2 回目"))
+            assert created.save_project()
+            monkeypatch.undo()
+            shelf = backup_folder(created._path, root)
+            kept = sorted(shelf.iterdir())
+            assert len(kept) == 1 and kept[0].suffix == ".sme"
+            assert seen and not any(seen)
+            with kept[0].open("rb") as reader:
+                assert native.safe_io_has_acl(reader.fileno())
+        finally:
+            created.close()
+
+    def test_a_private_folder_left_by_a_crashed_copy_is_swept(
+        self, qt_application: QApplication, tmp_path: Path
+    ) -> None:
+        # 一時の控えを作る自分だけのフォルダ（.copying.private）は、作る途中で落ちると棚に残る
+        # 一時の控え（.copying）と同じく、古い物は次の保存で片付ける 残すと保存のたびに積もる
+        del qt_application
+        if sys.platform == "win32":
+            pytest.skip("自分だけのフォルダは Linux と macOS の物")
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+            shelf = backup_folder(created._path, root)
+            # 1 回目の保存は前の中身が無いので棚を作らない 落ちた残りのある棚を先に置く
+            shelf.mkdir(parents=True, exist_ok=True)
+            left = shelf / ".20200101-000000-000000-abcdef12.copying.private"
+            left.mkdir(mode=0o700)
+            (left / "w").write_bytes(b"")
+            fresh = shelf / f".{datetime.now():%Y%m%d-%H%M%S-%f}-abcdef12.copying.private"
+            fresh.mkdir(mode=0o700)
+            created.execute(RenameProject("2 回目"))
+            assert created.save_project()
+            assert not left.exists()
+            # 今まさにほかの窓が使っているかもしれない新しい物は残す
+            assert fresh.is_dir()
+        finally:
+            created.close()
+
+    def test_a_folder_named_by_someone_else_is_not_swept(
+        self, qt_application: QApplication, tmp_path: Path
+    ) -> None:
+        # 頭の時刻と尻の .copying.private だけを見ると、同じ人が棚に置いた別の名前のフォルダの中まで
+        # 消す 名前全体がアプリの付ける形（16 進 8 桁の印）の時だけ片付ける（#654 の CodeRabbit）
+        del qt_application
+        if sys.platform == "win32":
+            pytest.skip("自分だけのフォルダは Linux と macOS の物")
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+            shelf = backup_folder(created._path, root)
+            shelf.mkdir(parents=True, exist_ok=True)
+            other = shelf / ".20200101-000000-000000-メモ.copying.private"
+            other.mkdir(mode=0o700)
+            (other / "w").write_bytes(b"memo")
+            created.execute(RenameProject("2 回目"))
+            assert created.save_project()
+            assert (other / "w").read_bytes() == b"memo"
+        finally:
+            created.close()
+
+    @pytest.mark.parametrize("made", ["narrow", "explicit"])
+    def test_an_old_backup_that_does_not_take_the_shelf_dacl_is_not_reused(
+        self, qt_application: QApplication, tmp_path: Path, made: str
+    ) -> None:
+        # Windows で、前の作り方の控え（受け継がない今の利用者だけの DACL のまま置いた物）や明示の
+        # 許しを足した控えを同じ中身だからと使い回すと、戻す人が読めない控えや、元を読めない人が
+        # 読める控えが残り続ける 新しく置く控えと同じ、棚から受け継いだ形の物だけ使い回す（#654 の
+        # CodeRabbit）
+        import subprocess
+
+        del qt_application
+        if sys.platform != "win32":
+            pytest.skip("Windows の DACL の話")
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=5))
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+            shelf = backup_folder(created._path, root)
+            shelf.mkdir(parents=True, exist_ok=True)
+            old = shelf / "20200101-000000-000000-000.sme"
+            if made == "narrow":
+                with (
+                    folder_pin.folder_of(shelf) as held,
+                    held.create_unshared(old.name, old.name + ".private") as writer,
+                ):
+                    writer.write(created._path.read_bytes())
+            else:
+                _placed_like_the_app(shelf, old.name, created._path.read_bytes())
+                done = subprocess.run(
+                    ["icacls", str(old), "/grant", "*S-1-1-0:R"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if done.returncode != 0:
+                    pytest.skip(f"許しを足せない: {done.stdout}{done.stderr}")
+            created.execute(RenameProject("2 回目"))
+            assert created.save_project()
+            kept = sorted(found.name for found in shelf.iterdir())
+            assert len(kept) == 2 and kept[0] == old.name
+        finally:
+            created.close()
+
+    def test_a_stop_before_placing_leaves_only_the_temporary_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 完成の名前へ移した後で棚の許しを受け継ぎ直すと、その間に止まった時に戻す人が読めない
+        # 控えが世代として残る（#654 の CodeRabbit の講評） 受け継ぎ直してから移すので、止まって
+        # 残るのは一時の名前だけ（次の保存が片付ける） 完成の名前の物はいつも棚の許しを持つ
+        import subprocess
+
+        from sashimono.core.io import folder_pin
+
+        if sys.platform != "win32":
+            pytest.skip("Windows の DACL の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        done = subprocess.run(
+            ["icacls", str(shelf), "/grant", "*S-1-1-0:(OI)(CI)R"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            pytest.skip(f"許しを足せない: {done.stdout}{done.stderr}")
+
+        def inherited_only(path: Path) -> bool:
+            with path.open("rb") as reader:
+                access = native.safe_io_read_access(reader.fileno())
+            assert access is not None
+            control = int.from_bytes(access[2:4], "little")
+            flags = _inherited_flags(access[int.from_bytes(access[16:20], "little") :])
+            return not control & 0x1000 and bool(flags) and all(flags)
+
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            found = held.stat(temporary)
+            monkeypatch.setattr(folder_pin, "STOP_BEFORE_PLACING", True)
+            with pytest.raises(OSError, match="interrupted"):
+                held.place_inherited(temporary, final, (found.device, found.inode))
+            monkeypatch.undo()
+            assert not (shelf / final).exists()
+            assert (shelf / temporary).read_bytes() == b"data"
+            # 止まった所の物はもう棚の許しを持つ 移すだけで完成になる
+            assert inherited_only(shelf / temporary)
+            held.place_inherited(temporary, final, (found.device, found.inode))
+        assert not (shelf / temporary).exists()
+        assert inherited_only(shelf / final)
+
+    def test_a_copy_on_a_shelf_that_lends_nothing_is_placed_readable(self, tmp_path: Path) -> None:
+        # 棚が中の物へ何も受け継がせないと、受け継ぎ直した物は誰も読めない 空の DACL のまま置くと
+        # 戻せない控えが世代になり、断ると前は置けた棚に置けない 前の作り方と同じ、作った人の
+        # 既定の許しを明示で付けて置く（#654 の CodeRabbit の講評）
+        import ctypes
+
+        from sashimono.core.io import folder_pin
+
+        if sys.platform != "win32":
+            pytest.skip("Windows の DACL の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        _inherit_nothing(shelf)
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            found = held.stat(temporary)
+            assert held.place_inherited(temporary, final, (found.device, found.inode)).inherited
+        assert sorted(path.name for path in shelf.iterdir()) == [final]
+        assert (shelf / final).read_bytes() == b"data"
+        # 許しの数が 0 でない（空の DACL ではない）事を、読めた事と別に確かめる
+        dacl, described = ctypes.c_void_p(), ctypes.c_void_p()
+        status = ctypes.windll.advapi32.GetNamedSecurityInfoW(
+            str(shelf / final), 1, 4, None, None, ctypes.byref(dacl), None, ctypes.byref(described)
+        )
+        assert status == 0 and dacl.value
+        try:
+            assert ctypes.c_ushort.from_address(dacl.value + 4).value > 0
+        finally:
+            ctypes.windll.kernel32.LocalFree(described)
+
+    def test_the_same_backup_is_reused_on_a_shelf_that_lends_nothing(self, tmp_path: Path) -> None:
+        # 受け継がせる許しの無い棚では、控えは作った人の既定の DACL を明示で持つ 使い回す側が
+        # 受け継いだ許しだけの物しか認めないと、本体の保存が断られて同じ中身でやり直すたびに控えが
+        # 増え、棚の容量を食う（#654 の CodeRabbit）
+        if sys.platform != "win32":
+            pytest.skip("Windows の DACL の話")
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        target = tmp_path / "本編.sme"
+        target.write_text("1 回目", encoding="utf-8")
+        shelf = backup_folder(target, root)
+        shelf.mkdir(parents=True)
+        _inherit_nothing(shelf)
+        first = recovery_module.backup_before_save(target, root, reuse=True)
+        again = recovery_module.backup_before_save(target, root, reuse=True)
+        assert first is not None and again == first
+        assert [found.name for found in shelf.iterdir()] == [first.name]
+
+    def test_a_new_backup_takes_the_shelf_acl_on_linux_and_macos(
+        self, qt_application: QApplication, tmp_path: Path
+    ) -> None:
+        # 控えは照らし終えるまで ACL の無い場所で作る そのまま置くと、棚の受け継がせる許しで
+        # 控えを読んでいた人（戻す人）が、新しい控えを読めない（#654 の CodeRabbit の講評）
+        # 照らした後、最後の名前へ移す前に棚の許しを当て直す
+        del qt_application
+        if sys.platform == "win32":
+            pytest.skip("Linux と macOS の ACL の話")
+        root = tmp_path / "置き場" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+            shelf = backup_folder(created._path, root)
+            shelf.mkdir(parents=True, exist_ok=True)
+            lent = _lending_to_nobody(shelf)
+            created.execute(RenameProject("2 回目"))
+            assert created.save_project()
+            kept = sorted(path for path in shelf.iterdir() if path.suffix == ".sme")
+            assert len(kept) == 1
+            assert lent(kept[0]), "棚の受け継がせる許しを新しい控えが持たない"
+        finally:
+            created.close()
+
+    def test_a_stop_before_placing_on_linux_and_macos_leaves_only_the_temporary_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 棚の許しを当ててから最後の名前へ移す 止まって残るのは一時の名前だけ 当てずに置くと
+        # 戻す人が読めない控えが世代になる
+        from sashimono.core.io import folder_pin
+
+        if sys.platform == "win32":
+            pytest.skip("Linux と macOS の ACL の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        lent = _lending_to_nobody(shelf)
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            assert not lent(shelf / temporary)
+            found = held.stat(temporary)
+            monkeypatch.setattr(folder_pin, "STOP_BEFORE_PLACING", True)
+            with pytest.raises(OSError, match="interrupted"):
+                held.place_inherited(temporary, final, (found.device, found.inode), 0o640)
+            monkeypatch.undo()
+            assert not (shelf / final).exists()
+            assert lent(shelf / temporary)
+            assert held.place_inherited(
+                temporary, final, (found.device, found.inode), 0o640
+            ).inherited
+        assert lent(shelf / final)
+        assert stat.S_IMODE((shelf / final).stat().st_mode) == 0o640
+
+    def test_a_backup_is_placed_where_proc_cannot_be_seen_on_linux(self, tmp_path: Path) -> None:
+        # 棚の既定の ACL を /proc/self/fd の道だけで読むと、/proc の見えない所（入れ物の中など）では
+        # 読めずに控えを置けない（#654 の CodeRabbit の講評） 別の取り付けの名前空間で /proc を
+        # 空の物で覆い、その中で棚の許しを受け継いだ控えが置けるかを見る 棚の既定の ACL は持ち主に
+        # 辿る権利を渡さないので、仮のフォルダの権限を整える所も /proc 無しで通る
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の /proc の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        _lending_to_nobody(shelf)
+        _run_without_proc(tmp_path, _PLACE_A_BACKUP, str(shelf), "1")
+        assert (shelf / "控え.sme").read_bytes() == b"data"
+
+    def test_a_shelter_narrowed_by_the_umask_is_fixed_where_proc_cannot_be_seen_on_linux(
+        self, tmp_path: Path
+    ) -> None:
+        # umask が仮のフォルダの持ち主の書く権利を落とすと、権限を整える所を通る /proc が見えない
+        # 時は、読む権利で開き直して同じ実体へ当てる（#654 の CodeRabbit の講評） 壊れると、/proc の
+        # 見えない所で umask 0277 の人は控えを置けない
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の /proc の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        _run_without_proc(tmp_path, _PLACE_A_BACKUP, str(shelf), "0", "0o277")
+        assert (shelf / "控え.sme").read_bytes() == b"data"
+        assert sorted(path.name for path in shelf.iterdir()) == ["控え.sme"]
+
+    def test_a_shelter_swapped_after_being_seen_is_left_alone_where_proc_cannot_be_seen(
+        self, tmp_path: Path
+    ) -> None:
+        # /proc が見えない所で、見た身元の仮のフォルダは開き直して整え、見た後に名前を自分の別の
+        # フォルダへ替えた物は断って権限を変えない 確かめているのは、始めの身元の照らしで断る事と
+        # 開き直す道が普通に通る事まで 照らしてから開き直すまでの間の差し替えは外からは決まった
+        # 順で作れないので、開き直した後の照らしはここでは見ていない（#654 の CodeRabbit）
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の /proc の話")
+        _run_without_proc(tmp_path, _NARROW_A_SWAPPED_SHELTER, str(tmp_path / "置き場"))
+
+    def test_a_backup_on_a_shelf_whose_access_cannot_be_read_is_kept_private_on_linux(
+        self, tmp_path: Path
+    ) -> None:
+        # /proc が見えず、一覧を読めない棚（0300）では棚の既定の ACL を読めない 置くのは続けるが、
+        # 控えは持ち主だけ（0600）にする 元の作品の数字（0644 など）で置くと、棚の既定の ACL が
+        # 拒んだ人まで控えを読める（#654 の CodeRabbit の指摘）
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の /proc の話")
+        if os.geteuid() == 0:
+            pytest.skip("root は読む権利の無いフォルダも読める")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        _lending_to_nobody(shelf)
+        shelf.chmod(0o300)
+        try:
+            _run_without_proc(tmp_path, _PLACE_PRIVATELY, str(shelf))
+            assert (shelf / "控え.sme").read_bytes() == b"data"
+            assert stat.S_IMODE((shelf / "控え.sme").stat().st_mode) == 0o600
+        finally:
+            shelf.chmod(0o700)
+
+    @pytest.mark.parametrize(("other", "expected"), [(0, 0o640), (4, 0o644)])
+    def test_a_backup_does_not_pass_the_mask_of_the_shelf_on_linux(
+        self, tmp_path: Path, other: int, expected: int
+    ) -> None:
+        # 棚の既定の ACL のマスクで効いていない名前付きの許しは、控えでも効かせない 元の作品の
+        # グループの分をマスクへ置き換えで当てると、棚が r-- に絞った人が控えを書き換えられる
+        # （#654 の CodeRabbit の講評） ほかの人の分も棚の other と重ねる 棚が other::--- で
+        # 拒むのに元の作品の数字のまま当てると、棚へ辿り着ける人が控えを読める（#654 の
+        # CodeRabbit の指摘） 棚が other::r-- で許すなら元の作品の分（r--）のまま
+        import struct
+
+        from sashimono.core.io import folder_pin
+
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の ACL の話")
+        import pwd
+
+        try:
+            nobody = pwd.getpwnam("nobody").pw_uid
+        except KeyError:
+            pytest.skip("nobody の利用者が無い")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        # 持ち主 rwx・nobody rw-・グループ r--・マスク r--・ほかの人 other
+        undefined = 0xFFFFFFFF
+        entries = [(0x01, 7, undefined), (0x02, 6, nobody), (0x04, 4, undefined)]
+        entries += [(0x10, 4, undefined), (0x20, other, undefined)]
+        value = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+        try:
+            os.setxattr(shelf, "system.posix_acl_default", value)
+        except OSError as exc:
+            pytest.skip(f"既定の ACL を付けられない: {exc}")
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            # 元の作品のグループは書ける（0664） 棚のマスクと重ねると r--
+            wanted = held.inherited_mode(0o664)
+            assert wanted == expected
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            found = held.stat(temporary)
+            result = held.place_inherited(temporary, final, (found.device, found.inode), 0o664)
+            assert result.inherited and result.mode == expected
+        placed = os.getxattr(shelf / final, "system.posix_acl_access")
+        items = [
+            struct.unpack_from("<HHI", placed, 4 + 8 * index)
+            for index in range((len(placed) - 4) // 8)
+        ]
+        mask = next(allowed for tag, allowed, _id in items if tag == 0x10)
+        named = next(allowed for tag, allowed, uid in items if tag == 0x02 and uid == nobody)
+        # nobody の効く許しは r-- を越えない ほかの人の分は棚の other と重ねた物
+        assert named & mask & 0o2 == 0
+        assert next(allowed for tag, allowed, _id in items if tag == 0x20) == expected & 0o7
+        assert stat.S_IMODE((shelf / final).stat().st_mode) == expected
+
+    @staticmethod
+    def _lend_only_to(shelf: Path, user: int) -> None:
+        """棚の既定の ACL を、持ち主 rwx・名前付きの利用者 ``user`` r--・持ち主のグループ ---・
+        マスク r--・ほかの人 --- にする 付けられなければ飛ばす
+        """
+        import struct
+
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の ACL の話")
+        undefined = 0xFFFFFFFF
+        entries = [(0x01, 7, undefined), (0x02, 4, user), (0x04, 0, undefined)]
+        entries += [(0x10, 4, undefined), (0x20, 0, undefined)]
+        value = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+        try:
+            os.setxattr(shelf, "system.posix_acl_default", value)
+        except OSError as exc:
+            pytest.skip(f"既定の ACL を付けられない: {exc}")
+
+    @staticmethod
+    def _nobody() -> int:
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の ACL の話")
+        import pwd
+
+        try:
+            return pwd.getpwnam("nobody").pw_uid
+        except KeyError:
+            pytest.skip("nobody の利用者が無い")
+
+    def test_a_named_user_who_could_not_read_the_project_cannot_read_the_backup_on_linux(
+        self, tmp_path: Path
+    ) -> None:
+        # 元の作品がグループだけに読ませる（0640）時、棚の既定の ACL の名前付きの利用者（グループの
+        # 外の人）は控えを読めない 元の作品を読めなかった人が棚を通して控えを読める（#654 の
+        # CodeRabbit の講評） 持ち主のほかに誰も読めないので、持ち主だけで置いたと返す
+        import struct
+
+        from sashimono.core.io import folder_pin
+
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の ACL の話")
+        nobody = self._nobody()
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        self._lend_only_to(shelf, nobody)
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            found = held.stat(temporary)
+            result = held.place_inherited(temporary, final, (found.device, found.inode), 0o640)
+        assert result.private
+        placed = os.getxattr(shelf / final, "system.posix_acl_access")
+        items = [
+            struct.unpack_from("<HHI", placed, 4 + 8 * index)
+            for index in range((len(placed) - 4) // 8)
+        ]
+        mask = next(allowed for tag, allowed, _id in items if tag == 0x10)
+        named = next(allowed for tag, allowed, uid in items if tag == 0x02 and uid == nobody)
+        assert named & mask & 0o4 == 0
+
+    def test_a_named_user_keeps_reading_when_the_project_was_readable_by_everyone_on_linux(
+        self, tmp_path: Path
+    ) -> None:
+        # 名前付きの項目は棚で絞る前の元の数字と重ねる 棚の other が --- でも、元の作品を誰でも
+        # 読めた（0644）なら、棚が名前で読ませる人は控えを読める 棚で絞った後の数字と重ねると、
+        # 名前付きの項目まで --- になり、戻す人が読めない（#654 の CodeRabbit） 使い回す控えの
+        # 照らしも同じ元の数字で組み、新しく置いた控えを同じ形と見る
+        import struct
+
+        from sashimono.core.io import folder_pin
+
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の ACL の話")
+        nobody = self._nobody()
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        self._lend_only_to(shelf, nobody)
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            found = held.stat(temporary)
+            result = held.place_inherited(temporary, final, (found.device, found.inode), 0o644)
+        assert not result.private
+        placed = os.getxattr(shelf / final, "system.posix_acl_access")
+        items = [
+            struct.unpack_from("<HHI", placed, 4 + 8 * index)
+            for index in range((len(placed) - 4) // 8)
+        ]
+        mask = next(allowed for tag, allowed, _id in items if tag == 0x10)
+        named = next(allowed for tag, allowed, uid in items if tag == 0x02 and uid == nobody)
+        assert named & mask == 0o4
+        assert next(allowed for tag, allowed, _id in items if tag == 0x20) == 0
+        with folder_pin.folder_of(shelf, steady=True) as held, held.open_read(final) as reader:
+            assert held.access_like_new(reader, 0o644)
+
+    @pytest.mark.parametrize(("mode", "reads"), [(0o640, False), (0o644, True)])
+    def test_an_inherited_entry_lends_reading_only_to_who_could_read_the_project_on_macos(
+        self, tmp_path: Path, mode: int, reads: bool
+    ) -> None:
+        # macOS の棚の継承の項目も、元の作品を読めなかった人には読む許しを渡さない 元 0640 なら
+        # 継承の項目で読む許しを持つ nobody（グループの外）は控えを読めない 元 0644 なら読める
+        # 渡すと、元の作品を読めなかった人が棚を通して控えを読める（#654 の CodeRabbit の講評）
+        # 使い回す控えの照らしも同じ形と見る
+        import subprocess
+
+        from sashimono.core.io import folder_pin
+
+        if sys.platform != "darwin":
+            pytest.skip("macOS の ACL の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        lent = _lending_to_nobody(shelf)
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            found = held.stat(temporary)
+            held.place_inherited(temporary, final, (found.device, found.inode), mode)
+        assert lent(shelf / final)
+        shown = subprocess.run(
+            ["ls", "-le", str(shelf / final)], capture_output=True, text=True, check=False
+        ).stdout
+        entries = [line for line in shown.splitlines() if "nobody" in line]
+        assert entries
+        assert any("read" in line for line in entries) == reads, shown
+        with folder_pin.folder_of(shelf, steady=True) as held, held.open_read(final) as reader:
+            assert held.access_like_new(reader, mode)
+
+    def test_old_generations_stay_when_the_backup_is_readable_only_by_the_saver_on_linux(
+        self, tmp_path: Path
+    ) -> None:
+        # 棚の既定の ACL を読めても、元の作品の数字との重なりで持ち主のほかに誰も読めない控えに
+        # なった時は、その保存で読める古い世代を片付けない 片付けると、戻す人が読める最後の世代を
+        # 知らせなしに消す（#654 の CodeRabbit の講評）
+        from sashimono.core.io import recovery
+
+        nobody = self._nobody()
+        target = tmp_path / "本編.sme"
+        target.write_text("中身 0", "utf-8")
+        target.chmod(0o640)
+        root = tmp_path / "state"
+        for number in range(2):
+            target.write_text(f"中身 {number}", "utf-8")
+            assert recovery.backup_with_shelf(target, root, keep=2) is not None
+        folder = recovery.backup_folder(target, root)
+        readable = sorted(folder.iterdir())
+        assert len(readable) == 2
+        self._lend_only_to(folder, nobody)
+        target.write_text("中身 2", "utf-8")
+        made = recovery.backup_with_shelf(target, root, keep=2)
+        assert made is not None and made.private
+        assert set(readable) <= set(folder.iterdir())
+
+    def test_a_backup_is_placed_on_a_shelf_that_cannot_be_listed_on_linux(
+        self, tmp_path: Path
+    ) -> None:
+        # 書けて辿れるが一覧を読めない棚（0300）でも、棚の既定の ACL を受け継いだ控えを置く 棚を
+        # 読む権利で開き直して ACL を調べると断られ、控えを置けずに既定の棚へ逃げる（#654 の
+        # CodeRabbit の指摘）
+        from sashimono.core.io import folder_pin
+
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の ACL の話")
+        if os.geteuid() == 0:
+            pytest.skip("root は読む権利の無いフォルダも読める")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        lent = _lending_to_nobody(shelf)
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        shelf.chmod(0o300)
+        try:
+            with folder_pin.folder_of(shelf, steady=True) as held:
+                with held.create_unshared(temporary, temporary + ".private") as writer:
+                    writer.write(b"data")
+                found = held.stat(temporary)
+                assert held.place_inherited(
+                    temporary, final, (found.device, found.inode), 0o640
+                ).inherited
+            assert (shelf / final).read_bytes() == b"data"
+            assert lent(shelf / final)
+        finally:
+            shelf.chmod(0o700)
+
+    def test_a_backup_whose_owning_group_differs_from_the_shelf_is_not_like_new_on_linux(
+        self, tmp_path: Path
+    ) -> None:
+        # マスクがある ACL の持ち主のグループの許しは権限の数字に出ない 名前付きの項目だけを比べると
+        # 棚の既定の ACL がグループに読ませるのに、グループの読めない前の控えを使い回す（#654 の
+        # CodeRabbit）
+        import struct
+
+        from sashimono.core.io import folder_pin
+
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の POSIX ACL の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        lent = _lending_to_nobody(shelf)
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            found = held.stat(temporary)
+            assert held.place_inherited(
+                temporary, final, (found.device, found.inode), 0o640
+            ).inherited
+            assert lent(shelf / final)
+            with held.open_read(final) as reader:
+                assert held.access_like_new(reader, 0o640)
+            # 持ち主のグループだけ読めなくする マスクと名前付きの項目と権限の数字は同じまま
+            value = bytearray(os.getxattr(shelf / final, "system.posix_acl_access"))
+            for index in range((len(value) - 4) // 8):
+                if struct.unpack_from("<H", value, 4 + 8 * index)[0] == 0x04:
+                    struct.pack_into("<H", value, 6 + 8 * index, 0)
+            os.setxattr(shelf / final, "system.posix_acl_access", bytes(value))
+            assert stat.S_IMODE((shelf / final).stat().st_mode) == 0o640
+            with held.open_read(final) as reader:
+                assert not held.access_like_new(reader, 0o640)
+
+    def test_the_copy_does_not_take_the_dacl_of_the_shelf_before_it_is_checked(
+        self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Windows の棚が中に作る物へ広い読み取り（Everyone）を受け継がせるとき、照らす前の一時の
+        # 控えが作った時からそれを持つと、元を読めない人が前の中身を読める 一時の物は親から受け
+        # 継がない今の利用者だけの DACL で作る（#653 の承認の講評） 照らし終えて置いた後は棚の
+        # 許しを受け継ぎ直す 今の利用者だけのまま置くと、保存した人と違う人が戻す共有の棚で、
+        # 新しい控えを戻す人が読めない（#654 の CodeRabbit）
+        import subprocess
+
+        from sashimono.core.io import atomic
+
+        del qt_application
+        if sys.platform != "win32":
+            pytest.skip("Windows の DACL の話")
+        place = tmp_path / "退避"
+        place.mkdir()
+        done = subprocess.run(
+            ["icacls", str(place), "/grant", "*S-1-1-0:(OI)(CI)R"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            pytest.skip(f"許しを足せない: {done.stdout}{done.stderr}")
+        root = place / STATE_SUBFOLDER
+        owners = set(native.safe_io_current_owners())
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+
+        def owner_only(reader: BinaryIO) -> bool:
+            access = native.safe_io_read_access(reader.fileno())
+            assert access is not None
+            control = int.from_bytes(access[2:4], "little")
+            entries = atomic._access_entries(access)
+            assert entries is not None
+            raw = access[int.from_bytes(access[16:20], "little") :]
+            # 受け継いだ印の付いた許しが 1 つも無く、許す相手が今の利用者だけ
+            inherited = _inherited_flags(raw)
+            return (
+                bool(control & 0x1000)
+                and not any(inherited)
+                and all(entry[2][4:] in owners for entry in entries)
+            )
+
+        try:
+            created._path = tmp_path / "本編.sme"
+            created.execute(RenameProject("1 回目"))
+            assert created.save_project()
+            seen: list[bool] = []
+            plain = recovery_module._digest_from
+
+            def digest(reader: BinaryIO) -> bytes:
+                seen.append(owner_only(reader))
+                return plain(reader)
+
+            monkeypatch.setattr(recovery_module, "_digest_from", digest)
+            created.execute(RenameProject("2 回目"))
+            assert created.save_project()
+            monkeypatch.undo()
+            kept = sorted(backup_folder(created._path, root).iterdir())
+            assert len(kept) == 1 and kept[0].suffix == ".sme"
+            assert seen and all(seen)
+            with kept[0].open("rb") as reader:
+                access = native.safe_io_read_access(reader.fileno())
+            assert access is not None
+            control = int.from_bytes(access[2:4], "little")
+            raw = access[int.from_bytes(access[16:20], "little") :]
+            inherited = _inherited_flags(raw)
+            # 受け継がない印が無く、許しはどれも棚から受け継いだ物 棚が足した Everyone の読み取りも
+            # 受け継ぐ
+            assert not control & 0x1000
+            assert inherited and all(inherited)
+            entries = atomic._access_entries(access)
+            assert entries is not None
+            everyone = bytes((1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0))
+            assert any(entry[2][4:] == everyone for entry in entries)
         finally:
             created.close()
 
@@ -573,10 +1537,16 @@ class TestTheBackups:
             shelf = backup_folder(created._path, root)
             shelf.mkdir(parents=True, exist_ok=True)
             same = shelf / "20990101-000000-000000-000.sme"
-            same.write_bytes(created._path.read_bytes())
+            # 控えはアプリと同じ作り方で置く（Windows は置いた後に棚の許しを受け継ぎ直した物
+            # 受け継がないまま置いた物は使い回さない）
+            _placed_like_the_app(shelf, same.name, created._path.read_bytes())
             same.chmod(stat.S_IMODE(created._path.stat().st_mode))
-            # 棚の中に一時の物（.copying）を作れない フォルダの手から作るのも名前で作るのも断る
+            # 棚の中に一時の物（.copying）を作れない フォルダの手から作るのも、自分だけのフォルダの
+            # 中で作るのも（Linux と macOS の create_unshared）、名前で作るのも断る 自分だけの
+            # フォルダの中で作る所を断らないと、一時の物を先に作ってから消して使い回す退行でも通る
+            # （#654 の CodeRabbit）
             plain_create = native.safe_io_create
+            plain_private = native.safe_io_create_private
             plain_open = os.open
 
             def create(handle: int, folder: str, name: str, *rest: Any) -> int:
@@ -584,12 +1554,18 @@ class TestTheBackups:
                     raise PermissionError("棚に新しく作れない")
                 return int(plain_create(handle, folder, name, *rest))
 
+            def create_private(handle: int, folder: str, name: str, shelter: str) -> int:
+                if name.endswith(".copying"):
+                    raise PermissionError("棚に新しく作れない")
+                return int(plain_private(handle, folder, name, shelter))
+
             def open_named(path: Any, flags: int, *rest: Any, **options: Any) -> int:
                 if str(path).endswith(".copying") and Path(path).parent == shelf:
                     raise PermissionError("棚に新しく作れない")
                 return plain_open(path, flags, *rest, **options)
 
             monkeypatch.setattr(native, "safe_io_create", create)
+            monkeypatch.setattr(native, "safe_io_create_private", create_private)
             monkeypatch.setattr(os, "open", open_named)
             created.execute(RenameProject("2 回目"))
             assert created.save_project()

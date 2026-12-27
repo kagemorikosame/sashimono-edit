@@ -275,6 +275,7 @@
     "音量をそろえられなかった: {reason}": "Could not normalize loudness: {reason}",
     "音量を変えなかった 基準まで {short:.1f} LU 足りないが、音の山か前に積んだリミッターの上限、または音量の欄の上限でこれ以上上がらない リミッターの上限か、山の出るクリップの音量を見直してください": "Loudness was not changed. It is {short:.1f} LU short of the target, but it cannot go higher because of peaks, the ceiling of an existing limiter, or the volume field's limit. Review the limiter ceiling or the volume of clips with peaks.",
     "（{place} に書けないので、バックアップは既定の置き場 {default} へ: {error}）": " (Cannot write to {place}, so the backup went to the default location {default}: {error})",
+    "（バックアップの置き場 {place} の許しと作品の権限の重なりで、控えは自分だけが読める形になった 戻す人が別の人なら読めないので、置き場の権限を確かめてください 共有の読む許しがある古い控えは消していない）": " (Because of the permissions of the backup location {place} combined with those of the project, the backup is readable only by you. Anyone else restoring it cannot read it, so check the permissions of the location. Older backups that others can read were not removed.)",
     "（その分、音量は少し下がる）": " (so the loudness drops slightly).",
     "（ほかの作品でも使う）": " (also used in other projects)",
     "（ほかの作品の分は覚えられなかった: {error}）": " (could not remember it for other projects: {error})",

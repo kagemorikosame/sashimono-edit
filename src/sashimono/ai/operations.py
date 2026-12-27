@@ -375,6 +375,7 @@ from sashimono.core.model import (
     ClipId,
     Effect,
     EffectId,
+    GeneratedSource,
     GroupId,
     Interpolation,
     Keyframe,
@@ -473,6 +474,8 @@ from sashimono.effects.seams import seam_transition
 from sashimono.effects.sources import (
     CAMERA,
     GROUP,
+    MODEL,
+    PROPS,
     SHAPE,
     TEXT,
     TO_NATIVE_LAYOUT,
@@ -10161,6 +10164,20 @@ def _add_camera_control(host: EditorHost, arguments: dict[str, Any]) -> object:
     return {"clip_id": str(placed) if placed is not None else None, "at_frame": at_frame}
 
 
+def _add_3d_source(
+    host: EditorHost, arguments: dict[str, Any], source: GeneratedSource, label: str
+) -> object:
+    at_frame, duration, track_id = _place_spot(host, arguments)
+    commands = insert_generated(
+        _project(host), source, at_frame=at_frame, duration=duration, track_id=track_id
+    )
+    host.apply_commands(commands, label)
+    placed = _placed_clip(host, commands)
+    if placed is not None:
+        host.select_clip(placed)
+    return {"clip_id": str(placed) if placed is not None else None, "at_frame": at_frame}
+
+
 def _add_scenery(host: EditorHost, arguments: dict[str, Any]) -> object:
     """風景の生成物（雪・雨・雲など #595）を置く 右クリックの〔追加〕→〔風景〕と同じ"""
     kind = str(arguments.get("kind") or "")
@@ -10182,6 +10199,23 @@ def _add_scenery(host: EditorHost, arguments: dict[str, Any]) -> object:
     if placed is not None:
         host.select_clip(placed)
     return {"clip_id": str(placed) if placed is not None else None, "at_frame": at_frame}
+
+
+# --- エフェクトの外し・並べ替え・入り切り（#349） ---
+
+
+def _add_random_props(host: EditorHost, arguments: dict[str, Any]) -> object:
+    """ランダム小物配置を置く カメラ制御に撮られて 3D に散る（#592 の 3 本目）"""
+    return _add_3d_source(host, arguments, PROPS.create(), tr_later("ランダム小物配置を追加"))
+
+
+def _add_model_file(host: EditorHost, arguments: dict[str, Any]) -> object:
+    """モデルファイル（OBJ）を置く ファイルは後から set_param の file で選べる"""
+    source = MODEL.create()
+    path = arguments.get("file")
+    if isinstance(path, str) and path:
+        source = source.with_param("file", path)
+    return _add_3d_source(host, arguments, source, tr_later("モデルファイルを追加"))
 
 
 # --- エフェクトの外し・並べ替え・入り切り（#349） ---
@@ -14528,6 +14562,46 @@ OPERATIONS: tuple[Operation, ...] = (
             required=["kind"],
         ),
         handler=_add_scenery,
+        sends=_STRUCTURE,
+        writes=True,
+    ),
+    Operation(
+        name="add_random_props",
+        description=(
+            "ランダム小物配置を置く 球・三角・星などの小さな物を 3D の空間へ散らして回す "
+            "カメラ制御に撮られる 数・範囲・サイズ・回転速度・形状・色は set_param で変える "
+            "置いた物が選ばれる"
+        ),
+        schema=_schema(
+            {
+                "at_frame": _integer("置く位置 省略すると再生ヘッド"),
+                "duration": _integer("長さ（フレーム、既定 150）"),
+                "track_id": _string(
+                    "置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ"
+                ),
+            }
+        ),
+        handler=_add_random_props,
+        sends=_STRUCTURE,
+        writes=True,
+    ),
+    Operation(
+        name="add_model_file",
+        description=(
+            "モデルファイル（OBJ）を置く 3D の形を読んでカメラ制御に撮らせる OBJ の 1 は 100 画素 "
+            "隣の MTL の色と絵も読む 置いた物が選ばれる"
+        ),
+        schema=_schema(
+            {
+                "at_frame": _integer("置く位置 省略すると再生ヘッド"),
+                "duration": _integer("長さ（フレーム、既定 150）"),
+                "track_id": _string(
+                    "置きたいトラック（右クリックした所） 塞がっていればいつもの決まりで選ぶ"
+                ),
+                "file": _string("OBJ ファイルのパス 省略すると空のまま置く"),
+            }
+        ),
+        handler=_add_model_file,
         sends=_STRUCTURE,
         writes=True,
     ),

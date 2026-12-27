@@ -305,6 +305,10 @@ def packed_summary(result: PackResult) -> str:
         tr_later("使っていないので入れなかった素材（素材一覧には残る）"), result.unused_media
     )
     text += _listed(
+        tr_later("描く時に開かないので入れなかったモデルのファイル（範囲の外の MTL と絵など）"),
+        result.withheld_model_files,
+    )
+    text += _listed(
         tr_later("H.264 にし直して入れた素材（元との差 PSNR・大きさ）"),
         [_reencoded_text(name, report) for name, report in result.reencoded],
     )

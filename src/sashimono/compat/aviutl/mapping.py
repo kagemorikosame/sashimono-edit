@@ -84,7 +84,11 @@ from sashimono.effects.sources import (
     CAMERA,
     FILTER,
     GROUP,
+    MODEL,
+    MODEL_KIND,
     PREVIOUS_OBJECT,
+    PROPS,
+    PROPS_KIND,
     TRANSITION,
     SourceDefinition,
 )
@@ -526,6 +530,10 @@ _PARAMS: dict[str, dict[str, _Param]] = {
         "距離": _Param("distance"),
     },
     "目標サイズ固定視野角": {"増減値": _Param("amount")},
+    # 立方体のサイズは 1 辺の半分、球体のサイズは半径
+    # （AviUtl2 で 150 が 1 辺 300 画素・直径 300 画素）
+    "立方体(カメラ制御)": {"サイズ": _Param("size")},
+    "球体(カメラ制御)": {"サイズ": _Param("size")},
     # サイズ固定 は絵の範囲の外を読まない（外へにじまず端も薄れない AviUtl2 で測った #188）
     "ぼかし": {
         "範囲": _Param("radius"),
@@ -904,6 +912,8 @@ _FILTERS: dict[str, str] = {
     "手ぶれ": "camera_shake",
     "目標中心回転": "camera_orbit",
     "目標サイズ固定視野角": "camera_dolly_zoom",
+    "立方体(カメラ制御)": "shape_cube_3d",
+    "球体(カメラ制御)": "shape_sphere_3d",
     "ぼかし": "blur",
     "発光": "glow",
     "グロー": "glow",
@@ -1041,6 +1051,34 @@ def media_paths(exo: ExoFile) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _located_model(item: MappedObject, files: Mapping[str, str]) -> MappedObject:
+    """モデルファイルのクリップの ``file`` を、読み込み元のフォルダで解いたパスにする"""
+    source = item.clip.source
+    if source is None or source.kind != MODEL_KIND:
+        return item
+    written = source.params.get("file")
+    located = files.get(written) if isinstance(written, str) else None
+    if located is None or located == written:
+        return item
+    return replace(item, clip=replace(item.clip, source=source.with_param("file", located)))
+
+
+def model_paths(exo: ExoFile) -> tuple[str, ...]:
+    """このファイルのモデルファイルが書いたパス（書いてあるまま 重なりを除いて出てきた順）
+
+    素材とは別に、呼び出し側が読み込み元のフォルダから解く（:func:`map_exo` の ``files``）
+    互換層はファイルを開かない
+    """
+    found: dict[str, None] = {}
+    for obj in exo.objects:
+        content = obj.content
+        if content is not None and content.name == _MODEL:
+            path = _media_file(content)
+            if path:
+                found.setdefault(path, None)
+    return tuple(found)
+
+
 def _media_file(entry: ExoEntry) -> str:
     """中身が読み込む素材ファイルのパス
 
@@ -1067,6 +1105,7 @@ def map_exo(
     report: CompatibilityReport | None = None,
     scenes: Mapping[int, SceneId] | None = None,
     layer_settings: Iterable[Aup2Layer] = (),
+    files: Mapping[str, str] | None = None,
 ) -> list[Command]:
     """ファイル全体を、タイムラインへ置くコマンドの列にする
 
@@ -1074,6 +1113,9 @@ def map_exo(
     ``シーン`` オブジェクトはそのシーンのクリップになる（.aup2 の読み込み
     :func:`~sashimono.compat.looks.aup2_commands`） 結べない物は数えて置かない
     ``layer_settings`` は .aup2 のレイヤーの設定 新しく作ったトラックへ名前・非表示・ロックを写す
+    ``files`` はモデルファイルが書いたパス（:func:`model_paths`）から、読み込み元のフォルダで解いた
+    パスへの対応 描く側は書いたパスをそのまま開くので、相対のままだと作業中のフォルダしだいで
+    見つからない（#654 の CodeRabbit）
 
     レイヤーはそのままトラックに対応させる AviUtl のレイヤー 1 が一番奥なので、
     こちらの映像トラックの並び（先頭が一番奥）と同じ向きになる
@@ -1118,7 +1160,11 @@ def map_exo(
         log.note_missing(SILENT_SOUND)
         return True
 
-    mapped = [item for item in written if item is not None and not silent(item)]
+    mapped = [
+        _located_model(item, files or {})
+        for item in written
+        if item is not None and not silent(item)
+    ]
     if not mapped:
         return []
 
@@ -2137,6 +2183,10 @@ def _content(
         return _scene_change(entry, log), "", _SCENE_CHANGE
     if entry.name == _CAMERA:
         return _camera(entry, points, log), "", CAMERA_KIND
+    if entry.name == _PROPS:
+        return _props(entry, points, log), "", PROPS_KIND
+    if entry.name == _MODEL:
+        return _model(entry, log), "", MODEL_KIND
     if entry.name == "フレームバッファ":
         # それまでに重ねた画面を素材にする（YMM4 の FrameBufferItem と同じ写し先）
         # AviUtl2 に下のレイヤーの白い四角を拡大率 50 で写させると、元の四角の上に半分の
@@ -2216,6 +2266,106 @@ _CAMERA_GROUPS: tuple[tuple[tuple[str, ...], ...], ...] = (
     (("X",), ("Y",), ("Z",)),
     (("目標X",), ("目標Y",), ("目標Z",)),
 )
+#: カメラ制御の立体の生成オブジェクト（#592 の 3 本目）
+_PROPS = "ランダム小物配置(カメラ制御)"
+_MODEL = "モデルファイル"
+
+#: 3D の簡易変形 ``名前 -> 1 つの角の数の個数``（X・Y・Z） カメラ制御でない 簡易変形 は
+#: #649 の 2D の四隅の変形（:func:`~sashimono.compat.aviutl.retouch.deform_effect`）が読む
+_DEFORMS = {"簡易変形(カメラ制御)": 3}
+
+#: ランダム小物配置の 形状 の文字列（本体の中の物 7 つとも AviUtl2 に描かせた）
+_PROP_SHAPES = {
+    "球形": "sphere",
+    "三角形": "triangle",
+    "四角形": "square",
+    "星型": "star",
+    "破片": "shard",
+    "立方体": "cube",
+    "ひし形": "diamond",
+}
+
+
+def _deform(entry: ExoEntry, log: CompatibilityReport) -> Effect | None:
+    """簡易変形(カメラ制御)を 3D の四隅の変形（``deform_3d``）へ
+
+    座標 は四隅（左上・右上・右下・左下）の画素を並べた物 AviUtl2 に描かせると、カメラ制御で
+    ない物は X・Y の 8 個、カメラ制御の物は X・Y・Z の 12 個のときだけ形が変わり、ほかの数
+    （空・6 個・16 個・カメラ制御で 8 個）では絵がそのままだった そのときは何も積まない
+    時間経過 は 0・50・100 で絵が変わらなかったので読まない Y は下向き正なので返す
+    """
+    per_corner = _DEFORMS[entry.name]
+    text = entry.params.get("座標", "").strip()
+    handled = {"座標", "時間経過", "分割数"}
+    try:
+        numbers = [float(part) for part in text.split(",")] if text else []
+    except ValueError:
+        numbers = None
+    if numbers is None or not all(math.isfinite(v) for v in numbers):
+        # 数でない・有限でない座標は、数の違う時（AviUtl2 も形を変えない）と分けて記録する
+        # 黙って捨てると、変形の付いていない絵が読めた物として残る（#654 の CodeRabbit）
+        log.note_missing(f"{entry.name}の読めない座標")
+        _note_dropped(entry, handled, log)
+        return None
+    if len(numbers) != 4 * per_corner:
+        _note_dropped(entry, handled, log)
+        return None
+    definition = registry.get("deform_3d")
+    if definition is None:  # pragma: no cover - 3D の効果は必ず登録されている
+        return None
+    values: dict[str, ParamInput] = {}
+    for index in range(4):
+        corner = numbers[index * per_corner : (index + 1) * per_corner]
+        values[f"corner{index}_x"] = corner[0]
+        values[f"corner{index}_y"] = -corner[1]
+        values[f"corner{index}_z"] = corner[2] if per_corner == 3 else 0.0
+    values["divisions"] = max(1, min(100, entry.integer("分割数", 30)))
+    _note_dropped(entry, handled, log)
+    return definition.create(**values)
+
+
+def _props(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> GeneratedSource:
+    """ランダム小物配置を小物の生成オブジェクトへ 色は ``ffffff`` の形"""
+
+    def value(key: str, default: float) -> AnimatedValue:
+        return animated_value(
+            entry.params.get(key),
+            points=points,
+            log=log,
+            label=f"ランダム小物配置の{key}",
+            default=default,
+        )
+
+    params: dict[str, ParamValue] = dict(PROPS.default_params())
+    params.update(
+        {
+            "count": value("数", 1000.0),
+            "range": value("範囲", 4000.0),
+            "size": value("サイズ", 20.0),
+            "spin": value("回転速度", 50.0),
+            "random_color": entry.params.get("ランダム色", "0").strip() not in ("", "0"),
+        }
+    )
+    handled = {"数", "範囲", "サイズ", "回転速度", "ランダム色"}
+    colour = _hex_color(entry.params.get("色", ""))
+    if colour is not None:
+        params["color"] = colour
+        handled.add("色")
+    shape = _PROP_SHAPES.get(entry.params.get("形状", "").strip())
+    if shape is not None:
+        params["shape"] = shape
+        handled.add("形状")
+    _note_dropped(entry, handled, log)
+    return GeneratedSource(kind=PROPS_KIND, params=params)
+
+
+def _model(entry: ExoEntry, log: CompatibilityReport) -> GeneratedSource:
+    """モデルファイルをモデルの生成オブジェクトへ ファイルは書かれたパスのまま持つ"""
+    params: dict[str, ParamValue] = dict(MODEL.default_params())
+    params["file"] = _media_file(entry)
+    params["adjust"] = entry.params.get("座標系を調整", "0").strip() not in ("", "0")
+    _note_dropped(entry, {"ファイル", "座標系を調整"}, log)
+    return GeneratedSource(kind=MODEL_KIND, params=params)
 
 
 def _camera(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> GeneratedSource:
@@ -3666,6 +3816,9 @@ def _filter(
     if entry.name == SCRIPT_CONTROL:
         return script_control_effect(entry)
 
+    if entry.name in _DEFORMS:
+        return _deform(entry, log)
+
     kind = _FILTERS.get(entry.name)
     if kind is None:
         log.note_missing(f"フィルタ: {entry.name}")
@@ -3689,6 +3842,9 @@ def _filter(
     if entry.name == "振り子":
         # 元の角度を挟んで振れる（片側だけに振れるのではない）
         params["centering"] = True
+    if entry.name in ("立方体(カメラ制御)", "球体(カメラ制御)"):
+        # 拡大率がサイズにも掛かる効き方（AviUtl2 で拡大率 50 の立方体が 1/4 になった）
+        params["manner"] = "aviutl"
     enabled = True
     if aviutl_manner and entry.name == "カラーキー" and not entry.params.get("基準色", "").strip():
         # 基準色を選んでいないカラーキーは何も抜かない（AviUtl2 で 3 色の升が全部残った）

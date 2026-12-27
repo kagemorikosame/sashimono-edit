@@ -751,6 +751,68 @@ class TestTheTargetChangingAfterApproval:
         window._write_project_file(other)
         assert json.loads(other.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
 
+    def test_a_backup_placed_only_for_the_saver_is_shown_in_the_save_note(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 棚の許しを確かめられず持ち主だけで置いた控えは、置けても保存の知らせに添える 黙ると、
+        # 戻す人が別の人の時に読めない控えしか無いと後で分かる（#654 の CodeRabbit の講評）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+        from sashimono.core.io.recovery import backup_with_shelf as plain
+
+        def privately(*args: Any, **kwargs: Any) -> Any:
+            made = plain(*args, **kwargs)
+            return None if made is None else made._replace(private=True)
+
+        monkeypatch.setattr(main_window, "backup_with_shelf", privately)
+        note = window._back_up(project_file)
+        assert "自分だけが読める形になった" in note
+        assert "共有の読む許しがある古い控えは消していない" in note
+
+    def test_a_screen_save_placed_only_for_the_saver_keeps_the_readable_generation(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 持ち主だけで置いた新しい控えは世代に数えず、画面の保存の入れ替えでも読める古い控えを
+        # 消さない 消すと、戻す人が読める最後の世代を失う（#654 の CodeRabbit の講評）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        if sys.platform != "win32":
+            # 前からある控えを共有の読む許しのある物にする 控えは作品の数字を写すので、umask が
+            # 077 の機械では持ち主だけの控えになり、持ち主だけの世代として数えられて消える
+            project_file.chmod(0o644)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=1)
+        window._back_up(project_file)
+        backups = state_root_for(window._preferences) / "backups"
+
+        def snapshot() -> dict[str, bytes]:
+            return {str(path): path.read_bytes() for path in backups.rglob("*") if path.is_file()}
+
+        before = snapshot()
+        assert before
+        project_file.write_text(project_file.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        from sashimono.core.io.recovery import backup_with_shelf as plain
+
+        def privately(*args: Any, **kwargs: Any) -> Any:
+            made = plain(*args, **kwargs)
+            return None if made is None else made._replace(private=True)
+
+        monkeypatch.setattr(main_window, "backup_with_shelf", privately)
+        # 容量の上限の整理も、その保存では回さない（古い順に消すと読める世代を失う）
+        window._preferences = replace(window._preferences, state_limit_mb=1)
+        trimmed: list[object] = []
+
+        def counted(*args: Any, **_options: Any) -> list[object]:
+            trimmed.append(args)
+            return []
+
+        monkeypatch.setattr(main_window, "trim_state", counted)
+        window._write_project_file(project_file)
+        after = snapshot()
+        assert before.items() <= after.items()
+        assert len(after) == len(before) + 1
+        assert trimmed == []
+
     def test_a_screen_save_that_fails_keeps_the_oldest_generation(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1181,9 +1243,9 @@ class TestTheTargetChangingAfterApproval:
         plain_place = recovery_module._place_exclusive
         others: list[Path] = []
 
-        def placed_then_swapped(*args: Any) -> bool:
-            placed: bool = plain_place(*args)
-            if placed and not others:
+        def placed_then_swapped(*args: Any) -> Any:
+            placed = plain_place(*args)
+            if placed is not None and not others:
                 try:
                     shelf.rename(shelf.with_name(shelf.name + "-退けた"))
                 except PermissionError as exc:
@@ -1716,8 +1778,9 @@ class TestPlacingIsGuarded:
         real = export_project
 
         def export_then_link(project: Project, settings: ExportSettings, **options: Any) -> Path:
-            # 子へ回すかの指定は書き出しそのもの（export_project）には無い
+            # 子へ回すかの指定と範囲の見張りは書き出しそのもの（export_project）には無い
             options.pop("separate_process", None)
+            options.pop("guard", None)
             written = real(project, settings, **options)
             os.link(original, target)
             return written
@@ -1850,3 +1913,61 @@ class TestTheMatchedBitrate:
         matched = worker._matched(self._settings(tmp_path))
         assert matched is not None
         assert matched.video_bitrate == 20_000_000
+
+
+class TestTheScopeBeforeCopying:
+    """外の AI の書き出しは、エンジンが仕上げた後に画面の側が書き出し先へ写す 写す前にも、外の AI に
+    使わせる場所が狭まっていないかを見る（#654 の CodeRabbit の講評）
+    """
+
+    def test_an_export_is_not_copied_when_the_scope_narrows_after_it_is_made(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、エンジンが仕上げた後に本人が場所を取り消しても、取り消した素材を含む動画を
+        # 書き出し先へ写す
+        from sashimono.core.model_scope import ModelScope, set_scope_source
+        from sashimono.engine.encode import export_job
+        from tests.engine.test_model_access import _TRIANGLE, _outside_model_project
+
+        shared = tmp_path / "共有"
+        shared.mkdir()
+        obj = shared / "形.obj"
+        obj.write_text(f"{_TRIANGLE}f 1 2 3\n", encoding="utf-8")
+        current = [ModelScope(folders=((str(shared), "効果音"),), ai_categories=("効果音",))]
+
+        def fake(_job: object, kwargs: dict[str, Any], **_options: Any) -> Any:
+            written = kwargs["settings"].path
+            written.write_bytes(b"made")
+            return export_job.ExportOutcome(path=str(written), notes=(), cancelled=False)
+
+        real = export_job.export_anywhere
+
+        def made_then_narrowed(*args: Any, **options: Any) -> Path:
+            written = real(*args, **options)
+            # エンジンが仕上げた後、画面の側が写す前に、本人が場所を取り消した
+            current[0] = ModelScope(project_folder=str(tmp_path / "作品"))
+            return written
+
+        monkeypatch.setattr(export_job, "run_in_process", fake)
+        monkeypatch.setattr(ai_export, "run_export", made_then_narrowed)
+        target = tmp_path / "出力.mp4"
+        worker = ai_export._Worker(
+            _outside_model_project(obj),
+            ExportSettings(path=target, video_codec="libx264"),
+            lambda: target,
+            separate_process=True,
+        )
+        failed: list[object] = []
+        finished: list[str] = []
+        worker.failed.connect(failed.append)
+        worker.finished.connect(finished.append)
+        scratch = tmp_path / "仮.mp4"
+        scratch.write_bytes(b"")
+        set_scope_source(lambda: current[0])
+        try:
+            worker._export(scratch)
+        finally:
+            set_scope_source(None)
+        assert finished == []
+        assert len(failed) == 1 and "狭まった" in str(failed[0])
+        assert not target.exists()

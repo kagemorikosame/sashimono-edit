@@ -19,8 +19,9 @@ import contextlib
 import dataclasses
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from sashimono.compat.aviutl import native, plugin
 from sashimono.compat.aviutl.catalog import (
@@ -34,8 +35,9 @@ from sashimono.compat.aviutl.catalog import (
 )
 from sashimono.compat.aviutl.report import NO_RECORDS, ReportRecords, global_report
 from sashimono.compat.aviutl.snapshot import ScriptSnapshot
-from sashimono.core.i18n import fill_later
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import Project
+from sashimono.core.model_scope import ModelScope, scope_now, set_scope_source
 from sashimono.engine.encode import exporter
 from sashimono.engine.encode.exporter import (
     CANCELLED_MESSAGE,
@@ -55,6 +57,10 @@ from sashimono.engine.encoders import (
     remember,
     remembered,
 )
+
+if TYPE_CHECKING:
+    from sashimono.engine.shapes3d import ModelFiles, ModelReads
+
 from sashimono.engine.worker import (
     WorkerCrashedError,
     WorkerFailedError,
@@ -67,6 +73,7 @@ __all__ = [
     "MEASURED_EXPORT_SPEED",
     "AviUtlRuntime",
     "ExportOutcome",
+    "ScopeGuard",
     "export_anywhere",
     "export_job",
     "is_gl_unavailable",
@@ -116,10 +123,18 @@ class AviUtlRuntime:
     #: AI が作品の欄の Lua を書くのを許しているか（:func:`field_lua_allowed`） 子で既定に戻ると、
     #: 許したのに AI が開いた作品の欄の Lua が書き出しでだけ止まる 止めるかは作品が子へ運ぶ
     field_lua_allowed: bool = False
+    #: 外の AI が置いたモデルの MTL と絵を読んでよい場所（:func:`scope_now`） 子は画面を持たず、
+    #: 渡さないと何も読めず、プレビューでは色の付いたモデルが書き出しでだけ灰色になる
+    model_scope: ModelScope = field(default_factory=ModelScope)
     #: 書き出しが描く台本の写し（:func:`~sashimono.engine.encode.exporter.export_snapshot`）
     #: 子は一覧もモジュールも読み直さず、親が取ったこの写しで描く ``None`` は子で取る
     #: （作品を知らない呼び出しと、台本を描かない音声だけの書き出し）
     scripts: ScriptSnapshot | None = None
+    #: 外の AI が置いたモデルの、始めた時に今の範囲で読んだ中身（欄の値 -> 中身 読めなければ
+    #: ``None`` :func:`~sashimono.engine.shapes3d.freeze_models`） 子はこの写しだけで
+    #: 描き、モデルのファイルを開かない（台本の写しと同じ考え #654 の CodeRabbit の講評）
+    #: ``None`` は写さない（作品を知らない呼び出し）
+    models: tuple[tuple[str, ModelFiles | None], ...] | None = None
 
     @classmethod
     def capture(cls, scripts: ScriptSnapshot | None = None) -> AviUtlRuntime:
@@ -132,6 +147,7 @@ class AviUtlRuntime:
             builtin_scripts=enabled,
             user_shaders=user_shader_setting(),
             field_lua_allowed=field_lua_allowed(),
+            model_scope=scope_now(),
             scripts=scripts,
         )
 
@@ -148,6 +164,12 @@ class AviUtlRuntime:
         set_builtin_script_setting(self.builtin_folder, enabled=self.builtin_scripts)
         set_user_shader_setting(self.user_shaders)
         set_field_lua_allowed(self.field_lua_allowed)
+        scope = self.model_scope
+        set_scope_source(lambda: scope)
+        if self.models is not None:
+            from sashimono.engine.shapes3d import freeze_outside_models
+
+            freeze_outside_models(dict(self.models))
         script_catalog()
 
 
@@ -243,6 +265,203 @@ def _discard(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
+#: 書き出しの途中で外の AI に使わせる場所が狭まり、子の書き出しを止めた時の文
+SCOPE_NARROWED_MESSAGE = tr_later(
+    "書き出しの途中で外の AI に使わせる場所が狭まったので、書き出しを止めた"
+    " 狭めた後の場所で、もう一度書き出してください"
+)
+
+#: 外の AI のモデルの写しが上限を越え、子を使わずに同じプロセスで書いた時の知らせ
+#: 子で書くのは、読み込んだスクリプトやモデルの読み込みが落ちても画面を巻き込まないための隔離
+#: 黙って同じプロセスへ戻ると、隔離されている前提で使う人に分からない（#654 の CodeRabbit）
+IN_PROCESS_NOTICE = tr_later(
+    "外の AI のモデルが大きく、別のプロセスへ渡せないので、このプロセスで書き出した"
+    " 書き出しの途中で落ちると画面も閉じる"
+)
+
+
+class ScopeGuard:
+    """外の AI に使わせる場所が書き出しの途中で狭まったかを、書き出しの後で写す側にも見せる物
+
+    外の AI の書き出しは、エンジンが仮のファイルを仕上げた後に、画面の側が利用者の書き出し先へ
+    写す（:mod:`sashimono.ui.ai_export`） エンジンの中の確かめだけだと、仕上げた後に狭まった時に
+    画面の側が写す（#654 の CodeRabbit の講評） :func:`export_anywhere` が見張りをここへ渡し、
+    写す側は写す直前に :meth:`narrowed` を見る 見張りの無い書き出しではいつも偽
+    """
+
+    def __init__(self) -> None:
+        self._watch: Callable[[], bool] = lambda: False
+
+    def watch_with(self, watch: Callable[[], bool]) -> None:
+        """:func:`export_anywhere` が使う見張りを渡す"""
+        self._watch = watch
+
+    def narrowed(self) -> bool:
+        """書き出しに使った外の AI のモデルの素材の場所が、今の範囲で許されなくなったか"""
+        return self._watch()
+
+
+def _allowed_now(place: Path, now: ModelScope) -> bool:
+    """実体の場所 ``place`` を今の範囲 ``now`` で外の AI に使わせてよいか
+
+    場所は読んだ時に解いた実体なので解き直さない 書き方で外と分かれば問い合わせない
+    """
+    return now.written_allows(place) and now.allows(place)
+
+
+def _outside_models(
+    project: Project, scope: ModelScope, should_cancel: Callable[[], bool] | None
+) -> tuple[tuple[str, ModelFiles | None], ...] | None:
+    """作品の外の AI が置いたモデルすべてを、範囲 ``scope`` で今読んだ写し
+
+    :attr:`AviUtlRuntime.models` へ入れる 書き出す範囲や場面で絞らない 場面切り替えが前の
+    コマを描き直す時や、シーンの一部だけを描く時に、写しに無くて消えるモデルを作らない（#654 の
+    CodeRabbit） 合わせた量が上限を越えれば ``None``（呼ぶ側は子を使わず、同じプロセスで書く
+    絵を落として続けると、完成した動画だけ白い材質になる） OBJ ごとの境界で、取り消し（読んだ物の
+    許しが失われた）と中止を見て止める
+    """
+    from sashimono.engine.package.plan import model_files_used
+    from sashimono.engine.shapes3d import (
+        ModelFreezeError,
+        ModelFreezeStoppedError,
+        freeze_models,
+    )
+
+    values = [value for value, origins in model_files_used(project).items() if True in origins]
+    stopped: list[str] = []
+
+    def should_stop(places: tuple[Path, ...]) -> bool:
+        if should_cancel is not None and should_cancel():
+            stopped.append(CANCELLED_MESSAGE)
+            return True
+        now = scope_now()
+        if not all(_allowed_now(place, now) for place in places):
+            stopped.append(SCOPE_NARROWED_MESSAGE)
+            return True
+        return False
+
+    try:
+        return freeze_models(values, scope, should_stop=should_stop)
+    except ModelFreezeError as exc:
+        # 上限は合わせたバイト数か解いた材質の数（:class:`ModelFreezeError`）
+        _log.warning(
+            "外の AI のモデルの写しが上限 %s を越える（%s）ので、子を使わずに書き出す",
+            exc.limit,
+            exc.place,
+        )
+        return None
+    except ModelFreezeStoppedError as exc:
+        raise ExportError(stopped[0]) from exc
+
+
+def _reads_watch(reads: ModelReads) -> Callable[[], bool]:
+    """同じプロセスの書き出しが描くのに使った物（``reads``）のどれかの許しが、今の範囲で失われたら
+    真を返す物
+
+    描く側は読むたびに今の範囲で確かめるが、描き終えたコマから素材を抜くことはできない 描いた
+    後に取り消されたら、書いた物を置かない（画面の側が写す前も :class:`ScopeGuard`） 範囲か
+    読んだ物が変わった時だけ確かめる（取り消しの見張りは何度も呼ばれる）
+    """
+    seen: tuple[ModelScope, int] | None = None
+    narrowed = False
+
+    def watch() -> bool:
+        nonlocal seen, narrowed
+        if narrowed:
+            return True
+        places = reads.places()
+        now = scope_now()
+        if seen == (now, len(places)):
+            return False
+        seen = (now, len(places))
+        narrowed = not all(_allowed_now(place, now) for place in places)
+        return narrowed
+
+    return watch
+
+
+def _export_here(
+    project: Project,
+    settings: ExportSettings,
+    *,
+    progress: Callable[[float], None] | None,
+    should_cancel: Callable[[], bool] | None,
+    notice: Callable[[str], None] | None,
+    scripts: ScriptSnapshot | None,
+    guard: ScopeGuard | None,
+) -> Path:
+    """このプロセス（呼んだスレッド）で書き出す 描くのに使った外の AI のモデルの物を覚え、描いた
+    後に許しが失われたら置かない（置く直前の中止の確かめ :func:`place_export` に混ぜる）
+    """
+    from sashimono.engine.shapes3d import ModelReads, recording_model_reads
+
+    reads = ModelReads()
+    watch = _reads_watch(reads)
+    if guard is not None:
+        guard.watch_with(watch)
+
+    def stop() -> bool:
+        return watch() or (should_cancel is not None and should_cancel())
+
+    try:
+        with recording_model_reads(reads):
+            return export_project(
+                project,
+                settings,
+                progress=progress,
+                should_cancel=stop,
+                notice=notice,
+                scripts=scripts,
+            )
+    except ExportError:
+        if watch():
+            raise ExportError(SCOPE_NARROWED_MESSAGE) from None
+        raise
+
+
+def _scope_watch(
+    models: tuple[tuple[str, ModelFiles | None], ...], started: ModelScope
+) -> Callable[[], bool]:
+    """書き出しの子へ渡した外の AI のモデルの写し ``models`` のどれかの実体の場所が、今の範囲で
+    許されなくなったら真を返す物 ``started`` は写しを読む前に取った範囲
+
+    子は別のプロセスで、範囲は始めた時の写しを持つ 走っている子へ範囲を送り直す道（子と親の
+    管）は進み具合と取り消しの印だけを運ぶ作りで、描いている途中の子が受け取れる所が無い 送り
+    直す道を足すより、狭まった時に止めて理由を出す方が、取り消した後のコマに素材が入らない事を
+    確かに守れる（#654 の CodeRabbit の講評） 外の AI のモデルを使わない作品は見ない 範囲が
+    変わった時だけ確かめる（取り消しの見張りは何度も呼ばれる） 広がっただけなら止めない
+    """
+    from sashimono.engine.shapes3d import frozen_places
+
+    # 子が描くのは始めた時に読んで固めた物だけ（子はファイルを開かない） 狭まったかは、固めた物の
+    # 実体の場所のどれかの許しが失われたかで決める 断った物の差で決めると、範囲が広がって新しく
+    # 見えた MTL の中の別の物が断られるだけで止める（#654 の CodeRabbit） 始めた後に足された
+    # 依存や後から現れた OBJ は子が開かないので、見張る物に入らない
+    places = frozen_places(models)
+    if not places:
+        return lambda: False
+    # 比べる基準は写しを読む前に取った範囲 読んだ後の今の範囲を基準にすると、読んでいる間に
+    # 狭めた範囲が基準になり、その後は範囲が変わらない限り確かめず、取り消した素材を置く
+    # （#654 の CodeRabbit） 初めの 1 度は、基準と同じでも必ず確かめる
+    seen = started
+    checked = False
+    narrowed = False
+
+    def watch() -> bool:
+        nonlocal seen, narrowed, checked
+        if narrowed:
+            return True
+        now = scope_now()
+        if checked and now == seen:
+            return False
+        seen = now
+        checked = True
+        narrowed = not all(_allowed_now(place, now) for place in places)
+        return narrowed
+
+    return watch
+
+
 def export_anywhere(
     project: Project,
     settings: ExportSettings,
@@ -251,8 +470,12 @@ def export_anywhere(
     progress: Callable[[float], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
     notice: Callable[[str], None] | None = None,
+    guard: ScopeGuard | None = None,
 ) -> Path:
     """書き出す ``separate_process`` なら別のプロセスで（:func:`export_project` と同じ約束）
+
+    ``guard`` を渡すと、外の AI に使わせる場所の見張りを渡す 書き出した物を別の所へ写す呼び出し
+    （外の AI の書き出し）が、写す直前にも狭まったかを見るため（:class:`ScopeGuard`）
 
     子を起こせない・子で GL を作れない機械では、このプロセス（呼んだスレッド）で書き出し直す
     子が書き出しの途中で落ちたときは戻さない（素材のせいで FFmpeg が落ちたのなら、今度は
@@ -290,66 +513,139 @@ def export_anywhere(
         # 後片付けが走らないので、直に書くと途中で切れた動画が利用者の選んだ場所に残る 親が
         # 仮の名前を決めて子に書かせ、終わったときだけ置き換える 子が落ちても親が消せる
         scratch = scratch_beside(target)
-        try:
-            outcome = run_in_process(
-                export_job,
-                {
-                    "project": project,
-                    "settings": dataclasses.replace(settings, path=scratch),
-                    "runtime": AviUtlRuntime.capture(scripts),
-                    "probes": probes,
-                },
+        runtime = AviUtlRuntime.capture(scripts)
+        # 外の AI が置いたモデルは、始めた時の範囲で親が読んで子へ渡す 子は書き出しの間ファイルを
+        # 読み直さない（:func:`~sashimono.engine.shapes3d.freeze_outside_models`） 作品の中の物
+        # すべてを読む 音声だけの書き出しはモデルを描かないので読まず、空の写しを渡す（子は何も
+        # 開かない 台本の写しを取らないのと同じ） 写しが上限を越える時は子を使わず、同じプロセスで
+        # 書く（``None``） 始める前に断ると、子の要らない書き出しまで断る
+        models = (
+            ()
+            if chosen.audio_only
+            else _outside_models(project, runtime.model_scope, should_cancel)
+        )
+        if models is None and notice is not None:
+            notice(IN_PROCESS_NOTICE)
+        if models is not None:
+            target_written = _export_in_child(
+                project,
+                settings,
+                runtime=dataclasses.replace(runtime, models=models),
+                probes=probes,
+                scratch=scratch,
                 progress=progress,
                 should_cancel=should_cancel,
-                name="sashimono-export",
+                notice=notice,
+                guard=guard,
             )
-        except WorkerUnavailableError as exc:
-            _discard(scratch)
-            _log.warning("書き出しを別のプロセスで走らせられないので、スレッドで書く: %s", exc)
-        except WorkerFailedError as exc:
-            _discard(scratch)
-            reason = str(exc)
-            if not is_gl_unavailable(reason):
-                raise ExportError(reason.removeprefix(_EXPORT_ERROR_PREFIX)) from exc
-            _log.warning("子のプロセスで GL を作れないので、スレッドで書き出す: %s", reason)
-        except WorkerCrashedError as exc:
-            _discard(scratch)
-            raise ExportError(
-                fill_later("書き出しの途中で別のプロセスが落ちた: {error}", error=exc)
-            ) from exc
-        except BaseException:
-            _discard(scratch)
-            raise
-        else:
-            if outcome is not None:
-                # 成否より先に足し込む 失敗した書き出しこそ、どの効果で躓いたかを見たい
-                global_report.merge(outcome.records)
-            if outcome is None or outcome.cancelled:
-                _discard(scratch)
-                # 取り消した 同じプロセスで書いたときと同じ文で返す（呼ぶ側は中止の印で見分ける）
-                # None は猶予を過ぎて子を止めたとき（記録の写しは返ってこない）
-                raise ExportError(CANCELLED_MESSAGE)
-            if outcome.error is not None:
-                _discard(scratch)
-                raise ExportError(outcome.error)
-            try:
-                # run_in_process は子が終わるまで待ってから戻るので、子はもうファイルを掴んでいない
-                # 付け替える直前の中止も見る（同じプロセスの書き出しと同じ place_export）
-                place_export(scratch, target, should_cancel)
-            except ExportError:
-                _discard(scratch)
-                raise
-            if notice is not None:
-                for note in outcome.notes:
-                    notice(note)
-            return target
+            if target_written is not None:
+                return target_written
     else:
         scripts = None
-    return export_project(
+    return _export_here(
         project,
         settings,
         progress=progress,
         should_cancel=should_cancel,
         notice=notice,
         scripts=scripts,
+        guard=guard,
     )
+
+
+def _export_in_child(
+    project: Project,
+    settings: ExportSettings,
+    *,
+    runtime: AviUtlRuntime,
+    probes: ProbeMemory,
+    scratch: Path,
+    progress: Callable[[float], None] | None,
+    should_cancel: Callable[[], bool] | None,
+    notice: Callable[[str], None] | None,
+    guard: ScopeGuard | None,
+) -> Path | None:
+    """別のプロセスで書き出して ``settings.path`` へ置く 子を起こせない・子で GL を作れない時は
+    ``None``（呼ぶ側が同じプロセスで書き直す）
+    """
+    target = settings.path
+    models = runtime.models or ()
+    # 外の AI に使わせる場所が書き出しの途中で狭まったら子を止める（:func:`_scope_watch`）
+    # 同じプロセスで書く時は、描くのに使った物を見張る（:func:`_export_here`）
+    watch = _scope_watch(models, runtime.model_scope)
+    if guard is not None:
+        guard.watch_with(watch)
+    if watch():
+        # 写しを読んでいる間に狭まった 子を起こさずに止める
+        raise ExportError(SCOPE_NARROWED_MESSAGE)
+    narrowed = False
+
+    def stop() -> bool:
+        nonlocal narrowed
+        if watch():
+            narrowed = True
+            return True
+        return should_cancel is not None and should_cancel()
+
+    try:
+        outcome = run_in_process(
+            export_job,
+            {
+                "project": project,
+                "settings": dataclasses.replace(settings, path=scratch),
+                "runtime": runtime,
+                "probes": probes,
+            },
+            progress=progress,
+            should_cancel=stop,
+            name="sashimono-export",
+        )
+    except WorkerUnavailableError as exc:
+        _discard(scratch)
+        _log.warning("書き出しを別のプロセスで走らせられないので、スレッドで書く: %s", exc)
+    except WorkerFailedError as exc:
+        _discard(scratch)
+        reason = str(exc)
+        if not is_gl_unavailable(reason):
+            raise ExportError(reason.removeprefix(_EXPORT_ERROR_PREFIX)) from exc
+        _log.warning("子のプロセスで GL を作れないので、スレッドで書き出す: %s", reason)
+    except WorkerCrashedError as exc:
+        _discard(scratch)
+        raise ExportError(
+            fill_later("書き出しの途中で別のプロセスが落ちた: {error}", error=exc)
+        ) from exc
+    except BaseException:
+        _discard(scratch)
+        raise
+    else:
+        if outcome is not None:
+            # 成否より先に足し込む 失敗した書き出しこそ、どの効果で躓いたかを見たい
+            global_report.merge(outcome.records)
+        if narrowed:
+            # 止めた後に書き終えて返ってきても置かない 狭まる前の範囲で描いたコマを含みうる
+            _discard(scratch)
+            raise ExportError(SCOPE_NARROWED_MESSAGE)
+        if outcome is None or outcome.cancelled:
+            _discard(scratch)
+            # 取り消した 同じプロセスで書いたときと同じ文で返す（呼ぶ側は中止の印で見分ける）
+            # None は猶予を過ぎて子を止めたとき（記録の写しは返ってこない）
+            raise ExportError(CANCELLED_MESSAGE)
+        if outcome.error is not None:
+            _discard(scratch)
+            raise ExportError(outcome.error)
+        try:
+            # run_in_process は子が終わるまで待ってから戻るので、子はもうファイルを掴んでいない
+            # 付け替える直前の中止も見る（同じプロセスの書き出しと同じ place_export）
+            # 置く直前にも範囲を見る（``stop``） 最後に見た後に狭まると、狭まる前の範囲で描いた
+            # 物を書き終えた物として置く（#654 の CodeRabbit）
+            place_export(scratch, target, stop)
+        except ExportError:
+            _discard(scratch)
+            if narrowed:
+                raise ExportError(SCOPE_NARROWED_MESSAGE) from None
+            raise
+        if notice is not None:
+            for note in outcome.notes:
+                notice(note)
+        return target
+    return None

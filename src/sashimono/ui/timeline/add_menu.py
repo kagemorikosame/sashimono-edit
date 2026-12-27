@@ -66,7 +66,16 @@ from sashimono.core.model import (
 )
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.scenery import SCENERY
-from sashimono.effects.sources import CAMERA, GROUP, SHAPE, TEXT, TRANSITION, source_registry
+from sashimono.effects.sources import (
+    CAMERA,
+    GROUP,
+    MODEL,
+    PROPS,
+    SHAPE,
+    TEXT,
+    TRANSITION,
+    source_registry,
+)
 from sashimono.ui import library_dialog, library_save
 from sashimono.ui.library_save import SaveChoice
 
@@ -198,6 +207,20 @@ class TimelineAddMenus:
             tr("カメラ制御"),
             functools.partial(
                 self.place_source, CAMERA.create(), "カメラ制御を追加", frame, track_id
+            ),
+        )
+        _action(
+            add,
+            tr("ランダム小物配置"),
+            functools.partial(
+                self.place_source, PROPS.create(), "ランダム小物配置を追加", frame, track_id
+            ),
+        )
+        _action(
+            add,
+            tr("モデルファイル"),
+            functools.partial(
+                self.place_source, MODEL.create(), "モデルファイルを追加", frame, track_id
             ),
         )
         # 雪・雨・雲などの風景の生成物（#595） 1 段にまとめ、よく使う物の並びを長くしない

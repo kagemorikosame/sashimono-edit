@@ -212,8 +212,8 @@ class TestBackup:
         shelf = backup_folder(target, state)
         plain_place = recovery._place_exclusive
 
-        def placed_then_moved(*args: Any) -> bool:
-            placed: bool = plain_place(*args)
+        def placed_then_moved(*args: Any) -> Any:
+            placed = plain_place(*args)
             try:
                 shelf.rename(shelf.with_name(shelf.name + "-移した"))
             except PermissionError as exc:
@@ -1391,3 +1391,181 @@ class TestCopiesAreWrittenAside:
         assert not old.exists()
         assert fresh.is_file()
         assert len(list(folder.glob("*.sme"))) == 1
+
+
+def _place_privately(monkeypatch: pytest.MonkeyPatch) -> None:
+    """控えを置く所を、棚の許しを読めず持ち主だけで置いた時の形にする（数字も 0600 にする）"""
+    from sashimono.core.io.folder_pin import Placed
+
+    plain = Folder.place_inherited
+
+    def privately(self: Folder, temporary: str, final: str, *args: Any, **kwargs: Any) -> Placed:
+        placed = plain(self, temporary, final, *args, **kwargs)
+        (self.path / final).chmod(0o600)
+        return placed._replace(private=True)
+
+    monkeypatch.setattr(Folder, "place_inherited", privately)
+
+
+def _shared_target(target: Path) -> None:
+    """作品をほかの人も読める数字で作る 控えは作品の数字を写すので、umask が 077 の機械でも、
+    前からある控えを共有の読む許しのある物にする（持ち主だけの物と数え分けるため）
+    """
+    target.write_text("", "utf-8")
+    if sys.platform != "win32":
+        target.chmod(0o644)
+
+
+def _generations(target: Path, root: Path) -> list[Path]:
+    from sashimono.core.io import recovery
+
+    return sorted(recovery.backup_folder(target, root).glob(f"*{SUFFIX}*"))
+
+
+def test_a_backup_placed_only_for_the_saver_keeps_the_readable_generations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """持ち主だけで置いた控えは世代に数えず、その保存では読める古い世代を消さない 消すと、戻す人が
+    読める最後の世代を、知らせを見て棚を直す前に失う（#654 の CodeRabbit の講評）
+    """
+    from sashimono.core.io import recovery
+
+    target = tmp_path / "本編.sme"
+    root = tmp_path / "state"
+    _shared_target(target)
+    for number in range(2):
+        target.write_text(f"中身 {number}", "utf-8")
+        assert recovery.backup_with_shelf(target, root, keep=2) is not None
+    readable = _generations(target, root)
+    assert len(readable) == 2
+    _place_privately(monkeypatch)
+    target.write_text("中身 2", "utf-8")
+    made = recovery.backup_with_shelf(target, root, keep=2)
+    assert made is not None and made.private
+    assert set(readable) <= set(_generations(target, root))
+    assert len(_generations(target, root)) == 3
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="持ち主だけの数字は Linux と macOS の物")
+def test_backups_placed_only_for_the_saver_are_kept_to_the_same_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """持ち主だけの控えは、世代の数と同じ数を別に数えて保つ 数えないと、棚の許しを読めない間の
+    保存のたびに控えが増え続ける（#654 の CodeRabbit の講評）
+    """
+    from sashimono.core.io import recovery
+
+    target = tmp_path / "本編.sme"
+    root = tmp_path / "state"
+    _shared_target(target)
+    target.write_text("中身 読める", "utf-8")
+    assert recovery.backup_with_shelf(target, root, keep=2) is not None
+    readable = _generations(target, root)
+    _place_privately(monkeypatch)
+    for number in range(4):
+        target.write_text(f"中身 {number}", "utf-8")
+        assert recovery.backup_with_shelf(target, root, keep=2) is not None
+    found = _generations(target, root)
+    assert set(readable) <= set(found)
+    private = [path for path in found if stat.S_IMODE(path.stat().st_mode) & 0o077 == 0]
+    assert len(private) == 2
+
+
+def test_a_reused_backup_placed_only_for_the_saver_is_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同じ中身の控えを使い回す時も、元の作品を読めた人がいたのに持ち主のほかに誰も読めない物なら
+    印を返す 返さないと、同じ中身で保存し直した時だけ、戻す人が読めない事を知らせない（#654 の
+    CodeRabbit）
+    """
+    from sashimono.core.io import recovery
+
+    target = tmp_path / "本編.sme"
+    _shared_target(target)
+    target.write_text("中身", "utf-8")
+    first = recovery.backup_with_shelf(target, tmp_path / "state")
+    assert first is not None and not first.private
+    from sashimono import native
+
+    monkeypatch.setattr(native, "safe_io_readable_by_others", lambda _number: False)
+    again = recovery.backup_with_shelf(target, tmp_path / "state", reuse=True)
+    assert again is not None and not again.added
+    assert again.private
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="持ち主だけの数字は Linux と macOS の物")
+def test_a_reused_backup_of_a_project_only_the_saver_could_read_is_not_told(
+    tmp_path: Path,
+) -> None:
+    """画面の手の保存（``take``）で控えを使い回す時も、新しく置く時と同じ元の数字で見る 元も控えも
+    持ち主だけ（0600）なら、戻す人が読めなくなった訳では無いので印を返さない 元の数字を見ないと、
+    知らせが出て、読める古い世代も残る（#654 の CodeRabbit）
+    """
+    from sashimono.core.io import recovery
+    from sashimono.core.io.atomic import CopiedOut, expect_now
+    from sashimono.core.io.pre_upgrade import snapshot_of
+
+    target = tmp_path / "本編.sme"
+    target.write_text("中身", "utf-8")
+    target.chmod(0o600)
+    root = tmp_path / "state"
+    approved = expect_now(target)
+
+    def take(into: tuple[Folder, str] | None) -> CopiedOut:
+        return snapshot_of(target, approved, None, into=into)
+
+    first = recovery.backup_with_shelf(target, root, take=take)
+    assert first is not None and first.added and not first.private
+    assert stat.S_IMODE(first.path.stat().st_mode) == 0o600
+    again = recovery.backup_with_shelf(target, root, take=take, reuse=True)
+    assert again is not None and not again.added
+    assert not again.private
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="umask は Linux と macOS の物")
+def test_a_backup_is_placed_under_a_umask_that_drops_the_owner_read(tmp_path: Path) -> None:
+    """持ち主の読みを落とす umask（0444）でも控えを置ける 写した一時の物が 0200 のままだと、置く所が
+    読むために開き直せず、控えが作れない（#654 の CodeRabbit）
+    """
+    from sashimono.core.io import recovery
+
+    target = tmp_path / "本編.sme"
+    root = tmp_path / "state"
+    target.write_text("中身 前", "utf-8")
+    # 棚は先に作っておく（umask はフォルダの読みも落とす）
+    assert recovery.backup_with_shelf(target, root) is not None
+    target.write_text("中身 後", "utf-8")
+    old = os.umask(0o444)
+    try:
+        made = recovery.backup_with_shelf(target, root)
+    finally:
+        os.umask(old)
+    assert made is not None and made.added
+    assert made.path.read_text("utf-8") == "中身 後"
+
+
+def test_a_backup_placed_only_for_the_saver_is_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """棚の許しを確かめられず持ち主だけで置いた控えは、置けても記録に警告を残し、呼ぶ側へ印を返す
+    黙ると、戻す人が保存した人と別の人の時に、読めない控えしか無いと後で分かる（#654 の
+    CodeRabbit の講評）
+    """
+    import logging
+
+    from sashimono.core.io import recovery
+    from sashimono.core.io.folder_pin import Placed
+
+    target = tmp_path / "本編.sme"
+    target.write_text("中身", "utf-8")
+    plain = Folder.place_inherited
+
+    def privately(self: Folder, *args: Any, **kwargs: Any) -> Placed:
+        placed = plain(self, *args, **kwargs)
+        return placed._replace(private=True)
+
+    monkeypatch.setattr(Folder, "place_inherited", privately)
+    with caplog.at_level(logging.WARNING, logger=recovery.__name__):
+        made = recovery.backup_with_shelf(target, tmp_path / "state")
+    assert made is not None and made.private
+    assert any("保存した人だけが読める" in record.getMessage() for record in caplog.records)

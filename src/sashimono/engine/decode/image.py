@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 import av
@@ -14,7 +15,7 @@ import numpy as np
 
 from sashimono.engine.colorspace import to_rgb_array
 
-__all__ = ["read_image"]
+__all__ = ["read_image", "read_image_data"]
 
 
 def read_image(path: Path) -> np.ndarray | None:
@@ -26,8 +27,21 @@ def read_image(path: Path) -> np.ndarray | None:
     動画を渡されたら先頭のコマを返す AviUtl2 の画像合成は動画も受けるが、
     再生までは写していない（読み込みの記録に残る）
     """
+    return _decode(str(path))
+
+
+def read_image_data(data: bytes) -> np.ndarray | None:
+    """読んである中身から :func:`read_image` と同じく先頭の 1 枚を返す
+
+    開く前と開いた後に場所を確かめた記述子から読んだ物を渡す（モデルの材質の絵） 名前で
+    開き直すと、確かめた後に差し替えられた別の実体を読む
+    """
+    return _decode(io.BytesIO(data))
+
+
+def _decode(source: str | io.BytesIO) -> np.ndarray | None:
     try:
-        with av.open(str(path)) as container:
+        with av.open(source, mode="r") as container:
             if not container.streams.video:
                 return None
             for frame in container.decode(video=0):

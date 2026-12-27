@@ -174,6 +174,30 @@ class TestValidation:
         with pytest.raises(ProjectFileError, match="新しい形式"):
             project_from_dict({"format": FORMAT_NAME, "version": NEWEST_FORMAT_VERSION + 1})
 
+    def test_a_3d_project_written_as_version_12_is_refused_by_the_released_reader(
+        self, rich_project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 3D の種類（モデル）を使った作品は版 12 で書き、配った 0.2.9（版 10 までを読み、越える版は
+        # 「新しい形式」で断る）は開かずに断る 開くと 3D の種類を知らずに黙って描かず、上書き
+        # 保存で消える（版 12 を上げない訳の裏付け #654 の CodeRabbit の講評） 0.2.9 と同じ上限に
+        # して、同じ断り方を確かめる
+        from sashimono.core.io import serialize
+        from sashimono.core.model import Clip, GeneratedSource, Track, TrackKind
+        from sashimono.effects.sources import MODEL
+
+        params = {**MODEL.default_params(), "file": "形.obj"}
+        clip = Clip(timeline_start=0, duration=10, source=GeneratedSource(MODEL.kind, params))
+        track = Track(kind=TrackKind.VIDEO, name="3D", clips=(clip,))
+        project = replace(
+            rich_project,
+            timeline=replace(rich_project.timeline, tracks=(*rich_project.timeline.tracks, track)),
+        )
+        written = project_to_dict(project)
+        assert written["version"] == 12
+        monkeypatch.setattr(serialize, "NEWEST_FORMAT_VERSION", 10)
+        with pytest.raises(ProjectFileError, match="新しい形式"):
+            project_from_dict(written)
+
     def test_rejects_rate_mismatch(self, rich_project: Project) -> None:
         # 手で直して設定とタイムラインのフレームレートが食い違ったファイルを、どこが悪いか
         # 分かる言葉で断れず、開けない理由が分からない

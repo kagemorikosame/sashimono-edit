@@ -553,3 +553,33 @@ class TestHeldForUpdate:
                 pass
         finally:
             held.release()
+
+
+class TestTheCheckBeforePlacing:
+    def test_the_check_runs_after_the_sync_and_a_refusal_leaves_the_old_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 名前を付ける直前の確かめは、書き終えて同期した後に呼ぶ 断れば仮のファイルを片付け、
+        # 前からある物は変えない ``fill`` の最後で確かめると、同期の間に変わった事を見落とす
+        # （#654 の CodeRabbit）
+        target = tmp_path / "出力.bin"
+        target.write_bytes(b"old")
+        order: list[str] = []
+        plain = os.fsync
+
+        def synced(number: int) -> None:
+            order.append("sync")
+            plain(number)
+
+        def refuse() -> None:
+            order.append("check")
+            raise RuntimeError("取り消した")
+
+        monkeypatch.setattr(os, "fsync", synced)
+        with pytest.raises(RuntimeError, match="取り消した"):
+            atomic.fill_atomic(
+                target, lambda handle: handle.write(b"new"), durable=True, before_placing=refuse
+            )
+        assert order == ["sync", "check"]
+        assert target.read_bytes() == b"old"
+        assert sorted(path.name for path in tmp_path.iterdir()) == ["出力.bin"]

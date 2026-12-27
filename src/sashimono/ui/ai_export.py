@@ -36,6 +36,7 @@ from sashimono.core.userdirs import cache_root
 from sashimono.engine.encode import BitrateChoice, ExportError, ExportSettings
 
 # 試験が差し替える名前は前のまま（書き出しの偽物を ``run_export`` へ当てる）
+from sashimono.engine.encode.export_job import SCOPE_NARROWED_MESSAGE, ScopeGuard
 from sashimono.engine.encode.export_job import export_anywhere as run_export
 
 __all__ = ["AssistantExport", "scratch_folder"]
@@ -90,6 +91,8 @@ class _Worker(QObject):
         #: 置き始めた後の中止を受けてしまい、止めると答えたのに前のファイルが置き換わる
         self._placing = False
         self._lock = threading.Lock()
+        #: 外の AI に使わせる場所の見張り（:class:`ScopeGuard`） 写す直前にも見る
+        self._guard = ScopeGuard()
 
     def cancel(self) -> bool:
         """止めるよう頼む 置き始めた後なら断って偽を返す（置き換えは途中で止めない）"""
@@ -180,6 +183,7 @@ class _Worker(QObject):
                 progress=self.progressed.emit,
                 should_cancel=self._cancel.is_set,
                 notice=notes.append,
+                guard=self._guard,
             )
         except ExportError as exc:
             if self._cancel.is_set():
@@ -196,6 +200,10 @@ class _Worker(QObject):
         self.placing.emit()
         try:
             placed = self._place(scratch)
+        except ExportError as exc:
+            # 写す前に外の AI に使わせる場所が狭まった 仮のファイルは :meth:`run` が消す
+            self.failed.emit(reason_of(exc))
+            return
         except (ToolError, OSError) as exc:
             self.failed.emit(
                 fill_later(
@@ -227,6 +235,11 @@ class _Worker(QObject):
                         path=path,
                     )
                 )
+            # 書き出しに使った外の AI のモデルの素材の場所が、仕上げた後に狭まっていれば写さない
+            # エンジンは仮のファイルを置く所で見るが、写すのはここなので、ここでも見る（写す所で
+            # 止める道は 1 つ #654 の CodeRabbit の講評）
+            if self._guard.narrowed():
+                raise ExportError(SCOPE_NARROWED_MESSAGE)
             # 許したときの書き出し先のままかを、名前を付ける所で照らす 描く数分の間に名前が
             # 現れたり中身が変わったりしていれば、置かずに断る（前のファイルは残る）
             written = copy_atomic(scratch, path, durable=True, expect=self._expect)
