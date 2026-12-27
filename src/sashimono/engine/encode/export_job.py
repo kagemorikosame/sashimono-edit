@@ -268,26 +268,28 @@ def _scope_watch(project: Project, started: ModelScope) -> Callable[[], bool]:
     変わった時だけ確かめる（取り消しの見張りは何度も呼ばれる） 広がっただけなら止めない
     """
     from sashimono.engine.package.plan import model_files_used
-    from sashimono.engine.shapes3d import authorize_model_file, model_dependencies
+    from sashimono.engine.shapes3d import model_reads
 
-    # 子が読む物（始めた範囲で断らない物）は始めた時に決めておく 狭まった後に始めた範囲で
-    # 確かめ直すと、親が取り消された場所を開く
-    before = {
-        path: frozenset(model_dependencies(path, started))
-        for path in (
-            Path(value) for value, origins in model_files_used(project).items() if True in origins
+    # 子が読みうる物（始めた範囲で開いてよい物）は始めた時に決めておく 狭まったかは、そのどれかの
+    # 許しが失われたかで決める 断った物の差で決めると、範囲が広がって新しく見えた MTL の中の別の
+    # 物が断られるだけで止める（#654 の CodeRabbit） 狭まった後に始めた範囲で確かめ直すと、親が
+    # 取り消された場所を開く
+    reads = tuple(
+        dict.fromkeys(
+            place
+            for value, origins in model_files_used(project).items()
+            if True in origins
+            for place in model_reads(Path(value), started)
         )
-        if authorize_model_file(path, "model", scope=started) is not None
-    }
-    if not before:
+    )
+    if not reads:
         return lambda: False
     seen = started
     narrowed = False
 
-    def reads_less(path: Path, refused: frozenset[Path], now: ModelScope) -> bool:
-        if authorize_model_file(path, "model", scope=now) is None:
-            return True
-        return not set(model_dependencies(path, now)) <= refused
+    def still_allowed(place: Path, now: ModelScope) -> bool:
+        # 場所は始めた時に解いた実体なので、解き直さない 書き方で外と分かれば問い合わせない
+        return now.written_allows(place) and now.allows(place)
 
     def watch() -> bool:
         nonlocal seen, narrowed
@@ -297,7 +299,7 @@ def _scope_watch(project: Project, started: ModelScope) -> Callable[[], bool]:
         if now == seen:
             return False
         seen = now
-        narrowed = any(reads_less(path, refused, now) for path, refused in before.items())
+        narrowed = not all(still_allowed(place, now) for place in reads)
         return narrowed
 
     return watch
@@ -412,9 +414,13 @@ def export_anywhere(
             try:
                 # run_in_process は子が終わるまで待ってから戻るので、子はもうファイルを掴んでいない
                 # 付け替える直前の中止も見る（同じプロセスの書き出しと同じ place_export）
-                place_export(scratch, target, should_cancel)
+                # 置く直前にも範囲を見る（``stop``） 最後に見た後に狭まると、狭まる前の範囲で描いた
+                # 物を書き終えた物として置く（#654 の CodeRabbit）
+                place_export(scratch, target, stop)
             except ExportError:
                 _discard(scratch)
+                if narrowed:
+                    raise ExportError(SCOPE_NARROWED_MESSAGE) from None
                 raise
             if notice is not None:
                 for note in outcome.notes:

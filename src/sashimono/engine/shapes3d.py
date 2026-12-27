@@ -526,6 +526,24 @@ def model_dependencies(path: Path, scope: ModelScope) -> tuple[Path, ...]:
     return walked.refused if walked is not None else ()
 
 
+def model_reads(path: Path, scope: ModelScope) -> tuple[Path, ...]:
+    """外の AI が置いた OBJ ``path`` を範囲 ``scope`` で描く時に開いてよいと決まる物（OBJ・MTL・絵
+    の実体の場所 今は無いが開いてよい名前も） OBJ を開けなければ空
+
+    書き出しの子は始めた時の範囲の写しで、ここに出る物を読む 範囲が狭まったかは、これらの
+    どれかの許しが失われたかで決める（:func:`~sashimono.engine.encode.export_job.export_anywhere`）
+    断った物（:func:`model_dependencies`）の差で決めると、範囲が広がって新しく見えた MTL の中の
+    別の物が断られるだけで、狭まったと見誤る（#654 の CodeRabbit）
+    """
+    walked = _walk(path, scope)
+    if walked is None:
+        return ()
+    found = [walked.obj, *walked.absent]
+    found += [place for _name, place, _data in walked.libraries if place is not None]
+    found += [place for place in walked.textures.values() if place is not None]
+    return tuple(dict.fromkeys(found))
+
+
 def read_model_texture(model: Model, path: Path) -> bytes | None:
     """モデルの材質の絵を読む 読む直前に、読んだ OBJ のフォルダと範囲で確かめ直す
 

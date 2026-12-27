@@ -319,7 +319,117 @@ def test_an_export_child_is_stopped_when_the_scope_is_narrowed(
         set_scope_source(None)
     assert asked == [False, True]
     assert not target.exists()
-    assert not [path for path in tmp_path.iterdir() if path.name.startswith("出力")]
+    # 仮のファイル（.出力.….writing.mp4）も残さない
+    assert not [path for path in tmp_path.iterdir() if path.name.lstrip(".").startswith("出力")]
+
+
+def _outside_model_project(obj: Path) -> Any:
+    """外の AI の印の付いたモデルのクリップを 1 つ持つ作品"""
+    from dataclasses import replace
+
+    from sashimono.core.model import (
+        Clip,
+        GeneratedSource,
+        Project,
+        ProjectSettings,
+        Track,
+        TrackKind,
+    )
+    from sashimono.core.timebase import FrameRate
+    from sashimono.effects.sources import MODEL
+
+    params = {**MODEL.default_params(), "file": str(obj), "outside_ai": True}
+    clip = Clip(timeline_start=0, duration=30, source=GeneratedSource(MODEL.kind, params))
+    project = Project.create(ProjectSettings(width=64, height=36, frame_rate=FrameRate(30)))
+    track = Track(kind=TrackKind.VIDEO, name="映像 1", clips=(clip,))
+    return replace(project, timeline=replace(project.timeline, tracks=(track,)))
+
+
+def test_an_export_child_is_stopped_when_the_scope_narrows_just_before_placing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """子が書き終えてから置くまでの間に範囲が狭まっても、置かずに止める 置く直前に見ないと、最後に
+    見た後に狭まった時、狭まる前の範囲で描いた物を書き終えた物として置く（#654 の CodeRabbit）
+    """
+    from sashimono.engine.encode import export_job
+    from sashimono.engine.encode.exporter import ExportError, ExportSettings
+
+    shared = tmp_path / "共有"
+    shared.mkdir()
+    obj = shared / "形.obj"
+    obj.write_text(f"{_TRIANGLE}f 1 2 3\n", encoding="utf-8")
+    current = [ModelScope(folders=((str(shared), "効果音"),), ai_categories=("効果音",))]
+
+    def fake(_job: object, kwargs: dict[str, Any], **options: Any) -> export_job.ExportOutcome:
+        stop = options["should_cancel"]
+        assert not (stop and stop())
+        written = kwargs["settings"].path
+        written.write_bytes(b"made")
+        # 子が書き終えて返る間に、本人が範囲を取り消した
+        current[0] = ModelScope(project_folder=str(tmp_path / "作品"))
+        return export_job.ExportOutcome(path=str(written), notes=())
+
+    monkeypatch.setattr(export_job, "run_in_process", fake)
+    target = tmp_path / "出力.mp4"
+    set_scope_source(lambda: current[0])
+    try:
+        with pytest.raises(ExportError, match="狭まった"):
+            export_job.export_anywhere(
+                _outside_model_project(obj),
+                ExportSettings(path=target, video_codec="libx264"),
+                separate_process=True,
+            )
+    finally:
+        set_scope_source(None)
+    assert not [path for path in tmp_path.iterdir() if path.name.lstrip(".").startswith("出力")]
+
+
+def test_an_export_child_is_not_stopped_when_a_wider_scope_shows_more_refused_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """範囲を広げて MTL が新しく見え、その中の別の絵が断られるだけなら止めない 子が読みうる物の
+    許しは 1 つも失われていない 断った物の差で決めると、広げただけの書き出しを止める（#654 の
+    CodeRabbit）
+    """
+    from sashimono.engine.encode import export_job
+    from sashimono.engine.encode.exporter import ExportSettings
+
+    shared = tmp_path / "共有"
+    hidden = shared / "材質"
+    private = hidden / "非公開"
+    private.mkdir(parents=True)
+    (hidden / "a.mtl").write_text("newmtl red\nKd 1 0 0\nmap_Kd 非公開/t.png\n", encoding="utf-8")
+    (private / "t.png").write_bytes(b"png")
+    obj = shared / "形.obj"
+    obj.write_text(f"mtllib 材質/a.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
+    folders = ((str(shared), "効果音"), (str(hidden), "動画"), (str(private), "動画"))
+    current = [ModelScope(folders=folders, ai_categories=("効果音",))]
+    asked: list[bool] = []
+
+    def fake(_job: object, kwargs: dict[str, Any], **options: Any) -> export_job.ExportOutcome:
+        stop = options["should_cancel"]
+        asked.append(bool(stop and stop()))
+        # 本人が MTL のフォルダを AI に使わせる分類へ替えた（絵のフォルダは使わせないまま）
+        wider = ((str(shared), "効果音"), (str(hidden), "効果音"), (str(private), "動画"))
+        current[0] = ModelScope(folders=wider, ai_categories=("効果音",))
+        asked.append(bool(stop and stop()))
+        written = kwargs["settings"].path
+        written.write_bytes(b"made")
+        return export_job.ExportOutcome(path=str(written), notes=())
+
+    monkeypatch.setattr(export_job, "run_in_process", fake)
+    target = tmp_path / "出力.mp4"
+    set_scope_source(lambda: current[0])
+    try:
+        export_job.export_anywhere(
+            _outside_model_project(obj),
+            ExportSettings(path=target, video_codec="libx264"),
+            separate_process=True,
+        )
+    finally:
+        set_scope_source(None)
+    assert asked == [False, False]
+    assert target.read_bytes() == b"made"
 
 
 def test_the_export_child_gets_the_scope(tmp_path: Path) -> None:

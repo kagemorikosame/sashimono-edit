@@ -405,13 +405,14 @@ def safe_io_place_inherited(
     expected: tuple[int, int],
     mode: int | None = None,
     stop_before_placing: bool = False,
-) -> bool:
+) -> tuple[bool, int | None, bool]:
     """一時の物 ``source`` に棚が受け継がせる許しを当て直してから、置き換えずに ``target`` へ置く
-    当て直したら真
+    （当て直したか, 当てた権限の数字, 持ち主だけで置いたか）を返す
 
-    Windows はいつも DACL を受け継ぎ直す Linux と macOS は棚の既定の ACL（macOS は継承の印の
-    付いた項目）があれば当て、権限の数字 ``mode``（省けば今の数字）も付けてから置く 無ければ当てずに
-    置いて偽 開いた物の身元（装置と番号）が ``expected`` でなければ断る 先があれば
+    Windows はいつも DACL を受け継ぎ直す（数字は無い） Linux と macOS は棚の既定の ACL（macOS は
+    継承の印の付いた項目）があれば当て、権限の数字 ``mode``（省けば今の数字）を棚の決まりで
+    通してから付けて置く 無ければ当てずに置き、置いた後に数字を付ける 棚の既定の ACL を読めない
+    Linux では持ち主だけで置く 開いた物の身元（装置と番号）が ``expected`` でなければ断る 先があれば
     ``FileExistsError`` 許しを当てられなければ移さずに消して ``OSError`` ``stop_before_placing`` は
     試験が、当てた後で移す前に止まった時を作るための物（消さずに ``OSError``）
     """

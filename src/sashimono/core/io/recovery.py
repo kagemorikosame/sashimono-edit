@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -52,11 +53,14 @@ from sashimono.core.io.folder_pin import (
     Folder,
     FolderSwappedError,
     NameStatus,
+    Placed,
     folder_of,
 )
 from sashimono.core.io.locks import HeldLock, is_held, others_holding, try_hold
 from sashimono.core.io.serialize import LEGACY_SUFFIXES, SUFFIX, save_project
 from sashimono.core.model import Project
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "BACKUP_GENERATIONS",
@@ -648,18 +652,20 @@ def backup_folder(target: Path, root: Path | None = None) -> Path:
     return base / f"{stem}-{digest}"
 
 
-def _copy_into(origin: Path, held: Folder, name: str, copied: CopiedOut | None) -> None:
-    """``origin`` を、押さえた棚 ``held`` の中に新しく作る ``name`` へ写し、時刻と権限を付ける
+def _copy_into(origin: Path, held: Folder, name: str, copied: CopiedOut | None) -> int | None:
+    """``origin`` を、押さえた棚 ``held`` の中に新しく作る ``name`` へ写して時刻を付け、置く時に
+    付ける権限の数字を返す（Windows は ``None``）
 
     作るのも書くのも棚の手から 名前で作ると、作る前に棚を差し替えられたとき、差し替えた先へ
     書き、置く所（手の中）で見つからずに失敗し、片付けも差し替えた先で行う（#652 の CodeRabbit
-    の指摘） 持ち主だけが読み書きできる権限で作り、書き終えてから権限を付ける 写す所に作らせると、
+    の指摘） 持ち主だけが読み書きできる権限で作り、権限は置く時に付ける 写す所に作らせると、
     置き場のグループや umask しだいの権限で作られ、書いている間に開いた人が前の中身を読める
-    作った記述子のまま、時刻と権限まで付ける 閉じて開き直すと、umask が持ち主の読み書きを落とす
+    作った記述子のまま時刻まで付ける 閉じて開き直すと、umask が持ち主の読み書きを落とす
     環境（0222 や 0444）で開き直せず、控えが取れない（どちらも PR #640 の CodeRabbit の指摘）
 
-    権限は placed_mode の決まりを通す（持ち主かグループが元と違えば持ち主の分だけ） 画面の保存
-    （``copied`` が無い）も、写した元を開いた手で見た身元から同じ決まりで付ける 数字の権限を
+    権限の数字は placed_mode の決まりで決めて返す（持ち主かグループが元と違えば持ち主の分だけ）
+    置く所が棚の決まりも通して付ける 画面の保存（``copied`` が無い）も、写した元を開いた手で見た
+    身元から同じ決まりで決める 数字の権限を
     写すだけだと、元と違うグループの置き場で、元を読めなかった人が控えなら読める（PR #640 の
     CodeRabbit の指摘） 既定の置き場へ控え直すときも同じ元から決める
     """
@@ -678,9 +684,11 @@ def _copy_into(origin: Path, held: Folder, name: str, copied: CopiedOut | None) 
             number = writer.fileno()
             like = _permission_source(copied, reader, read)
             os.utime(number, ns=times)
-            # 棚の決まり（棚の既定の ACL のマスク・読めない棚は持ち主だけ）も通す
-            os.fchmod(number, held.inherited_mode(placed_mode(like, os.fstat(number))))
-            return
+            # 権限は置く所（:meth:`Folder.place_inherited`）が棚の決まりを通して 1 度で付ける ここで
+            # 付けると、置くまでの間は棚の決まりを通さない数字の一時の物になり、置く所が読み直した
+            # 棚の決まりと別の時点の数字が混ざる（#654 の CodeRabbit の講評） 一時の物は置くまで
+            # 持ち主だけ
+            return placed_mode(like, os.fstat(number))
     # Windows の権限は読むだけの印しか無い 使い捨ての写しから取るとき（``copied``）は付けると
     # 控えを片付けられなくなるので時刻だけ 作品から直に取るときは今までどおり写す 押さえた棚は
     # 改名できない（:func:`folder_of` の ``steady``）ので、名前で付けても同じ棚の物に付く
@@ -689,6 +697,7 @@ def _copy_into(origin: Path, held: Folder, name: str, copied: CopiedOut | None) 
         shutil.copystat(origin, placed)
     else:
         os.utime(placed, ns=times)
+    return None
 
 
 def _permission_source(
@@ -726,6 +735,9 @@ class MadeBackup(NamedTuple):
     #: いないので、呼ぶ側は入れ替え（古い 1 本を消す）をしない 入れ替えると、保存が済んだ
     #: だけで世代の総数が減る（#652 の CodeRabbit の講評）
     added: bool
+    #: 棚の受け継がせる許しを確かめられず、持ち主だけが読める形で置いた 戻す人が保存した人と
+    #: 別の人なら読めないので、呼ぶ側が知らせる（:func:`_tell_private`）
+    private: bool = False
 
 
 def backup_before_save(
@@ -837,10 +849,10 @@ def backup_with_shelf(
                         held.verify()
                         return MadeBackup(folder / same, shelf, added=False)
                 temporary, taken = _take_into(held, take)
-                made = _place_taken(held, folder, temporary, taken)
+                made, private = _place_taken(held, folder, temporary, taken)
                 held.verify()
                 trim_backups(target, root, keep=keep, most=most, failed=failed, shelf=shelf)
-                return MadeBackup(made, shelf, added=True)
+                return MadeBackup(made, shelf, added=True, private=private)
             same = _same_as_newest(held, origin, copied) if reuse else None
             if same is not None and not _newer_elsewhere(target, identity, same, others):
                 # 返す前に、棚がまだその場所にあるかを照らす Linux と macOS では開いた棚を改名
@@ -849,7 +861,7 @@ def backup_with_shelf(
                 # FolderSwappedError（OSError）で下の失敗の道へ渡す
                 held.verify()
                 return MadeBackup(folder / same, shelf, added=False)
-            made = _write_backup(held, folder, origin, copied)
+            made, private = _write_backup(held, folder, origin, copied)
             held.verify()
             trim_backups(target, root, keep=keep, most=most, failed=failed, shelf=shelf)
     except OSError:
@@ -860,7 +872,7 @@ def backup_with_shelf(
         if not existed and identity is not None:
             _remove_new_shelf(folder, identity)
         raise
-    return MadeBackup(made, shelf, added=True)
+    return MadeBackup(made, shelf, added=True, private=private)
 
 
 def _remove_new_shelf(folder: Path, identity: tuple[int, int]) -> None:
@@ -923,8 +935,11 @@ def _take_into(held: Folder, take: Take) -> tuple[str, CopiedOut]:
     return temporary, copied
 
 
-def _place_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) -> Path:
-    """写し終えた一時の控え ``temporary`` を照らし、最後の名前へ置いて権限を付ける 置いた場所を返す
+def _place_taken(
+    held: Folder, folder: Path, temporary: str, copied: CopiedOut
+) -> tuple[Path, bool]:
+    """写し終えた一時の控え ``temporary`` を照らし、最後の名前へ置いて権限を付ける 置いた場所と、
+    持ち主だけで置いたか（:attr:`MadeBackup.private`）を返す
 
     棚の手から開き直し、普通のファイルで写した覚えと同じ中身かを照らす 名前の決め方は
     :func:`_write_backup` と同じ（一時の名前の頭の時刻に連番を足す） 失敗したら一時の物を片付ける
@@ -943,25 +958,18 @@ def _place_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) 
     try:
         if sys.platform == "win32":
             seen = _check_taken(held, folder, temporary, copied)
-            return _place_named(held, folder, temporary, seen)
+            return _place_named(held, folder, temporary, seen)[0], False
         with held.open_read(temporary) as reader:
             opened = os.fstat(reader.fileno())
             if not stat.S_ISREG(opened.st_mode) or _digest_from(reader) != copied.digest:
                 raise OSError(f"控えに写した物が写した中身と合わない: {folder / temporary}")
-            # 棚の決まり（棚の既定の ACL のマスク・読めない棚は持ち主だけ）も通す 通さずに付けると、
-            # 置いた後の付け直しで、棚のマスクで効いていなかった許しや、棚が拒んだ人の読みが効く
-            # （#654 の CodeRabbit）
-            wanted = held.inherited_mode(placed_mode(copied, opened))
-            placed = _place_named(held, folder, temporary, (opened.st_dev, opened.st_ino), wanted)
-            try:
-                # 棚の許しを当て直した時は同じ数字を付け終えている 付け直しても変わらない
-                os.fchmod(reader.fileno(), wanted)
-            except OSError:
-                # 権限を付けられない控えは置いたままにしない（持ち主だけの控えが黙って増える）
-                with contextlib.suppress(OSError):
-                    held.unlink(placed.name)
-                raise
-            return placed
+            # 最後の権限は置く所（:meth:`Folder.place_inherited`）が棚の決まりを通して 1 度で決めて
+            # 当てる ここで後から付け直すと、その間に棚の既定の ACL が狭まった時に古い広い数字で
+            # 上書きし、棚を読めずに持ち主だけにした判断も崩す（#654 の CodeRabbit の講評）
+            wanted = placed_mode(copied, opened)
+            seen = (opened.st_dev, opened.st_ino)
+            placed, result = _place_named(held, folder, temporary, seen, wanted)
+            return placed, _tell_private(placed, result)
     except OSError:
         with contextlib.suppress(OSError):
             held.unlink(temporary)
@@ -999,17 +1007,35 @@ def _check_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) 
 
 def _place_named(
     held: Folder, folder: Path, temporary: str, seen: tuple[int, int], mode: int | None = None
-) -> Path:
+) -> tuple[Path, Placed]:
     """照らした一時の控え ``temporary``（身元 ``seen``）を、空いている最後の名前へ排他で置く
-    置いた場所を返す ``mode`` は :func:`_place_exclusive` へ渡す
+    置いた場所と置いた結果を返す ``mode`` は :func:`_place_exclusive` へ渡す
     """
     stamp = temporary[1:23]
     number = 0
     while True:
         candidate = f"{stamp}-{number:03d}{SUFFIX}"
-        if _place_exclusive(held, temporary, candidate, seen, mode):
-            return folder / candidate
+        result = _place_exclusive(held, temporary, candidate, seen, mode)
+        if result is not None:
+            return folder / candidate, result
         number += 1
+
+
+def _tell_private(placed: Path, result: Placed) -> bool:
+    """持ち主だけで置いたなら記録に警告を残して真
+
+    棚の既定の ACL を確かめられない時は、控えを広げずに持ち主だけで置く 確かめられない許しは
+    拒む項目を含みうるので、元の作品の数字で置くと、棚が拒んだ人まで控えを読める 一方で、戻す人が
+    保存した人と別の人なら、その人は新しい控えを読めない 置けた事は戻せる事を意味しないので、
+    黙らずに知らせる（#654 の CodeRabbit の講評） 画面は保存の知らせにも添える
+    """
+    if result.private:
+        _log.warning(
+            "控えの棚の許しを確かめられないので、控えは保存した人だけが読める形で置いた"
+            " 戻す人が別の人なら読めない: %s",
+            placed,
+        )
+    return result.private
 
 
 def _same_digest_as_newest(held: Folder, copied: CopiedOut) -> str | None:
@@ -1034,8 +1060,12 @@ def _same_digest_as_newest(held: Folder, copied: CopiedOut) -> str | None:
         return None
 
 
-def _write_backup(held: Folder, folder: Path, origin: Path, copied: CopiedOut | None) -> Path:
-    """元 ``origin`` を、押さえた棚 ``held`` へ新しい控えとして置く 置いた場所を返す"""
+def _write_backup(
+    held: Folder, folder: Path, origin: Path, copied: CopiedOut | None
+) -> tuple[Path, bool]:
+    """元 ``origin`` を、押さえた棚 ``held`` へ新しい控えとして置く 置いた場所と、持ち主だけで
+    置いたか（:attr:`MadeBackup.private`）を返す
+    """
     # 時刻が同じなら連番を足す Windows の Python 3.12 は時刻の刻みが約 15ms と粗く、
     # 続けて保存すると同じ名前になって前の控えを上書きしていた（CI で 3.12 だけ落ちた）
     # 連番は時刻の後ろに付けるので、名前で並べれば古い順のまま
@@ -1050,14 +1080,16 @@ def _write_backup(held: Folder, folder: Path, origin: Path, copied: CopiedOut | 
     temporary = f".{stamp}-{uuid.uuid4().hex[:8]}{_COPYING}"
     try:
         expected = origin.stat().st_size
-        _copy_into(origin, held, temporary, copied)
+        wanted = _copy_into(origin, held, temporary, copied)
         found = held.stat(temporary)
         if found.size != expected:
             raise OSError(f"控えの大きさが元と合わない: {folder / temporary}")
         number = 0
         while True:
             candidate = f"{stamp}-{number:03d}{SUFFIX}"
-            if _place_exclusive(held, temporary, candidate, (found.device, found.inode)):
+            seen = (found.device, found.inode)
+            result = _place_exclusive(held, temporary, candidate, seen, wanted)
+            if result is not None:
                 break
             number += 1
     except OSError:
@@ -1066,7 +1098,8 @@ def _write_backup(held: Folder, folder: Path, origin: Path, copied: CopiedOut | 
         with contextlib.suppress(OSError):
             held.unlink(temporary)
         raise
-    return folder / candidate
+    placed = folder / candidate
+    return placed, _tell_private(placed, result)
 
 
 def _held_generations(held: Folder) -> list[str]:
@@ -1406,9 +1439,9 @@ def trim_backups(
 
 def _place_exclusive(
     held: Folder, temporary: str, final: str, seen: tuple[int, int], mode: int | None = None
-) -> bool:
+) -> Placed | None:
     """押さえた棚 ``held`` の中で、写し終えた一時の控え（照らした身元 ``seen``）を最後の名前へ置く
-    既にあれば置かずに偽
+    置いた結果を返す 既にあれば置かずに ``None``
 
     置き換えない改名で置く（OS ごとの手段は Rust の拡張が選ぶ :func:`folder_of`）
     ``rename`` は Windows 以外では黙って上書きするので使わない 置くのは身元を取った手の中
@@ -1417,15 +1450,13 @@ def _place_exclusive(
     照らし終えるまで受け継がない形で作った一時の物（:meth:`Folder.create_unshared`）に、置く前に
     棚の受け継がせる許しを当て直す（:meth:`Folder.place_inherited` Windows の DACL Linux の
     既定の ACL macOS の継承の印の付いた項目） 当てないと、保存した人と違う人が戻す共有の棚で、
-    新しい控えを戻す人が読めない（#654 の CodeRabbit） ``mode`` は Linux と macOS で当てる時に
-    付ける権限の数字（省けば今の数字） 棚に受け継がせる許しが無ければ当てずに置き、権限は呼ぶ側が
-    置いた後に付ける
+    新しい控えを戻す人が読めない（#654 の CodeRabbit） ``mode`` は Linux と macOS で付ける権限の
+    数字（省けば今の数字） 最後の数字は置く所が棚の決まりを通して当てる
     """
     try:
-        held.place_inherited(temporary, final, seen, mode)
+        return held.place_inherited(temporary, final, seen, mode)
     except FileExistsError:
-        return False
-    return True
+        return None
 
 
 #: 写している途中の控えを、落ちた残りと見なすまでの時間（秒） ほかの窓が今まさに写している

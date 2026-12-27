@@ -212,8 +212,8 @@ class TestBackup:
         shelf = backup_folder(target, state)
         plain_place = recovery._place_exclusive
 
-        def placed_then_moved(*args: Any) -> bool:
-            placed: bool = plain_place(*args)
+        def placed_then_moved(*args: Any) -> Any:
+            placed = plain_place(*args)
             try:
                 shelf.rename(shelf.with_name(shelf.name + "-移した"))
             except PermissionError as exc:
@@ -1391,3 +1391,30 @@ class TestCopiesAreWrittenAside:
         assert not old.exists()
         assert fresh.is_file()
         assert len(list(folder.glob("*.sme"))) == 1
+
+
+def test_a_backup_placed_only_for_the_saver_is_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """棚の許しを確かめられず持ち主だけで置いた控えは、置けても記録に警告を残し、呼ぶ側へ印を返す
+    黙ると、戻す人が保存した人と別の人の時に、読めない控えしか無いと後で分かる（#654 の
+    CodeRabbit の講評）
+    """
+    import logging
+
+    from sashimono.core.io import recovery
+    from sashimono.core.io.folder_pin import Placed
+
+    target = tmp_path / "本編.sme"
+    target.write_text("中身", "utf-8")
+    plain = Folder.place_inherited
+
+    def privately(self: Folder, *args: Any, **kwargs: Any) -> Placed:
+        placed = plain(self, *args, **kwargs)
+        return placed._replace(private=True)
+
+    monkeypatch.setattr(Folder, "place_inherited", privately)
+    with caplog.at_level(logging.WARNING, logger=recovery.__name__):
+        made = recovery.backup_with_shelf(target, tmp_path / "state")
+    assert made is not None and made.private
+    assert any("保存した人だけが読める" in record.getMessage() for record in caplog.records)

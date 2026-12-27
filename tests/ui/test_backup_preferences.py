@@ -136,7 +136,7 @@ with folder_pin.folder_of(shelf, steady=True) as held:
         writer.write(b"data")
     found = held.stat(temporary)
     placed = held.place_inherited(temporary, final, (found.device, found.inode), 0o640)
-    assert placed is inherited, placed
+    assert placed.inherited is inherited, placed
 assert (shelf / final).read_bytes() == b"data"
 """
 
@@ -157,7 +157,8 @@ with folder_pin.folder_of(shelf, steady=True) as held:
     with held.create_unshared(temporary, temporary + ".private") as writer:
         writer.write(b"data")
     found = held.stat(temporary)
-    held.place_inherited(temporary, final, (found.device, found.inode), 0o644)
+    placed = held.place_inherited(temporary, final, (found.device, found.inode), 0o644)
+    assert placed.private and placed.mode == 0o600, placed
 """
 
 #: /proc を覆った中で、見た後に別のフォルダへ差し替えた仮のフォルダの権限を整えようとする
@@ -713,7 +714,7 @@ class TestTheBackups:
                 final: str,
                 seen: tuple[int, int],
                 mode: int | None = None,
-            ) -> bool:
+            ) -> folder_pin.Placed | None:
                 if temporary.endswith(".copying"):
                     modes.append(stat.S_IMODE((shelf / temporary).stat().st_mode))
                 return plain(held, temporary, final, seen, mode)
@@ -950,7 +951,7 @@ class TestTheBackups:
             with held.create_unshared(temporary, temporary + ".private") as writer:
                 writer.write(b"data")
             found = held.stat(temporary)
-            assert held.place_inherited(temporary, final, (found.device, found.inode))
+            assert held.place_inherited(temporary, final, (found.device, found.inode)).inherited
         assert sorted(path.name for path in shelf.iterdir()) == [final]
         assert (shelf / final).read_bytes() == b"data"
         # 許しの数が 0 でない（空の DACL ではない）事を、読めた事と別に確かめる
@@ -1031,7 +1032,9 @@ class TestTheBackups:
             monkeypatch.undo()
             assert not (shelf / final).exists()
             assert lent(shelf / temporary)
-            assert held.place_inherited(temporary, final, (found.device, found.inode), 0o640)
+            assert held.place_inherited(
+                temporary, final, (found.device, found.inode), 0o640
+            ).inherited
         assert lent(shelf / final)
         assert stat.S_IMODE((shelf / final).stat().st_mode) == 0o640
 
@@ -1081,6 +1084,8 @@ class TestTheBackups:
         # 拒んだ人まで控えを読める（#654 の CodeRabbit の指摘）
         if not sys.platform.startswith("linux"):
             pytest.skip("Linux の /proc の話")
+        if os.geteuid() == 0:
+            pytest.skip("root は読む権利の無いフォルダも読める")
         shelf = tmp_path / "棚"
         shelf.mkdir()
         _lending_to_nobody(shelf)
@@ -1092,10 +1097,15 @@ class TestTheBackups:
         finally:
             shelf.chmod(0o700)
 
-    def test_a_backup_does_not_pass_the_mask_of_the_shelf_on_linux(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(("other", "expected"), [(0, 0o640), (4, 0o644)])
+    def test_a_backup_does_not_pass_the_mask_of_the_shelf_on_linux(
+        self, tmp_path: Path, other: int, expected: int
+    ) -> None:
         # 棚の既定の ACL のマスクで効いていない名前付きの許しは、控えでも効かせない 元の作品の
         # グループの分をマスクへ置き換えで当てると、棚が r-- に絞った人が控えを書き換えられる
-        # （#654 の CodeRabbit の講評）
+        # （#654 の CodeRabbit の講評） ほかの人の分も棚の other と重ねる 棚が other::--- で
+        # 拒むのに元の作品の数字のまま当てると、棚へ辿り着ける人が控えを読める（#654 の
+        # CodeRabbit の指摘） 棚が other::r-- で許すなら元の作品の分（r--）のまま
         import struct
 
         from sashimono.core.io import folder_pin
@@ -1110,10 +1120,10 @@ class TestTheBackups:
             pytest.skip("nobody の利用者が無い")
         shelf = tmp_path / "棚"
         shelf.mkdir()
-        # 持ち主 rwx・nobody rw-・グループ r--・マスク r--・ほかの人 ---
+        # 持ち主 rwx・nobody rw-・グループ r--・マスク r--・ほかの人 other
         undefined = 0xFFFFFFFF
         entries = [(0x01, 7, undefined), (0x02, 6, nobody), (0x04, 4, undefined)]
-        entries += [(0x10, 4, undefined), (0x20, 0, undefined)]
+        entries += [(0x10, 4, undefined), (0x20, other, undefined)]
         value = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
         try:
             os.setxattr(shelf, "system.posix_acl_default", value)
@@ -1123,11 +1133,12 @@ class TestTheBackups:
         with folder_pin.folder_of(shelf, steady=True) as held:
             # 元の作品のグループは書ける（0664） 棚のマスクと重ねると r--
             wanted = held.inherited_mode(0o664)
-            assert wanted == 0o644
+            assert wanted == expected
             with held.create_unshared(temporary, temporary + ".private") as writer:
                 writer.write(b"data")
             found = held.stat(temporary)
-            assert held.place_inherited(temporary, final, (found.device, found.inode), 0o664)
+            result = held.place_inherited(temporary, final, (found.device, found.inode), 0o664)
+            assert result.inherited and result.mode == expected
         placed = os.getxattr(shelf / final, "system.posix_acl_access")
         items = [
             struct.unpack_from("<HHI", placed, 4 + 8 * index)
@@ -1135,9 +1146,10 @@ class TestTheBackups:
         ]
         mask = next(allowed for tag, allowed, _id in items if tag == 0x10)
         named = next(allowed for tag, allowed, uid in items if tag == 0x02 and uid == nobody)
-        # nobody の効く許しは r-- を越えない
+        # nobody の効く許しは r-- を越えない ほかの人の分は棚の other と重ねた物
         assert named & mask & 0o2 == 0
-        assert stat.S_IMODE((shelf / final).stat().st_mode) == 0o644
+        assert next(allowed for tag, allowed, _id in items if tag == 0x20) == expected & 0o7
+        assert stat.S_IMODE((shelf / final).stat().st_mode) == expected
 
     def test_a_backup_is_placed_on_a_shelf_that_cannot_be_listed_on_linux(
         self, tmp_path: Path
@@ -1161,7 +1173,9 @@ class TestTheBackups:
                 with held.create_unshared(temporary, temporary + ".private") as writer:
                     writer.write(b"data")
                 found = held.stat(temporary)
-                assert held.place_inherited(temporary, final, (found.device, found.inode), 0o640)
+                assert held.place_inherited(
+                    temporary, final, (found.device, found.inode), 0o640
+                ).inherited
             assert (shelf / final).read_bytes() == b"data"
             assert lent(shelf / final)
         finally:
@@ -1187,7 +1201,9 @@ class TestTheBackups:
             with held.create_unshared(temporary, temporary + ".private") as writer:
                 writer.write(b"data")
             found = held.stat(temporary)
-            assert held.place_inherited(temporary, final, (found.device, found.inode), 0o640)
+            assert held.place_inherited(
+                temporary, final, (found.device, found.inode), 0o640
+            ).inherited
             assert lent(shelf / final)
             with held.open_read(final) as reader:
                 assert held.access_like_new(reader)

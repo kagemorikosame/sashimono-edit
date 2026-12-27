@@ -42,6 +42,7 @@ __all__ = [
     "FolderSwappedError",
     "NameStatus",
     "PinnedFolder",
+    "Placed",
     "folder_of",
     "is_pinned",
     "owner_only_access",
@@ -119,6 +120,17 @@ class NameStatus(NamedTuple):
         return (self.device, self.inode, self.size, self.touched_ns)
 
 
+class Placed(NamedTuple):
+    """控えを置いた結果（:meth:`Folder.place_inherited`）"""
+
+    #: 棚が受け継がせる許しを当て直した
+    inherited: bool
+    #: 当てた権限の数字（Linux と macOS Windows は数字を付けないので ``None``）
+    mode: int | None
+    #: 棚の受け継がせる許しを読めず、持ち主だけで置いた 戻す人が別の人なら読めない
+    private: bool
+
+
 class Folder:
     """開いたフォルダ 中の名前を、開いたフォルダを基準に作る・付け替える・消す
 
@@ -187,22 +199,26 @@ class Folder:
 
     def place_inherited(
         self, source: str, target: str, expected: tuple[int, int], mode: int | None = None
-    ) -> bool:
+    ) -> Placed:
         """照らした一時の物 ``source`` にこのフォルダが受け継がせる許しを当て直してから、
         置き換えずに ``target`` へ置く（:func:`sashimono.native.safe_io_place_inherited`）
-        当て直したら真
+
+        最後の権限（数字と許し）はここで 1 度だけ決めて当て、当てた数字を返す 呼ぶ側は付け直さない
+        別の時点の数字で付け直すと、その間に棚の既定の ACL が狭まった時に古い広い数字で上書きし、
+        棚を読めずに持ち主だけにした判断も崩す（#654 の CodeRabbit の講評）
 
         :meth:`create_unshared` で作った物は、照らし終えるまで受け継がない（Windows は今の利用者
         だけの DACL Linux と macOS は ACL を外した場所で作る） そのまま置くと、棚の受け継がせる
         許しで控えを読んでいた人（戻す人）が新しい控えを読めない（#654 の CodeRabbit の講評）
         当ててから移すので、途中で止まっても最後の名前に受け継がない物は残らない Linux と macOS は
-        棚に受け継がせる許しが無ければ何も当てずに置いて偽（権限は呼ぶ側が置いた後に付ける）
-        ``mode`` は当てる時に付ける権限の数字（Linux と macOS） 身元が ``expected`` の物だけを
-        置く 先があれば ``FileExistsError``
+        棚に受け継がせる許しが無ければ許しは当てずに置き、置いた後に数字だけを付ける
+        ``mode`` は付ける権限の数字（Linux と macOS 棚の決まり :meth:`inherited_mode` を通す）
+        身元が ``expected`` の物だけを置く 先があれば ``FileExistsError``
         """
-        return native.safe_io_place_inherited(
+        inherited, applied, private = native.safe_io_place_inherited(
             self._handle, str(self.path), source, target, expected, mode, STOP_BEFORE_PLACING
         )
+        return Placed(inherited, applied, private)
 
     def inherited_mode(self, mode: int) -> int:
         """権限の数字 ``mode`` の物をこのフォルダに今新しく置くと付く数字

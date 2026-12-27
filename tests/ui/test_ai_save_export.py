@@ -751,6 +751,24 @@ class TestTheTargetChangingAfterApproval:
         window._write_project_file(other)
         assert json.loads(other.read_text(encoding="utf-8"))["version"] == FORMAT_VERSION
 
+    def test_a_backup_placed_only_for_the_saver_is_shown_in_the_save_note(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 棚の許しを確かめられず持ち主だけで置いた控えは、置けても保存の知らせに添える 黙ると、
+        # 戻す人が別の人の時に読めない控えしか無いと後で分かる（#654 の CodeRabbit の講評）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+        from sashimono.core.io.recovery import backup_with_shelf as plain
+
+        def privately(*args: Any, **kwargs: Any) -> Any:
+            made = plain(*args, **kwargs)
+            return None if made is None else made._replace(private=True)
+
+        monkeypatch.setattr(main_window, "backup_with_shelf", privately)
+        note = window._back_up(project_file)
+        assert "自分だけが読める形で置いた" in note
+
     def test_a_screen_save_that_fails_keeps_the_oldest_generation(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1181,9 +1199,9 @@ class TestTheTargetChangingAfterApproval:
         plain_place = recovery_module._place_exclusive
         others: list[Path] = []
 
-        def placed_then_swapped(*args: Any) -> bool:
-            placed: bool = plain_place(*args)
-            if placed and not others:
+        def placed_then_swapped(*args: Any) -> Any:
+            placed = plain_place(*args)
+            if placed is not None and not others:
                 try:
                     shelf.rename(shelf.with_name(shelf.name + "-退けた"))
                 except PermissionError as exc:

@@ -77,6 +77,20 @@ fn os_error(error: io::Error, filename: &Path) -> PyErr {
     }
 }
 
+/// 控えを置いた結果（[`os::place_inherited`]）
+///
+/// 最後の権限（数字と許し）は置く所が 1 回で決めて当て、当てた数字を返す 呼ぶ側が別の時点の
+/// 数字で付け直すと、その間に棚の既定の ACL が狭まった時に古い広い数字で上書きし、棚を読めずに
+/// 持ち主だけにした判断も崩す（#654 の CodeRabbit の講評）
+pub struct Placed {
+    /// 棚が受け継がせる許しを当て直した
+    inherited: bool,
+    /// 当てた権限の数字（Linux と macOS Windows は数字を付けないので無い）
+    mode: Option<u32>,
+    /// 棚の受け継がせる許しを読めず、持ち主だけで置いた（戻す人が別の人なら読めない）
+    private: bool,
+}
+
 #[cfg(unix)]
 mod os {
     //! Linux と macOS 開いたフォルダの記述子を基準に扱う
@@ -87,7 +101,7 @@ mod os {
     use std::path::{Component, Path};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::Handle;
+    use super::{Handle, Placed};
 
     fn c_text(text: &OsStr) -> io::Result<CString> {
         CString::new(text.as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
@@ -756,8 +770,9 @@ mod os {
     /// （戻す人）が、新しい控えを読めない（#654 の CodeRabbit の講評） 照らした手を開き直して
     /// 身元が `expected` かを見て、その手に許しと権限の数字 `mode`（省けば今の数字）を当て、名前が
     /// 今もその手の物かを見てから移す 当て直せなければ移さずに消す 棚に受け継がせる許しが無ければ
-    /// 何も当てずに移して偽（権限は呼ぶ側が置いた後に付ける 今までと同じ） `stop_before_placing`
-    /// は試験が止まった時を作るための物 当てた後、移す前に止まったように、消さずに断る
+    /// 許しは当てずに移し、移した後に数字だけを付ける 最後の数字は棚の決まりを通してここで 1 度だけ
+    /// 決めて当て、当てた数字を返す（[`Placed`]） `stop_before_placing` は試験が止まった時を作る
+    /// ための物 当てた後、移す前に止まったように、消さずに断る
     pub fn place_inherited(
         handle: Handle,
         _folder: &Path,
@@ -766,7 +781,7 @@ mod os {
         expected: (u64, u128),
         mode: Option<u32>,
         stop_before_placing: bool,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Placed> {
         let folder = descriptor(handle)?;
         let (from, to) = (c_text(source)?, c_text(target)?);
         let flags =
@@ -781,14 +796,33 @@ mod os {
         if found.st_mode & libc::S_IFMT != libc::S_IFREG || seen != expected {
             return Err(io::Error::from_raw_os_error(libc::EACCES));
         }
-        let Some(access) = inherited_access(folder)? else {
-            rename_new(folder, &from, folder, &to)?;
-            return Ok(false);
-        };
-        // 数字は棚の決まりを通す（棚のマスクとの重なり・棚を読めない時は持ち主だけ
-        // [`inherited_mode`]） 呼ぶ側も置いた後に同じ数字を付ける
         #[allow(clippy::unnecessary_cast)] // mode_t の幅は OS ごとに違う
-        let wanted = access.mode_for(mode.unwrap_or((found.st_mode as u32) & 0o7777));
+        let asked = mode.unwrap_or((found.st_mode as u32) & 0o7777) & 0o7777;
+        let Some(access) = inherited_access(folder)? else {
+            // 受け継がせる許しの無い棚は、置いてから数字を付ける 付けてから置くと、その間に
+            // 落ちた時に広い数字の一時の物が残る（#653 の CodeRabbit） 付けられなければ置いた物を
+            // 外す（持ち主だけの控えを黙って増やさない）
+            rename_new(folder, &from, folder, &to)?;
+            // SAFETY: 自分で開いた記述子へ権限の数字を当てる
+            if let Err(error) = check(unsafe { libc::fchmod(opened.0, asked as libc::mode_t) }) {
+                if status_at(folder, &to, libc::AT_SYMLINK_NOFOLLOW)
+                    .is_ok_and(|now| same(&now, &found))
+                {
+                    // SAFETY: to は NUL で終わる
+                    unsafe { libc::unlinkat(folder, to.as_ptr(), 0) };
+                }
+                return Err(error);
+            }
+            return Ok(Placed {
+                inherited: false,
+                mode: Some(asked),
+                private: false,
+            });
+        };
+        // 数字は棚の決まりを通す（棚の既定の ACL との重なり・棚を読めない時は持ち主だけ
+        // [`inherited_mode`]） 使い回す控えの照らしも同じ決まりで比べる
+        let wanted = access.mode_for(asked);
+        let private = access.unreadable();
         // 棚の許しは仮の名のうちに当てる 完成の名前へ移した後に当てると、その間に止まった時に
         // 戻す人が読めない控えが世代として残る（#654 の CodeRabbit の講評） 当てるのは照らし
         // 終えた中身（完成の世代と同じ物）なので、仮の名のうちに読める人は完成の名前でも読める
@@ -819,7 +853,11 @@ mod os {
             return Err(io::Error::from_raw_os_error(libc::EACCES));
         }
         rename_new(folder, &from, folder, &to)?;
-        Ok(true)
+        Ok(Placed {
+            inherited: !private,
+            mode: Some(wanted),
+            private,
+        })
     }
 
     /// 権限の数字 `mode` の物を棚 `handle` に今新しく置くと付く数字
@@ -932,14 +970,27 @@ mod os {
             if self.unreadable {
                 return mode & 0o600;
             }
-            let limit = entries(&self.value)
-                .iter()
-                .find(|(tag, _, _)| *tag == ACL_MASK)
-                .map(|(_, allowed, _)| u32::from(*allowed));
-            match limit {
-                Some(limit) => (mode & !0o070) | (((mode >> 3) & limit & 0o7) << 3),
-                None => mode,
-            }
+            let found = entries(&self.value);
+            let allowed = |wanted: u16| {
+                found
+                    .iter()
+                    .find(|(tag, _, _)| *tag == wanted)
+                    .map(|(_, allowed, _)| u32::from(*allowed))
+            };
+            // グループの分はマスク（無ければ持ち主のグループ）と、ほかの人の分は棚の ACL_OTHER と
+            // 重ねる ほかの人の分を数字のまま当てると、棚が other::--- で拒んでも、棚へ辿り着ける
+            // 人が控えを読める（#654 の CodeRabbit の指摘） 持ち主の分は重ねない 持ち主が読めない
+            // 控えは、使い回す時の照らしも片付けもできない
+            let group = allowed(ACL_MASK)
+                .or_else(|| allowed(ACL_GROUP_OBJ))
+                .unwrap_or(0o7);
+            let other = allowed(ACL_OTHER).unwrap_or(0o7);
+            (mode & !0o077) | (((mode >> 3) & group & 0o7) << 3) | (mode & other & 0o7)
+        }
+
+        /// 棚の既定の ACL を読めず、持ち主だけで置くか
+        fn unreadable(&self) -> bool {
+            self.unreadable
         }
     }
 
@@ -1163,6 +1214,10 @@ mod os {
         fn mode_for(&self, mode: u32) -> u32 {
             mode
         }
+
+        fn unreadable(&self) -> bool {
+            false
+        }
     }
 
     /// ACL の項目ごとの文字（利用者・許す拒む・許し・印） 比べるのに使う
@@ -1290,6 +1345,10 @@ mod os {
 
         fn mode_for(&self, mode: u32) -> u32 {
             mode
+        }
+
+        fn unreadable(&self) -> bool {
+            false
         }
     }
 
@@ -1842,7 +1901,7 @@ mod os {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::path::Path;
 
-    use super::Handle;
+    use super::{Handle, Placed};
 
     type RawHandle = isize;
 
@@ -2517,7 +2576,7 @@ mod os {
     /// その物は動かさない 許しを戻せなければ、移さずにその手で消して断る アクセス制御を持たない所
     /// （FAT など）は戻す物が無いのでそのまま移す `stop_before_placing` は試験が止まった時を作る
     /// ための物 戻した後、移す前に止まったように、消さずに断る 権限の数字（`mode`）は Windows に
-    /// 無いので見ない いつも受け継ぎ直すので真
+    /// 無いので見ない いつも受け継ぎ直す
     pub fn place_inherited(
         _handle: Handle,
         folder: &Path,
@@ -2526,7 +2585,7 @@ mod os {
         expected: (u64, u128),
         _mode: Option<u32>,
         stop_before_placing: bool,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Placed> {
         let opened = open(
             &folder.join(source),
             READ_CONTROL | WRITE_DAC | DELETE | FILE_READ_ATTRIBUTES,
@@ -2536,7 +2595,11 @@ mod os {
         )?;
         let result = place_opened(opened, &folder.join(target), expected, stop_before_placing);
         close(opened);
-        result.map(|()| true)
+        result.map(|()| Placed {
+            inherited: true,
+            mode: None,
+            private: false,
+        })
     }
 
     /// Windows は権限の数字を付けないので、そのまま
@@ -3322,9 +3385,9 @@ fn safe_io_rename(
 }
 
 /// 写し終えて照らした一時の物 `source` に棚が受け継がせる許しを当て直してから、置き換えずに
-/// `target` へ置く 当て直したら真（Windows はいつも 棚に受け継がせる許しの無い Linux と macOS は
-/// 当てずに置いて偽） 開いた物の身元（装置と番号）が `expected` でなければ断る 先があれば
-/// FileExistsError `mode` は当て直す時に付ける権限の数字（Linux と macOS 省けば今の数字）
+/// `target` へ置く （当て直したか, 当てた権限の数字, 持ち主だけで置いたか）を返す（[`Placed`]）
+/// 開いた物の身元（装置と番号）が `expected` でなければ断る 先があれば FileExistsError `mode` は
+/// 付ける権限の数字（Linux と macOS 省けば今の数字 棚の決まりを通してから当てる）
 /// `stop_before_placing` は試験が止まった時を作るための物
 #[pyfunction]
 #[pyo3(signature = (handle, folder, source, target, expected, mode=None, stop_before_placing=false))]
@@ -3338,7 +3401,7 @@ fn safe_io_place_inherited(
     expected: (u64, u128),
     mode: Option<u32>,
     stop_before_placing: bool,
-) -> PyResult<bool> {
+) -> PyResult<(bool, Option<u32>, bool)> {
     checked(&source)?;
     checked(&target)?;
     py.detach(|| {
@@ -3352,6 +3415,7 @@ fn safe_io_place_inherited(
             stop_before_placing,
         )
     })
+    .map(|placed| (placed.inherited, placed.mode, placed.private))
     .map_err(|error| os_error(error, &folder.join(&source)))
 }
 

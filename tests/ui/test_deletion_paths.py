@@ -491,12 +491,12 @@ class TestABrokenCopyInTheChosenFolder:
         chosen = tmp_path / "選んだ置き場"
         plain_copy = recovery_module._copy_into
 
-        def copy(source: Path, held: folder_pin.Folder, name: str, copied: Any) -> None:
+        def copy(source: Path, held: folder_pin.Folder, name: str, copied: Any) -> int | None:
             if held.path.is_relative_to(chosen):
                 with held.create(name, private=True) as writer:
                     writer.write(b"half")
                 raise OSError("書いている途中でドライブを抜いた")
-            plain_copy(source, held, name, copied)
+            return plain_copy(source, held, name, copied)
 
         monkeypatch.setattr(recovery_module, "_copy_into", copy)
         # 画面の手の保存は棚の手から直に写す（main_window.snapshot_of） 写す側で途中まで書いて
