@@ -631,7 +631,11 @@ def export_snapshot(project: Project, frame_range: tuple[int, int] | None = None
 
     span = frame_range or (0, project.duration)
     snapshot = take_snapshot(drawn_script_kinds(project))
-    if snapshot.differs_from_preview(drawn_script_kinds(project, span)):
+    # 欄の Lua を走らせるかは描く側と同じく、作品の値と写しを取った時の許す設定で決める
+    # （:meth:`~sashimono.engine.render.scripts.ScriptStage._field_lua_held`） 走らない欄は断る
+    # 目安に入れない 写しには入れたままにする 入れても走らないので読まれない
+    runs = not project.field_lua_held or snapshot.field_lua_allowed
+    if snapshot.differs_from_preview(drawn_script_kinds(project, span, field_lua=runs)):
         raise ExportError(SCRIPTS_DIFFER)
     return snapshot
 

@@ -1095,6 +1095,95 @@ class TestTenthReview:
         # 書き換えた後に写しを取り直すと、プレビューと違うので断る
         assert take_snapshot([kind]).differs_from_preview()
 
+    def test_field_lua_keeps_reading_the_snapshot_on_later_frames(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、欄の Lua のランタイムが走り終えて写しを外した後、同じ描く係の次のコマから
+        今のファイルのモジュールを読み、書き出しの途中の書き換えが絵に混ざる（#666 の CodeRabbit）"""
+        from sashimono.compat.aviutl.snapshot import field_lua_kind
+        from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
+
+        helper = tmp_path / "helper.lua"
+        helper.write_text("return { alpha = 0.25 }\n", "utf-8")
+        shared(main="obj.draw()\n", roots=(tmp_path,))
+        body = 'obj.alpha = require("helper").alpha\n'
+        field = Effect(kind=SCRIPT_CONTROL_KIND, params={SCRIPT_SOURCE: body})
+        preview = ScriptStage(script_catalog(), screen=(8, 8))
+        try:
+            preview.run(
+                Clip(timeline_start=0, duration=10), (field,), blank_image(4, 4), frame=0, fps=30.0
+            )
+        finally:
+            preview.close()
+        snapshot = take_snapshot([field_lua_kind(body)])
+        assert not snapshot.differs_from_preview()
+        helper.write_text("return { alpha = 0.75 }\n", "utf-8")
+        stage = ScriptStage(snapshot, screen=(8, 8))
+        try:
+            seen = [
+                float(
+                    stage.run(
+                        Clip(timeline_start=0, duration=10),
+                        (field,),
+                        blank_image(4, 4),
+                        frame=frame,
+                        fps=30.0,
+                    )[0].alpha
+                )
+                for frame in range(3)
+            ]
+        finally:
+            stage.close()
+        assert seen == pytest.approx([0.25, 0.25, 0.25])
+
+    @pytest.mark.parametrize("held", [True, False])
+    def test_a_held_field_lua_does_not_stop_the_export(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog], held: bool
+    ) -> None:
+        """壊れると、作品が止めていて描く側が走らせない欄の Lua まで書き出しの前の照らしに数え、
+        読むモジュールの書き換えだけで書き出しを断る 止めたままでは描き直しても記録を新しく
+        できない（#666 の CodeRabbit） 止めていない欄は今までどおり断る"""
+        from dataclasses import replace
+
+        from sashimono.compat.aviutl.catalog import field_lua_allowed, set_field_lua_allowed
+        from sashimono.core.model import Project
+        from sashimono.core.model.timeline import Track, TrackKind
+        from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
+        from sashimono.engine.encode.exporter import ExportError, export_snapshot
+
+        helper = tmp_path / "helper.lua"
+        helper.write_text("return { alpha = 0.25 }\n", "utf-8")
+        shared(main="obj.draw()\n", roots=(tmp_path,))
+        body = 'obj.alpha = require("helper").alpha\n'
+        field = Effect(kind=SCRIPT_CONTROL_KIND, params={SCRIPT_SOURCE: body})
+        # 前に許してプレビューで走らせた
+        stage = ScriptStage(script_catalog(), screen=(8, 8))
+        try:
+            stage.run(
+                Clip(timeline_start=0, duration=10), (field,), blank_image(4, 4), frame=0, fps=30.0
+            )
+        finally:
+            stage.close()
+        helper.write_text("return { alpha = 0.75 }\n", "utf-8")
+        clip = Clip(timeline_start=0, duration=10, effects=(field,))
+        base = Project.create()
+        project = replace(
+            base.with_timeline(
+                replace(base.timeline, tracks=(Track(kind=TrackKind.VIDEO, clips=(clip,)),))
+            ),
+            field_lua_held=held,
+        )
+        before = field_lua_allowed()
+        set_field_lua_allowed(False)
+        try:
+            if held:
+                export_snapshot(project)
+            else:
+                with pytest.raises(ExportError):
+                    export_snapshot(project)
+        finally:
+            set_field_lua_allowed(before)
+
     def test_a_fill_manner_that_is_not_a_word_is_saved(self) -> None:
         """壊れると、効き方の欄が文字でない（アニメーションの値・数の並び）作品を保存し直す時に
         hash できずに落ち、前は保存できた作品が保存できない"""

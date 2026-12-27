@@ -328,7 +328,7 @@ def _note_fonts(
 
 
 def drawn_script_kinds(
-    project: Project, frame_range: tuple[int, int] | None = None
+    project: Project, frame_range: tuple[int, int] | None = None, *, field_lua: bool = True
 ) -> tuple[str, ...]:
     """書き出しが実際に描く AviUtl のスクリプトの種類の名前（重なりを除いて出てきた順）
 
@@ -346,6 +346,10 @@ def drawn_script_kinds(
     グループ制御の効果は数えず、描く側が走らせる所で見る
     （:meth:`~sashimono.compat.aviutl.snapshot.ScriptSnapshot.note_drawn`） 置いた区間から数えると、
     倍速で飛ばすコマや、グループの当てる相手の無い所の台本まで数え、描かない台本で断る
+
+    ``field_lua`` が偽なら作品の欄の Lua を数えない 描く側が走らせない（作品が止めていて、許す
+    設定も切）時に渡す 数えると、走らない欄の Lua が読むモジュールの書き換えだけで書き出しを
+    断り、止めたままでは描き直しても記録を新しくできない（#666 の CodeRabbit）
     """
     seen: dict[str, None] = {}
     #: たどったシーン → たどった深さ 深い所で先にたどると、上限で中のシーンを数えずに終える
@@ -360,7 +364,7 @@ def drawn_script_kinds(
         if not effect.enabled:
             return
         note(effect.kind)
-        if effect.kind == SCRIPT_CONTROL_KIND:
+        if effect.kind == SCRIPT_CONTROL_KIND and field_lua:
             # 欄の Lua も本文ごとの名前で数える（読むモジュールを写すため 埋め込みと同じ）
             written = effect.params.get(SCRIPT_SOURCE, "")
             if isinstance(written, str):

@@ -707,7 +707,13 @@ class ScriptStage:
                     state.settle_limit = _settle_limit(state, pending, slots)
                     # 本文ごとの名前で走らせ、読んだモジュールをプレビューの記録と書き出しの写しへ
                     # 入れる（テキストに埋め込んだ Lua と同じ）
-                    result = self._field_lua().run(
+                    field_runtime = self._field_lua()
+                    # 写しは走らせる度に付け直す 欄の Lua のランタイムは走り終えると大域と一緒に
+                    # 写しも外す（:meth:`LuaScriptRuntime.reset`） 作る時だけ付けると、同じ書き出しの
+                    # 次のコマから今のファイルのモジュールを読み、途中の書き換えが絵に混ざる
+                    # （#666 の CodeRabbit）
+                    field_runtime.use_snapshot(self._snapshot)
+                    result = field_runtime.run(
                         written,
                         state,
                         script=_SCRIPT_CONTROL_LABEL,
