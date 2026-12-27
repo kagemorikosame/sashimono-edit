@@ -290,13 +290,17 @@ def find_orphans(root: Path | None = None) -> list[RecoveryEntry]:
         held = meta.get("field_lua_held")
         name = meta.get("name")
         if meta and not _pairs_with(meta, project_path):
-            # 本文とメモが組でない（メモの確定の前に落ちた・前の版のメモ） 欄の Lua は止める側に
-            # 倒し、名前と保存先も採らない 採ると、A から B へ差し替えて戻した直後に落ちた時、
-            # A の本文に B の保存先が付き、復元で B の錠を取って、次の保存で A の中身を B へ
-            # 上書きする（#666 の CodeRabbit） 保存先の無い作品として開けば、保存の時に人が選ぶ
+            # 本文とメモが組でない（メモの確定の前に落ちた・前の版のメモ） 欄の Lua は止める側に倒す
             held = True
-            source = None
-            name = None
+            if isinstance(meta.get("body"), str):
+                # 要約があって合わない時は、名前と保存先も採らない 採ると、A から B へ差し替えて
+                # 戻した直後に落ちた時、A の本文に B の保存先が付き、復元で B の錠を取って、次の
+                # 保存で A の中身を B へ上書きする（#666 の CodeRabbit） 保存先の無い作品として
+                # 開けば、保存の時に人が選ぶ 要約の無いメモ（0.2.9 以前）は採る 0.2.9 には
+                # 欄の Lua も差し替えの取り消しも無く、このずれは起きない 採らないと、版を上げた
+                # 人の復元だけが名無しに落ちる
+                source = None
+                name = None
         found.append(
             RecoveryEntry(
                 session=session,

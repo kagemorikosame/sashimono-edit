@@ -156,6 +156,25 @@ class TestRecovery:
         assert entry.name != "B"
         assert entry.field_lua_held
 
+    def test_an_older_note_without_the_digest_keeps_its_name_and_place(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、0.2.9 以前が書いた要約の無いメモから戻す時に名前と保存先を捨て、版を上げた
+        # 人の復元だけが名無しの保存先の無い作品に落ちる 欄の Lua は止める側のまま
+        session = RecoverySession(tmp_path)
+        source = tmp_path / "前の版.sme"
+        session.save(Project.create(name="前の版"), source)
+        crash(session)
+        note = tmp_path / "recovery" / f"{session.session}.json"
+        meta = json.loads(note.read_text(encoding="utf-8"))
+        del meta["body"]
+        del meta["field_lua_held"]
+        note.write_text(json.dumps(meta), encoding="utf-8")
+
+        [entry] = find_orphans(tmp_path)
+        assert (entry.name, entry.source) == ("前の版", source)
+        assert entry.field_lua_held
+
     def test_a_clean_exit_leaves_nothing(self, tmp_path: Path) -> None:
         # 普通に閉じた後に退避が残ると、次の起動で落ちていない作業まで復元を勧められる
         session = RecoverySession(tmp_path)
