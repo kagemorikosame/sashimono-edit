@@ -803,6 +803,7 @@ mod os {
             // 落ちた時に広い数字の一時の物が残る（#653 の CodeRabbit） 付けられなければ置いた物を
             // 外す（持ち主だけの控えを黙って増やさない）
             rename_new(folder, &from, folder, &to)?;
+            moved_as_seen(folder, &to, &found)?;
             // SAFETY: 自分で開いた記述子へ権限の数字を当てる
             if let Err(error) = check(unsafe { libc::fchmod(opened.0, asked as libc::mode_t) }) {
                 if status_at(folder, &to, libc::AT_SYMLINK_NOFOLLOW)
@@ -853,11 +854,26 @@ mod os {
             return Err(io::Error::from_raw_os_error(libc::EACCES));
         }
         rename_new(folder, &from, folder, &to)?;
+        moved_as_seen(folder, &to, &found)?;
         Ok(Placed {
             inherited: !private,
             mode: Some(wanted),
             private,
         })
+    }
+
+    /// 移した後の `to` が、照らして権限を当てた実体 `found` か 違えば成功を返さない
+    ///
+    /// 最後に照らしてから移すまでの間に、棚の書き手が仮の名前を別の物へ差し替えると、照らして
+    /// いない物が `to` へ移る その物には権限を当てていないのに、当てた数字を返すと呼ぶ側が
+    /// 正しく置けたと見る（#654 の CodeRabbit の指摘） 違っても名前で消さない その間にさらに
+    /// 差し替えられた別の物を消しうる 防ぐのは誤った成功で、差し替えた物を置く事そのものでは無い
+    fn moved_as_seen(folder: libc::c_int, to: &CString, found: &libc::stat) -> io::Result<()> {
+        if same(&status_at(folder, to, libc::AT_SYMLINK_NOFOLLOW)?, found) {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(libc::EACCES))
+        }
     }
 
     /// 権限の数字 `mode` の物を棚 `handle` に今新しく置くと付く数字
@@ -867,10 +883,15 @@ mod os {
     /// 名前付きの許しまで効く（#654 の CodeRabbit の講評） カーネルが作る時も既定のマスクと作る時の
     /// 数字の重なりにする 棚の既定の ACL を読めない時は持ち主だけ（0600 まで） 棚に受け継がせる
     /// 許しが無い・ほかの OS は `mode` のまま 置く所と使い回す控えの照らしが同じ数字を使う
-    pub fn inherited_mode(handle: Handle, mode: u32) -> io::Result<u32> {
+    ///
+    /// 2 つ目は棚の受け継がせる許しを読めず、持ち主だけで置くか 使い回す控えにも同じ知らせを
+    /// 出すため（#654 の CodeRabbit）
+    pub fn inherited_mode(handle: Handle, mode: u32) -> io::Result<(u32, bool)> {
         let folder = descriptor(handle)?;
         let mode = mode & 0o7777;
-        Ok(inherited_access(folder)?.map_or(mode, |access| access.mode_for(mode)))
+        Ok(inherited_access(folder)?.map_or((mode, false), |access| {
+            (access.mode_for(mode), access.unreadable())
+        }))
     }
 
     /// 開いたファイル `opened` の許しが、棚 `handle` に今新しく置くなら付く物と同じか
@@ -2603,8 +2624,8 @@ mod os {
     }
 
     /// Windows は権限の数字を付けないので、そのまま
-    pub fn inherited_mode(_handle: Handle, mode: u32) -> io::Result<u32> {
-        Ok(mode)
+    pub fn inherited_mode(_handle: Handle, mode: u32) -> io::Result<(u32, bool)> {
+        Ok((mode, false))
     }
 
     /// Windows の受け継ぎは [`read_access`] の DACL で比べるので、ここではいつも真
@@ -3419,15 +3440,16 @@ fn safe_io_place_inherited(
     .map_err(|error| os_error(error, &folder.join(&source)))
 }
 
-/// 権限の数字 `mode` の物を棚に今新しく置くと付く数字（Linux の棚の既定の ACL のマスクとの重なり
-/// 読めない棚では持ち主だけ ほかはそのまま） 置く所と使い回す控えの照らしで同じ数字を使うため
+/// 権限の数字 `mode` の物を棚に今新しく置くと付く数字（Linux の棚の既定の ACL との重なり
+/// 読めない棚では持ち主だけ ほかはそのまま）と、持ち主だけで置くか 置く所と使い回す控えの
+/// 照らしで同じ決まりを使うため
 #[pyfunction]
 fn safe_io_inherited_mode(
     py: Python<'_>,
     handle: Handle,
     folder: PathBuf,
     mode: u32,
-) -> PyResult<u32> {
+) -> PyResult<(u32, bool)> {
     py.detach(|| os::inherited_mode(handle, mode))
         .map_err(|error| os_error(error, &folder))
 }

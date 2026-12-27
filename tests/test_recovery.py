@@ -1393,6 +1393,113 @@ class TestCopiesAreWrittenAside:
         assert len(list(folder.glob("*.sme"))) == 1
 
 
+def _place_privately(monkeypatch: pytest.MonkeyPatch) -> None:
+    """控えを置く所を、棚の許しを読めず持ち主だけで置いた時の形にする（数字も 0600 にする）"""
+    from sashimono.core.io.folder_pin import Placed
+
+    plain = Folder.place_inherited
+
+    def privately(self: Folder, temporary: str, final: str, *args: Any, **kwargs: Any) -> Placed:
+        placed = plain(self, temporary, final, *args, **kwargs)
+        (self.path / final).chmod(0o600)
+        return placed._replace(private=True)
+
+    monkeypatch.setattr(Folder, "place_inherited", privately)
+
+
+def _generations(target: Path, root: Path) -> list[Path]:
+    from sashimono.core.io import recovery
+
+    return sorted(recovery.backup_folder(target, root).glob(f"*{SUFFIX}*"))
+
+
+def test_a_backup_placed_only_for_the_saver_keeps_the_readable_generations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """持ち主だけで置いた控えは世代に数えず、その保存では読める古い世代を消さない 消すと、戻す人が
+    読める最後の世代を、知らせを見て棚を直す前に失う（#654 の CodeRabbit の講評）
+    """
+    from sashimono.core.io import recovery
+
+    target = tmp_path / "本編.sme"
+    root = tmp_path / "state"
+    for number in range(2):
+        target.write_text(f"中身 {number}", "utf-8")
+        assert recovery.backup_with_shelf(target, root, keep=2) is not None
+    readable = _generations(target, root)
+    assert len(readable) == 2
+    _place_privately(monkeypatch)
+    target.write_text("中身 2", "utf-8")
+    made = recovery.backup_with_shelf(target, root, keep=2)
+    assert made is not None and made.private
+    assert set(readable) <= set(_generations(target, root))
+    assert len(_generations(target, root)) == 3
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="持ち主だけの数字は Linux と macOS の物")
+def test_backups_placed_only_for_the_saver_are_kept_to_the_same_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """持ち主だけの控えは、世代の数と同じ数を別に数えて保つ 数えないと、棚の許しを読めない間の
+    保存のたびに控えが増え続ける（#654 の CodeRabbit の講評）
+    """
+    from sashimono.core.io import recovery
+
+    target = tmp_path / "本編.sme"
+    root = tmp_path / "state"
+    target.write_text("中身 読める", "utf-8")
+    assert recovery.backup_with_shelf(target, root, keep=2) is not None
+    readable = _generations(target, root)
+    _place_privately(monkeypatch)
+    for number in range(4):
+        target.write_text(f"中身 {number}", "utf-8")
+        assert recovery.backup_with_shelf(target, root, keep=2) is not None
+    found = _generations(target, root)
+    assert set(readable) <= set(found)
+    private = [path for path in found if stat.S_IMODE(path.stat().st_mode) & 0o077 == 0]
+    assert len(private) == 2
+
+
+def test_a_reused_backup_placed_only_for_the_saver_is_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同じ中身の控えを使い回す時も、棚の許しを読めず持ち主だけの物なら印を返す 返さないと、
+    同じ中身で保存し直した時だけ、戻す人が読めない事を知らせない（#654 の CodeRabbit）
+    """
+    from sashimono.core.io import recovery
+
+    target = tmp_path / "本編.sme"
+    target.write_text("中身", "utf-8")
+    first = recovery.backup_with_shelf(target, tmp_path / "state")
+    assert first is not None and not first.private
+    monkeypatch.setattr(Folder, "lends_unknown", lambda _self: True, raising=False)
+    again = recovery.backup_with_shelf(target, tmp_path / "state", reuse=True)
+    assert again is not None and not again.added
+    assert again.private
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="umask は Linux と macOS の物")
+def test_a_backup_is_placed_under_a_umask_that_drops_the_owner_read(tmp_path: Path) -> None:
+    """持ち主の読みを落とす umask（0444）でも控えを置ける 写した一時の物が 0200 のままだと、置く所が
+    読むために開き直せず、控えが作れない（#654 の CodeRabbit）
+    """
+    from sashimono.core.io import recovery
+
+    target = tmp_path / "本編.sme"
+    root = tmp_path / "state"
+    target.write_text("中身 前", "utf-8")
+    # 棚は先に作っておく（umask はフォルダの読みも落とす）
+    assert recovery.backup_with_shelf(target, root) is not None
+    target.write_text("中身 後", "utf-8")
+    old = os.umask(0o444)
+    try:
+        made = recovery.backup_with_shelf(target, root)
+    finally:
+        os.umask(old)
+    assert made is not None and made.added
+    assert made.path.read_text("utf-8") == "中身 後"
+
+
 def test_a_backup_placed_only_for_the_saver_is_told(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

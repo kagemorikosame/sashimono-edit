@@ -4228,7 +4228,8 @@ class MainWindow(QMainWindow):
             # （#654 の CodeRabbit の講評）
             note += tr(
                 "（バックアップの置き場 {place} の許しを確かめられないので、控えは自分だけが"
-                "読める形で置いた 戻す人が別の人なら読めないので、置き場の権限を確かめてください）",
+                "読める形で置いた 戻す人が別の人なら読めないので、置き場の権限を確かめてください"
+                " 古い控えは消していない）",
                 place=made.shelf.path,
             )
         if most == 0:
@@ -4244,7 +4245,7 @@ class MainWindow(QMainWindow):
             if backed is not None and made is not None:
                 backed.append(made)
             return note
-        return note + self._backups_settled(stuck)
+        return note + self._backups_settled(stuck, private=made is not None and made.private)
 
     def _settle_backups(self, target: Path, made: MadeBackup) -> str:
         """本体を置けた後に、控えを書いた棚の古い控えを入れ替え（1 本まで）、容量の上限を整理する
@@ -4264,16 +4265,24 @@ class MainWindow(QMainWindow):
                     most=1,
                     failed=stuck,
                     shelf=made.shelf,
+                    private=made.private,
                 )
             except OSError as exc:
                 return tr("（古いバックアップを入れ替えられなかった: {error}）", error=exc)
-        return self._backups_settled(stuck)
+        return self._backups_settled(stuck, private=made.private)
 
-    def _backups_settled(self, stuck: list[Path]) -> str:
-        """控えの入れ替えの後に知らせる言葉 消せなかった控えと、上限を超えて片付けた物"""
+    def _backups_settled(self, stuck: list[Path], *, private: bool = False) -> str:
+        """控えの入れ替えの後に知らせる言葉 消せなかった控えと、上限を超えて片付けた物
+
+        ``private`` は今回の控えを持ち主だけで置いた時 その保存では容量の上限の整理もしない
+        古い順に消すと、戻す人が読める最後の世代を、知らせを見て棚を直す前に失う（#654 の
+        CodeRabbit の講評） 次に読める形で置けた保存で整理する
+        """
         note = ""
         if stuck:
             note += tr("（古いバックアップ {count} 本は消せなかったので残した）", count=len(stuck))
+        if private:
+            return note
         # 控えを足したぶん上限を超えうる 超えたら古い物から片付けて、何を消したかを添える
         trimmed = self._trim_state()
         return f"{note}（{trimmed}）" if trimmed else note

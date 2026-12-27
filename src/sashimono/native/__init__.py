@@ -423,8 +423,8 @@ def safe_io_place_inherited(
     )
 
 
-def safe_io_inherited_mode(handle: int, folder: str, mode: int) -> int:
-    """権限の数字 ``mode`` の物を棚 ``handle`` に今新しく置くと付く数字
+def safe_io_inherited_mode(handle: int, folder: str, mode: int) -> tuple[int, bool]:
+    """権限の数字 ``mode`` の物を棚 ``handle`` に今新しく置くと付く数字と、持ち主だけで置くか
 
     Linux の棚の既定の ACL にマスクがあれば、グループの分はそのマスクとの重なり 棚の既定の ACL を
     読めなければ持ち主だけ 受け継がせる許しの無い棚とほかの OS は ``mode`` のまま

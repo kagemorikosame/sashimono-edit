@@ -358,8 +358,9 @@ def test_the_child_gets_the_aviutl_settings_of_this_process(
 
     monkeypatch.setattr(job_module, "run_in_process", run)
     export_anywhere(project, ExportSettings(path=tmp_path / "x.mp4"), separate_process=True)
-    # 台本の写しは別の試験で見る（test_the_child_gets_the_snapshot_itself）
-    assert [replace(each, scripts=None) for each in sent] == [runtime]
+    # 台本の写しは別の試験で見る（test_the_child_gets_the_snapshot_itself） モデルの写しは
+    # 外の AI のモデルを使わない作品なので空（中身は test_model_access の書き出しの子の試験で見る）
+    assert [replace(each, scripts=None) for each in sent] == [replace(runtime, models=())]
 
 
 @pytest.mark.usefixtures("runtime_restored")

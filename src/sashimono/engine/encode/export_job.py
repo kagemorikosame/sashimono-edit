@@ -21,6 +21,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from sashimono.compat.aviutl import native, plugin
 from sashimono.compat.aviutl.catalog import (
@@ -56,6 +57,10 @@ from sashimono.engine.encoders import (
     remember,
     remembered,
 )
+
+if TYPE_CHECKING:
+    from sashimono.engine.shapes3d import ModelFiles
+
 from sashimono.engine.worker import (
     WorkerCrashedError,
     WorkerFailedError,
@@ -124,6 +129,11 @@ class AviUtlRuntime:
     #: 子は一覧もモジュールも読み直さず、親が取ったこの写しで描く ``None`` は子で取る
     #: （作品を知らない呼び出しと、台本を描かない音声だけの書き出し）
     scripts: ScriptSnapshot | None = None
+    #: 外の AI が置いたモデルの、始めた時に今の範囲で読んだ中身（欄の値 -> 中身 読めなければ
+    #: ``None`` :func:`~sashimono.engine.shapes3d.capture_outside_models`） 子はこの写しだけで
+    #: 描き、モデルのファイルを開かない（台本の写しと同じ考え #654 の CodeRabbit の講評）
+    #: ``None`` は写さない（作品を知らない呼び出し）
+    models: tuple[tuple[str, ModelFiles | None], ...] | None = None
 
     @classmethod
     def capture(cls, scripts: ScriptSnapshot | None = None) -> AviUtlRuntime:
@@ -155,6 +165,10 @@ class AviUtlRuntime:
         set_field_lua_allowed(self.field_lua_allowed)
         scope = self.model_scope
         set_scope_source(lambda: scope)
+        if self.models is not None:
+            from sashimono.engine.shapes3d import freeze_outside_models
+
+            freeze_outside_models(dict(self.models))
         script_catalog()
 
 
@@ -257,9 +271,23 @@ SCOPE_NARROWED_MESSAGE = tr_later(
 )
 
 
-def _scope_watch(project: Project, started: ModelScope) -> Callable[[], bool]:
-    """書き出しの子が始めた時の範囲 ``started`` で、今の範囲なら読まない外の AI のモデルの素材を
-    読むようになったら真を返す物
+def _outside_models(
+    project: Project, scope: ModelScope
+) -> tuple[tuple[str, ModelFiles | None], ...]:
+    """作品の外の AI が置いたモデルを、範囲 ``scope`` で今読んだ写し
+
+    :attr:`AviUtlRuntime.models` へ入れる
+    """
+    from sashimono.engine.package.plan import model_files_used
+    from sashimono.engine.shapes3d import capture_outside_models
+
+    values = [value for value, origins in model_files_used(project).items() if True in origins]
+    return capture_outside_models(values, scope)
+
+
+def _scope_watch(models: tuple[tuple[str, ModelFiles | None], ...]) -> Callable[[], bool]:
+    """書き出しの子へ渡した外の AI のモデルの写し ``models`` のどれかの実体の場所が、今の範囲で
+    許されなくなったら真を返す物
 
     子は別のプロセスで、範囲は始めた時の写しを持つ 走っている子へ範囲を送り直す道（子と親の
     管）は進み具合と取り消しの印だけを運ぶ作りで、描いている途中の子が受け取れる所が無い 送り
@@ -267,24 +295,16 @@ def _scope_watch(project: Project, started: ModelScope) -> Callable[[], bool]:
     確かに守れる（#654 の CodeRabbit の講評） 外の AI のモデルを使わない作品は見ない 範囲が
     変わった時だけ確かめる（取り消しの見張りは何度も呼ばれる） 広がっただけなら止めない
     """
-    from sashimono.engine.package.plan import model_files_used
-    from sashimono.engine.shapes3d import model_reads
+    from sashimono.engine.shapes3d import frozen_places
 
-    # 子が読みうる物（始めた範囲で開いてよい物）は始めた時に決めておく 狭まったかは、そのどれかの
-    # 許しが失われたかで決める 断った物の差で決めると、範囲が広がって新しく見えた MTL の中の別の
-    # 物が断られるだけで止める（#654 の CodeRabbit） 狭まった後に始めた範囲で確かめ直すと、親が
-    # 取り消された場所を開く
-    reads = tuple(
-        dict.fromkeys(
-            place
-            for value, origins in model_files_used(project).items()
-            if True in origins
-            for place in model_reads(Path(value), started)
-        )
-    )
+    # 子が描くのは始めた時に読んで固めた物だけ（子はファイルを開かない） 狭まったかは、固めた物の
+    # 実体の場所のどれかの許しが失われたかで決める 断った物の差で決めると、範囲が広がって新しく
+    # 見えた MTL の中の別の物が断られるだけで止める（#654 の CodeRabbit） 始めた後に足された
+    # 依存や後から現れた OBJ は子が開かないので、見張る物に入らない
+    reads = frozen_places(models)
     if not reads:
         return lambda: False
-    seen = started
+    seen = scope_now()
     narrowed = False
 
     def still_allowed(place: Path, now: ModelScope) -> bool:
@@ -353,9 +373,12 @@ def export_anywhere(
         # 仮の名前を決めて子に書かせ、終わったときだけ置き換える 子が落ちても親が消せる
         scratch = scratch_beside(target)
         runtime = AviUtlRuntime.capture(scripts)
+        # 外の AI が置いたモデルは、始めた時の範囲で親が読んで子へ渡す 子は書き出しの間ファイルを
+        # 読み直さない（:func:`~sashimono.engine.shapes3d.freeze_outside_models`）
+        runtime = dataclasses.replace(runtime, models=_outside_models(project, runtime.model_scope))
         # 外の AI に使わせる場所が書き出しの途中で狭まったら子を止める（:func:`_scope_watch`）
         # 同じプロセスで書く時は、描くたびに今の範囲を引くので要らない
-        watch = _scope_watch(project, runtime.model_scope)
+        watch = _scope_watch(runtime.models or ())
         narrowed = False
 
         def stop() -> bool:

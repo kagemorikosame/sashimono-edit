@@ -218,6 +218,9 @@ class Model:
     folder: Path | None = None
     #: 外の AI が置いたモデルの時に当てた範囲 絵を読む時も同じ範囲で確かめ直す
     scope: ModelScope | None = None
+    #: 書き出しの写しから組んだモデルの絵（実体の場所 -> 中身 :func:`freeze_outside_models`）
+    #: これがあれば絵をファイルから読まない
+    frozen: Mapping[Path, bytes] | None = None
 
 
 def _signature(path: Path) -> Signature:
@@ -526,24 +529,6 @@ def model_dependencies(path: Path, scope: ModelScope) -> tuple[Path, ...]:
     return walked.refused if walked is not None else ()
 
 
-def model_reads(path: Path, scope: ModelScope) -> tuple[Path, ...]:
-    """外の AI が置いた OBJ ``path`` を範囲 ``scope`` で描く時に開いてよいと決まる物（OBJ・MTL・絵
-    の実体の場所 今は無いが開いてよい名前も） OBJ を開けなければ空
-
-    書き出しの子は始めた時の範囲の写しで、ここに出る物を読む 範囲が狭まったかは、これらの
-    どれかの許しが失われたかで決める（:func:`~sashimono.engine.encode.export_job.export_anywhere`）
-    断った物（:func:`model_dependencies`）の差で決めると、範囲が広がって新しく見えた MTL の中の
-    別の物が断られるだけで、狭まったと見誤る（#654 の CodeRabbit）
-    """
-    walked = _walk(path, scope)
-    if walked is None:
-        return ()
-    found = [walked.obj, *walked.absent]
-    found += [place for _name, place, _data in walked.libraries if place is not None]
-    found += [place for place in walked.textures.values() if place is not None]
-    return tuple(dict.fromkeys(found))
-
-
 def read_model_texture(model: Model, path: Path) -> bytes | None:
     """モデルの材質の絵を読む 読む直前に、読んだ OBJ のフォルダと範囲で確かめ直す
 
@@ -551,6 +536,9 @@ def read_model_texture(model: Model, path: Path) -> bytes | None:
     次に描き直す時に範囲の外の画像を読む（#654 の CodeRabbit） 読むたびに確かめ、だめなら
     ``None``（白で描く）
     """
+    if model.frozen is not None:
+        # 書き出しの写しから組んだモデルは、写しの絵だけを使う（:func:`freeze_outside_models`）
+        return model.frozen.get(path)
     if model.folder is None:
         return None
     return _open_checked(path, "texture", folder=model.folder, scope=model.scope).data
@@ -696,25 +684,10 @@ def load_model(path: Path, adjust: bool, *, scope: ModelScope | None = None) -> 
     walked = _walk(path, scope)
     if walked is None:
         return None
-    parsed = walked.parsed
-    colors: list[tuple[float, float, float, float]] = [MODEL_GRAY]
-    textures: list[Path | None] = [None]
-    for name in parsed.materials:
-        color, texture = walked.materials.get(name, (MODEL_GRAY, None))
-        r, g, b, a = (float(c) for c in (*color, 1.0, 1.0, 1.0, 1.0)[:4])
-        colors.append((r, g, b, a))
-        textures.append(walked.textures.get(texture) if texture else None)
-    out = np.empty((parsed.triangles * 3, native.MESH_STRIDE), dtype=np.float32)
-    axes = (MODEL_SCALE, -MODEL_SCALE, -MODEL_SCALE if adjust else MODEL_SCALE)
-    try:
-        ranges = parsed.fill(colors, axes, out)
-    except ValueError:
+    built = _assemble(walked.parsed, walked.materials, walked.textures, adjust)
+    if built is None:
         return None
-    parts = tuple(
-        (texture, first, count)
-        for texture, (first, count) in zip(textures, ranges, strict=True)
-        if count > 0
-    )
+    out, parts = built
     seen = dict.fromkeys(place for _name, place, _data in walked.libraries if place is not None)
     # 今は無い MTL も見張る 現れたら材質を読み直す
     seen.update(dict.fromkeys(walked.absent))
@@ -728,6 +701,117 @@ def load_model(path: Path, adjust: bool, *, scope: ModelScope | None = None) -> 
     )
 
 
+def _assemble(
+    parsed: Any,
+    materials: Mapping[str, tuple[tuple[float, ...], str | None]],
+    textures: Mapping[str, Path | None],
+    adjust: bool,
+) -> tuple[np.ndarray, tuple[tuple[Path | None, int, int], ...]] | None:
+    """読んだ OBJ と材質から頂点と材質ごとの区切りを組む（ファイルは開かない）
+
+    組めなければ ``None``
+    """
+    colors: list[tuple[float, float, float, float]] = [MODEL_GRAY]
+    pictures: list[Path | None] = [None]
+    for name in parsed.materials:
+        color, texture = materials.get(name, (MODEL_GRAY, None))
+        r, g, b, a = (float(c) for c in (*color, 1.0, 1.0, 1.0, 1.0)[:4])
+        colors.append((r, g, b, a))
+        pictures.append(textures.get(texture) if texture else None)
+    out = np.empty((parsed.triangles * 3, native.MESH_STRIDE), dtype=np.float32)
+    axes = (MODEL_SCALE, -MODEL_SCALE, -MODEL_SCALE if adjust else MODEL_SCALE)
+    try:
+        ranges = parsed.fill(colors, axes, out)
+    except ValueError:
+        return None
+    parts = tuple(
+        (texture, first, count)
+        for texture, (first, count) in zip(pictures, ranges, strict=True)
+        if count > 0
+    )
+    return out, parts
+
+
+def model_from_files(files: ModelFiles, adjust: bool) -> Model | None:
+    """読み終えた中身（:func:`model_files`）だけからモデルを組む ファイルは開かない
+
+    書き出しの子が、始めた時に親が読んだ写しで描くため（:func:`freeze_outside_models`）
+    """
+    try:
+        parsed = native.mesh3d_parse_obj(files.data)
+    except ValueError:
+        return None
+    by_name = {name: data for name, _place, data in files.libraries}
+    materials: dict[str, tuple[tuple[float, ...], str | None]] = {}
+    for library in parsed.libraries:
+        data = by_name.get(library)
+        if data is None:
+            continue
+        for name, color, texture in native.mesh3d_parse_mtl(data):
+            materials.setdefault(name, (color, texture))
+    textures = {name: place for name, place, _data in files.textures}
+    built = _assemble(parsed, materials, textures, adjust)
+    if built is None:
+        return None
+    out, parts = built
+    return Model(
+        vertices=out,
+        parts=parts,
+        refused=files.refused,
+        folder=files.obj.parent,
+        frozen={place: data for _name, place, data in files.textures},
+    )
+
+
+#: 書き出しの子が描く外の AI のモデルの写し（欄の値 -> 始めた時に読んだ中身 読めなければ ``None``）
+#: ``None`` は写しを使わない（画面と、子を使わない書き出し）
+_frozen: Mapping[str, ModelFiles | None] | None = None
+_frozen_lock = threading.Lock()
+
+
+def freeze_outside_models(models: Mapping[str, ModelFiles | None] | None) -> None:
+    """書き出しの子が描く外の AI のモデルを、親が始めた時に読んだ写しに固める ``None`` で外す
+
+    子は書き出しの間、外の AI のモデルのファイルを開かない 始めた時の範囲で読み直すと、始めた
+    後に MTL へ足された絵や、始めた時に無く後から現れた OBJ を、取り消した後の範囲でも開く
+    親はその場所の許しを見張れない（#654 の CodeRabbit の講評） 台本の写しと同じく、始めた時の
+    中身だけで描く 写しに無い物は描かない
+    """
+    global _frozen
+    with _frozen_lock:
+        _frozen = dict(models) if models is not None else None
+
+
+def _frozen_now() -> Mapping[str, ModelFiles | None] | None:
+    with _frozen_lock:
+        return _frozen
+
+
+def frozen_places(models: Sequence[tuple[str, ModelFiles | None]]) -> tuple[Path, ...]:
+    """写した中身の実体の場所（OBJ と MTL と絵） 子が描く物は、この場所から始めた時に読んだ物だけ"""
+    places: list[Path] = []
+    for _value, files in models:
+        if files is None:
+            continue
+        places.append(files.obj)
+        places.extend(place for _name, place, _data in files.libraries)
+        places.extend(place for _name, place, _data in files.textures)
+    return tuple(dict.fromkeys(places))
+
+
+def capture_outside_models(
+    values: Sequence[str], scope: ModelScope
+) -> tuple[tuple[str, ModelFiles | None], ...]:
+    """外の AI のモデルの欄の値 ``values`` を、今の範囲 ``scope`` で読んだ写し
+    （:func:`freeze_outside_models` へ渡す物） 読めない物は ``None``（子では描かない）
+    """
+    # 鍵は描く側が引く形（``Path`` を通した文字）にそろえる 書いてあるままの文字だと、区切りの
+    # 向きなどが違う時に描く側が写しを見つけられず、描かない
+    return tuple(
+        (str(Path(value)), model_files(Path(value), scope)) for value in dict.fromkeys(values)
+    )
+
+
 class ModelStore:
     """読んだモデルを覚えておく OBJ か、読んだ MTL の書き換えた日時と大きさが変われば読み直す"""
 
@@ -737,6 +821,10 @@ class ModelStore:
 
     def get(self, path: Path, adjust: bool, *, outside: bool = False) -> Model | None:
         """``outside`` は外の AI が置いたモデル（今の範囲 :func:`scope_now` で開く物を決める）"""
+        if outside:
+            frozen = _frozen_now()
+            if frozen is not None:
+                return self._frozen(path, adjust, frozen)
         scope = scope_now() if outside else None
         # 外の AI の物は、日時を見る前に今の範囲を当てる 先に stat を打つと、範囲を取り消した後の
         # 共有のフォルダへも問い合わせる（#654 の CodeRabbit の講評）
@@ -760,8 +848,27 @@ class ModelStore:
                     return cached
                 del self._models[key]
         model = load_model(path, adjust, scope=scope)
+        self._keep(key, model)
+        return model
+
+    def _frozen(
+        self, path: Path, adjust: bool, frozen: Mapping[str, ModelFiles | None]
+    ) -> Model | None:
+        """書き出しの写しから組む ファイルは開かず、見張らず、読み直さない 写しに無い物は描かない"""
+        files = frozen.get(str(path))
+        if files is None:
+            return None
+        key: tuple[object, ...] = ("写し", str(path), adjust, id(files))
+        with self._lock:
+            if key in self._models:
+                self._models.move_to_end(key)
+                return self._models[key]
+        model = model_from_files(files, adjust)
+        self._keep(key, model)
+        return model
+
+    def _keep(self, key: tuple[object, ...], model: Model | None) -> None:
         with self._lock:
             self._models[key] = model
             while len(self._models) > _MODEL_CACHE:
                 self._models.popitem(last=False)
-        return model

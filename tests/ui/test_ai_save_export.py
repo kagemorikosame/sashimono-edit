@@ -768,6 +768,46 @@ class TestTheTargetChangingAfterApproval:
         monkeypatch.setattr(main_window, "backup_with_shelf", privately)
         note = window._back_up(project_file)
         assert "自分だけが読める形で置いた" in note
+        assert "古い控えは消していない" in note
+
+    def test_a_screen_save_placed_only_for_the_saver_keeps_the_readable_generation(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 持ち主だけで置いた新しい控えは世代に数えず、画面の保存の入れ替えでも読める古い控えを
+        # 消さない 消すと、戻す人が読める最後の世代を失う（#654 の CodeRabbit の講評）
+        project_file = folder / "作品.sme"
+        save_project(window._document.project, project_file)
+        window._preferences = replace(window._preferences, backup=True, backup_generations=1)
+        window._back_up(project_file)
+        backups = state_root_for(window._preferences) / "backups"
+
+        def snapshot() -> dict[str, bytes]:
+            return {str(path): path.read_bytes() for path in backups.rglob("*") if path.is_file()}
+
+        before = snapshot()
+        assert before
+        project_file.write_text(project_file.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        from sashimono.core.io.recovery import backup_with_shelf as plain
+
+        def privately(*args: Any, **kwargs: Any) -> Any:
+            made = plain(*args, **kwargs)
+            return None if made is None else made._replace(private=True)
+
+        monkeypatch.setattr(main_window, "backup_with_shelf", privately)
+        # 容量の上限の整理も、その保存では回さない（古い順に消すと読める世代を失う）
+        window._preferences = replace(window._preferences, state_limit_mb=1)
+        trimmed: list[object] = []
+
+        def counted(*args: Any, **_options: Any) -> list[object]:
+            trimmed.append(args)
+            return []
+
+        monkeypatch.setattr(main_window, "trim_state", counted)
+        window._write_project_file(project_file)
+        after = snapshot()
+        assert before.items() <= after.items()
+        assert len(after) == len(before) + 1
+        assert trimmed == []
 
     def test_a_screen_save_that_fails_keeps_the_oldest_generation(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch

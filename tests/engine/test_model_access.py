@@ -450,6 +450,137 @@ def test_the_export_child_gets_the_scope(tmp_path: Path) -> None:
         set_scope_source(None)
 
 
+def _run_as_child(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    obj: Path,
+    current: list[ModelScope],
+    during: Any,
+) -> tuple[shapes3d.Model | None, list[Path], list[bool]]:
+    """外の AI のモデルを 1 つ持つ作品を子で書き出す形で、子の中でモデルを読む
+
+    子は ``run_in_process`` の差し替えの中で、渡された写しを当て（:meth:`AviUtlRuntime.apply`）
+    てから、描く側と同じ道（``ModelStore`` と :func:`shapes3d.read_model_texture`）で引く
+    ``during`` は子が始まった後・描く前に呼ぶ 子の中で開いた場所を数えて返す
+    """
+    from sashimono.engine.encode import export_job
+    from sashimono.engine.encode.exporter import ExportSettings
+
+    opened: list[Path] = []
+    plain = shapes3d._open_checked
+    got: list[shapes3d.Model | None] = []
+    stops: list[bool] = []
+
+    def counted(path: Path, *args: Any, **kwargs: Any) -> Any:
+        opened.append(path)
+        return plain(path, *args, **kwargs)
+
+    def fake(_job: object, kwargs: dict[str, Any], **options: Any) -> export_job.ExportOutcome:
+        kwargs["runtime"].apply()
+        during()
+        monkeypatch.setattr(shapes3d, "_open_checked", counted)
+        model = shapes3d.ModelStore().get(obj, False, outside=True)
+        got.append(model)
+        if model is not None:
+            for texture, _first, _count in model.parts:
+                if texture is not None:
+                    shapes3d.read_model_texture(model, texture)
+        monkeypatch.setattr(shapes3d, "_open_checked", plain)
+        stops.append(bool(options["should_cancel"]()))
+        written = kwargs["settings"].path
+        written.write_bytes(b"made")
+        return export_job.ExportOutcome(path=str(written), notes=(), cancelled=False)
+
+    monkeypatch.setattr(export_job, "run_in_process", fake)
+    set_scope_source(lambda: current[0])
+    try:
+        export_job.export_anywhere(
+            _outside_model_project(obj),
+            ExportSettings(path=tmp_path / "出力.mp4", video_codec="libx264"),
+            separate_process=True,
+        )
+    finally:
+        set_scope_source(None)
+        freeze = getattr(shapes3d, "freeze_outside_models", None)
+        if freeze is not None:
+            freeze(None)
+    return got[0], opened, stops
+
+
+def test_an_export_child_does_not_read_a_texture_added_after_it_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """書き出しを始めた後に MTL へ足した絵は、その絵のフォルダを取り消した後も子が読まない
+    子が始めた時の範囲で MTL を読み直すと、取り消した場所の絵を、親が見張れないまま開く
+    （#654 の CodeRabbit の講評）
+    """
+    shared = tmp_path / "共有"
+    # 絵は OBJ の下の、別の分類で登録したフォルダに置く（OBJ の外の絵は初めから開かない）
+    pictures = shared / "絵の置き場"
+    pictures.mkdir(parents=True)
+    (pictures / "t.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    library = shared / "a.mtl"
+    library.write_text("newmtl red\nKd 1 0 0\n", encoding="utf-8")
+    obj = shared / "形.obj"
+    obj.write_text(f"mtllib a.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
+    both = ((str(shared), "効果音"), (str(pictures), "絵"))
+    current = [ModelScope(folders=both, ai_categories=("効果音", "絵"))]
+
+    def add_and_take_back() -> None:
+        # 始めた後に絵を足し、その絵のフォルダを AI に使わせない分類へ替える
+        library.write_text("newmtl red\nKd 1 0 0\nmap_Kd 絵の置き場/t.png\n", encoding="utf-8")
+        current[0] = ModelScope(folders=both, ai_categories=("効果音",))
+
+    model, opened, stops = _run_as_child(tmp_path, monkeypatch, obj, current, add_and_take_back)
+    assert model is not None
+    assert all(texture is None for texture, _first, _count in model.parts)
+    assert opened == []
+    # 子が描く物（始めた時に読んだ OBJ と MTL）の場所は今も許されているので止めない
+    assert stops == [False]
+
+
+def test_an_export_child_does_not_read_an_obj_that_appears_after_it_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """始めた時に無かった OBJ は、途中で現れても子は読まず描かない（プレビューと同じく断った物）
+    読むと、始めた時に確かめていない物を、親が見張れないまま開く（#654 の CodeRabbit）
+    """
+    shared = tmp_path / "共有"
+    shared.mkdir()
+    obj = shared / "形.obj"
+    current = [ModelScope(folders=((str(shared), "効果音"),), ai_categories=("効果音",))]
+
+    def appear() -> None:
+        obj.write_text(f"{_TRIANGLE}f 1 2 3\n", encoding="utf-8")
+
+    model, opened, _stops = _run_as_child(tmp_path, monkeypatch, obj, current, appear)
+    assert model is None
+    assert opened == []
+
+
+def test_an_export_child_opens_no_model_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """子は始めた時に親が読んだ写しで OBJ と MTL と絵を描き、モデルのファイルを開かない
+    開くと、始めた後に差し替えた物や範囲の外へ向けた物を、親が見張れないまま読む（#654 の
+    CodeRabbit の講評）
+    """
+    shared = tmp_path / "共有"
+    shared.mkdir()
+    (shared / "t.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (shared / "a.mtl").write_text("newmtl red\nKd 1 0 0\nmap_Kd t.png\n", encoding="utf-8")
+    obj = shared / "形.obj"
+    obj.write_text(f"mtllib a.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
+    current = [ModelScope(folders=((str(shared), "効果音"),), ai_categories=("効果音",))]
+    model, opened, stops = _run_as_child(tmp_path, monkeypatch, obj, current, lambda: None)
+    assert model is not None
+    assert (1.0, 0.0, 0.0) in _colours(model)
+    assert [texture for texture, _first, _count in model.parts if texture is not None]
+    assert opened == []
+    # 範囲は変えていないので止めない
+    assert stops == [False]
+
+
 def test_a_packaged_model_rewrites_only_the_files_it_keeps() -> None:
     """パッケージへ収める OBJ と MTL は、収めた名前へ付け替え、注釈と収めない場所を落とす"""
     obj = "# C:/Users/秘密\nmtllib a.mtl\nmtllib ../外.mtl\nv 0 0 0 # 点\n".encode()

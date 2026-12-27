@@ -2739,13 +2739,17 @@ class FrameRenderer:
         if path is None:
             return self._white_texture().handle
         encoded = self._compositor.encoded
-        key = (str(path), encoded, model.folder, model.scope)
-        try:
-            found = path.stat()
-        except OSError:
-            return self._white_texture().handle
-        # 実体（装置と番号）も見る 同じ日時と大きさのままリンクで別の物へ差し替えても読み直す
-        seen = (found.st_mtime_ns, found.st_size, found.st_ino, found.st_dev)
+        key = (str(path), encoded, model.folder, model.scope, model.frozen is not None)
+        if model.frozen is not None:
+            # 書き出しの写しの絵は変わらない ファイルを見に行かない（:func:`freeze_outside_models`）
+            seen: tuple[int, ...] = (id(model.frozen),)
+        else:
+            try:
+                found = path.stat()
+            except OSError:
+                return self._white_texture().handle
+            # 実体（装置と番号）も見る 同じ日時と大きさのままリンクで別の物へ差し替えても読み直す
+            seen = (found.st_mtime_ns, found.st_size, found.st_ino, found.st_dev)
         held = self._solid_textures.get(key)
         if held is not None and held[0] == seen:
             return held[1].handle

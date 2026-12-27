@@ -684,6 +684,10 @@ def _copy_into(origin: Path, held: Folder, name: str, copied: CopiedOut | None) 
             number = writer.fileno()
             like = _permission_source(copied, reader, read)
             os.utime(number, ns=times)
+            # 閉じる前に持ち主の読み書きを確かめる umask が持ち主の読みを落とす（0444 など）と、
+            # 作った一時の物は 0200 のままで、置く所が読むために開き直せない（#654 の CodeRabbit）
+            # 持ち主だけなので、置くまで誰にも見せない事は変わらない
+            os.fchmod(number, 0o600)
             # 権限は置く所（:meth:`Folder.place_inherited`）が棚の決まりを通して 1 度で付ける ここで
             # 付けると、置くまでの間は棚の決まりを通さない数字の一時の物になり、置く所が読み直した
             # 棚の決まりと別の時点の数字が混ざる（#654 の CodeRabbit の講評） 一時の物は置くまで
@@ -847,11 +851,20 @@ def backup_with_shelf(
                     same = _same_digest_as_newest(held, take(None))
                     if same is not None and not _newer_elsewhere(target, identity, same, others):
                         held.verify()
-                        return MadeBackup(folder / same, shelf, added=False)
+                        private = _reused_private(held, folder / same)
+                        return MadeBackup(folder / same, shelf, added=False, private=private)
                 temporary, taken = _take_into(held, take)
                 made, private = _place_taken(held, folder, temporary, taken)
                 held.verify()
-                trim_backups(target, root, keep=keep, most=most, failed=failed, shelf=shelf)
+                trim_backups(
+                    target,
+                    root,
+                    keep=keep,
+                    most=most,
+                    failed=failed,
+                    shelf=shelf,
+                    private=private,
+                )
                 return MadeBackup(made, shelf, added=True, private=private)
             same = _same_as_newest(held, origin, copied) if reuse else None
             if same is not None and not _newer_elsewhere(target, identity, same, others):
@@ -860,10 +873,13 @@ def backup_with_shelf(
                 # 画面は既定の置き場へ控え直さない（#652 の CodeRabbit の指摘） 違えば
                 # FolderSwappedError（OSError）で下の失敗の道へ渡す
                 held.verify()
-                return MadeBackup(folder / same, shelf, added=False)
+                private = _reused_private(held, folder / same)
+                return MadeBackup(folder / same, shelf, added=False, private=private)
             made, private = _write_backup(held, folder, origin, copied)
             held.verify()
-            trim_backups(target, root, keep=keep, most=most, failed=failed, shelf=shelf)
+            trim_backups(
+                target, root, keep=keep, most=most, failed=failed, shelf=shelf, private=private
+            )
     except OSError:
         # 今この場で作った棚が空のまま残ると、〔バックアップのフォルダを開く〕が中身の無い方を
         # 開き、呼ぶ側が既定の置き場へ控え直した正しい物へたどり着けない 消すのは開いた手で
@@ -1021,6 +1037,31 @@ def _place_named(
         number += 1
 
 
+def _reused_private(held: Folder, reused: Path) -> bool:
+    """使い回す控えが、棚の許しを読めずに持ち主だけにした物か 置いた時と同じく知らせる
+
+    使い回す控えは、今新しく置くなら付く数字と同じ物だけ（:func:`_same_permissions`） 棚の
+    許しを読めない今は、それが持ち主だけの物になる 知らせないと、同じ中身で保存し直した時だけ
+    戻す人が読めない事を案内しない（#654 の CodeRabbit）
+    """
+    try:
+        private = held.lends_unknown()
+    except OSError:
+        return False
+    if private:
+        _warn_private(reused)
+    return private
+
+
+def _warn_private(placed: Path) -> None:
+    """持ち主だけで置いた（使い回した）控えを記録に警告として残す（:func:`_tell_private`）"""
+    _log.warning(
+        "控えの棚の許しを確かめられないので、控えは保存した人だけが読める形で置いた"
+        " 戻す人が別の人なら読めない 古い控えは消していない: %s",
+        placed,
+    )
+
+
 def _tell_private(placed: Path, result: Placed) -> bool:
     """持ち主だけで置いたなら記録に警告を残して真
 
@@ -1030,11 +1071,7 @@ def _tell_private(placed: Path, result: Placed) -> bool:
     黙らずに知らせる（#654 の CodeRabbit の講評） 画面は保存の知らせにも添える
     """
     if result.private:
-        _log.warning(
-            "控えの棚の許しを確かめられないので、控えは保存した人だけが読める形で置いた"
-            " 戻す人が別の人なら読めない: %s",
-            placed,
-        )
+        _warn_private(placed)
     return result.private
 
 
@@ -1388,8 +1425,15 @@ def trim_backups(
     most: int | None = None,
     failed: list[Path] | None = None,
     shelf: Path | BackupShelf | None = None,
+    private: bool = False,
 ) -> None:
     """``target`` の控えを古いものから消して ``keep`` 本に保つ（:func:`backup_before_save` の後半）
+
+    ``private`` は今回の控えを持ち主だけで置いた時（:attr:`MadeBackup.private`） その時は
+    持ち主だけの控え（グループとほかの人の分が無い物）だけを数えて ``keep`` 本に保ち、読める古い
+    控えは消さない 戻す人が新しい控えを読めるかを確かめる前に、戻す人が読める最後の世代を
+    消すと、知らせを見て棚を直しても戻せない（#654 の CodeRabbit の講評） 持ち主だけの控えが
+    溜まり続けないよう、同じ数を別に数える
 
     ``most`` と ``failed`` も :func:`backup_before_save` と同じ 画面の普通の保存は、控えを
     ``most=0``（消さない）で本体を置く前に取り、置けた後にこれで入れ替える 置く前に入れ替えると、
@@ -1418,6 +1462,8 @@ def trim_backups(
             # 20 本に保つ約束が崩れる 名前は時刻から始まるので、拡張子が混ざっても古い順に並ぶ
             # 中身の無い控え（壊れて残った物）は数えない（:func:`_held_generations`）
             generations = _held_generations(held)
+            if private:
+                generations = [name for name in generations if _owner_only(held, name)]
         except OSError:
             # 棚が無い・開けない・並べられない 消す物は分からないので何もしない
             return
@@ -1435,6 +1481,15 @@ def trim_backups(
             except OSError:
                 if failed is not None:
                     failed.append(folder / old)
+
+
+def _owner_only(held: Folder, name: str) -> bool:
+    """押さえた棚の控え ``name`` が持ち主だけの物か 確かめられなければ偽（消す方へ数えない）"""
+    try:
+        with held.open_read(name) as reader:
+            return stat.S_IMODE(os.fstat(reader.fileno()).st_mode) & 0o077 == 0
+    except OSError:
+        return False
 
 
 def _place_exclusive(
