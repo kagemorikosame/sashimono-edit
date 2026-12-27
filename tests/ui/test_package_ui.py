@@ -30,7 +30,7 @@ from sashimono.ui.workspace import Preferences
 from tests.ai.conftest import allow_sending
 from tests.media_fixtures import SampleMedia
 from tests.ui.ai_tool_calls import call_tool
-from tests.waiting import wait_until
+from tests.waiting import GUARD_SECONDS, wait_until
 
 #: AI がファイルを書けるのは、書く先のフォルダを書き終えるまで押さえられる所だけ（Windows・Linux・
 #: macOS #610 :func:`~sashimono.ai.safety.pin_holds_the_folder` 押さえられない所では確かめの箱を
@@ -171,7 +171,9 @@ def _held_open(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
     real = vars(main_window_module)["unpack_package"]
 
     def held(*args: object, **kwargs: object) -> object:
-        assert release.wait(60)
+        # 上限は試験の待ちの上限にそろえる 60 秒では、機械が重い時に試験が道具の答えを受けて
+        # 放すまでに過ぎ、展開が試験の外の理由で失敗する（3D の verify で時間切れ）
+        assert release.wait(GUARD_SECONDS)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(main_window_module, "unpack_package", held)
