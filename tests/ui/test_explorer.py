@@ -1095,6 +1095,47 @@ class TestSelfReviewFive:
             release.set()
             worker.close()
 
+    def test_nothing_is_sent_after_the_worker_is_closed(self, qt_application: QApplication) -> None:
+        # 壊れると、閉じたかを見た後・知らせを送る前に画面のスレッドが閉じて部品を消し、消えた
+        # 部品から送って Qt ごと落ちる（Ubuntu の CI の片付けで Segmentation fault）
+        # 仕事を終えた後の錠を放した所で閉じる 錠の外で送っていれば、閉じた後に送るのが見える
+        del qt_application
+        worker = explorer_module._Worker(workers=1)
+        real = worker._lock
+        done = threading.Event()
+        sent_after_close: list[bool] = []
+
+        class ClosingLock:
+            """仕事を終えた後に錠を放した所で、窓を閉じたのと同じ事をする"""
+
+            def __enter__(self) -> None:
+                real.acquire()
+
+            def __exit__(self, *_exc: object) -> None:
+                real.release()
+                if done.is_set() and not worker._closed:
+                    worker.close()
+
+        def job() -> object:
+            done.set()
+            return None
+
+        # 送った時に閉じていたかをその場で見る（裏のスレッドのまま受ける）
+        worker.finished.connect(
+            lambda *_args: sent_after_close.append(worker._closed),
+            Qt.ConnectionType.DirectConnection,
+        )
+        worker._lock = ClosingLock()  # type: ignore[assignment]
+        try:
+            worker.submit("peaks:a", job)
+            wait_until(lambda: worker._closed, "閉じる", step=_process)
+            for thread in worker._threads:
+                thread.join(5)
+            assert True not in sent_after_close
+        finally:
+            worker._lock = real
+            worker.close()
+
 
 class TestSeventhReview:
     def test_an_old_measure_does_not_replace_the_new_version(
