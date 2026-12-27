@@ -857,6 +857,9 @@ def test_a_shared_library_removed_while_freezing_is_kept_from_the_first_read(
         return False
 
     frozen = shapes3d.freeze_models([str(obj), str(other)], scope, should_stop=remove)
+    # 消した後に 2 つ目を読んだ事を見る（消さずに通ると、ふつうの使い回しで通ってしまう）
+    assert len(calls) == 2
+    assert not library.exists()
     first, second = (files for _value, files in frozen)
     assert first is not None and second is not None
     assert first.libraries and second.libraries
@@ -865,15 +868,35 @@ def test_a_shared_library_removed_while_freezing_is_kept_from_the_first_read(
 
 
 def test_a_library_refused_on_the_second_obj_is_not_taken_from_the_first(tmp_path: Path) -> None:
-    """前に持った本文を使い回すのは、今は無い物だけ 今の決まりで断る書き方（OBJ のフォルダの外）は
-    使い回さない
+    """前に持った本文を使い回すのは、今は無い物だけ 同じフォルダの 2 つの OBJ が同じ MTL を指す時、
+    2 つ目を読む前に MTL のファイルを範囲の外へのリンクに替えたら、1 つ目の本文があっても
+    2 つ目には使わない 使うと、今の決まりで断る物を前の中身のまま描く（#654 の CodeRabbit）
     """
     obj, scope = _shared_model(tmp_path)
-    inner = obj.parent / "下"
-    inner.mkdir()
-    other = inner / "別.obj"
-    other.write_text(f"mtllib ../a.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
-    frozen = shapes3d.freeze_models([str(obj), str(other)], scope)
+    other = obj.with_name("別.obj")
+    other.write_bytes(obj.read_bytes())
+    library = obj.with_name("a.mtl")
+    outside = tmp_path / "外"
+    outside.mkdir()
+    (outside / "a.mtl").write_text("newmtl red\nKd 0 0 1\n", encoding="utf-8")
+    probe = tmp_path / "試しのリンク"
+    try:
+        probe.symlink_to(outside / "a.mtl")
+    except OSError as exc:
+        pytest.skip(f"ファイルのリンクを作れない: {exc}")
+    probe.unlink()
+    calls: list[int] = []
+
+    def swap(_places: tuple[Path, ...]) -> bool:
+        calls.append(1)
+        if len(calls) == 2:
+            library.unlink()
+            library.symlink_to(outside / "a.mtl")
+        return False
+
+    frozen = shapes3d.freeze_models([str(obj), str(other)], scope, should_stop=swap)
+    assert len(calls) == 2
+    assert library.is_symlink()
     first, second = (files for _value, files in frozen)
     assert first is not None and first.libraries
     assert second is not None and second.libraries == ()

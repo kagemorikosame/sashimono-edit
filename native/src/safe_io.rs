@@ -902,8 +902,9 @@ mod os {
     /// 開いたファイル `opened` を、持ち主のほかに読める人がいるか（効く読む権利で見る）
     ///
     /// Linux は ACL があれば、持ち主のグループと名前付きの項目はマスクとの重なり、ほかの人は
-    /// その項目で見る 無ければ権限の数字のグループとほかの人の分 ほかの Unix は権限の数字だけ
-    /// （macOS の ACL が読ませる人を見落とすと、持ち主だけと見て古い世代を残す側に倒れる）
+    /// その項目で見る 無ければ権限の数字のグループとほかの人の分 macOS は数字で誰も読めなければ
+    /// ACL の許す項目も見る（[`acl_lends_reading`] 棚の継承の項目は元の作品を読めた人にだけ渡す
+    /// ので、置いた時と使い回す時の private を同じ決まりで決める） ほかの Unix は権限の数字だけ
     fn others_can_read(opened: libc::c_int) -> io::Result<bool> {
         #[allow(clippy::unnecessary_cast)] // mode_t の幅は OS ごとに違う
         let mode = (status(opened)?.st_mode as u32) & 0o7777;
@@ -919,6 +920,10 @@ mod os {
                 ACL_OTHER => allowed & 0o4 != 0,
                 _ => false,
             }));
+        }
+        #[cfg(target_os = "macos")]
+        if mode & 0o044 == 0 {
+            return acl_lends_reading(opened);
         }
         Ok(mode & 0o044 != 0)
     }
@@ -1284,8 +1289,36 @@ mod os {
         pub const ACL_ENTRY_DIRECTORY_INHERIT: libc::c_int = 1 << 6;
         pub const ACL_ENTRY_LIMIT_INHERIT: libc::c_int = 1 << 7;
         pub const ACL_ENTRY_ONLY_INHERIT: libc::c_int = 1 << 8;
+        pub type Permset = *mut c_void;
+        /// 許す項目（acl_tag_t の ACL_EXTENDED_ALLOW）
+        pub const ACL_EXTENDED_ALLOW: libc::c_int = 1;
+        // acl_perm_t（sys/acl.h の __DARWIN_ACL_*）
+        pub const ACL_READ_DATA: libc::c_int = 1 << 1;
+        pub const ACL_WRITE_DATA: libc::c_int = 1 << 2;
+        pub const ACL_EXECUTE: libc::c_int = 1 << 3;
+        pub const ACL_DELETE: libc::c_int = 1 << 4;
+        pub const ACL_APPEND_DATA: libc::c_int = 1 << 5;
+        pub const ACL_WRITE_ATTRIBUTES: libc::c_int = 1 << 8;
+        pub const ACL_READ_EXTATTRIBUTES: libc::c_int = 1 << 9;
+        pub const ACL_WRITE_EXTATTRIBUTES: libc::c_int = 1 << 10;
+        pub const ACL_WRITE_SECURITY: libc::c_int = 1 << 12;
+        pub const ACL_CHANGE_OWNER: libc::c_int = 1 << 13;
+        /// mbr_uuid_to_id が返す種類（membership.h）
+        pub const ID_TYPE_UID: libc::c_int = 0;
+        pub const ID_TYPE_GID: libc::c_int = 1;
 
         unsafe extern "C" {
+            pub fn acl_get_tag_type(entry: Entry, tag: *mut libc::c_int) -> libc::c_int;
+            pub fn acl_get_qualifier(entry: Entry) -> *mut c_void;
+            pub fn acl_get_permset(entry: Entry, permset: *mut Permset) -> libc::c_int;
+            pub fn acl_get_perm_np(permset: Permset, perm: libc::c_int) -> libc::c_int;
+            pub fn acl_delete_perm(permset: Permset, perm: libc::c_int) -> libc::c_int;
+            pub fn acl_set_permset(entry: Entry, permset: Permset) -> libc::c_int;
+            pub fn mbr_uuid_to_id(
+                uuid: *const u8,
+                id: *mut libc::id_t,
+                kind: *mut libc::c_int,
+            ) -> libc::c_int;
             pub fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> Acl;
             pub fn acl_get_entry(acl: Acl, id: libc::c_int, entry: *mut Entry) -> libc::c_int;
             pub fn acl_get_flagset_np(object: *mut c_void, flags: *mut Flags) -> libc::c_int;
@@ -1316,14 +1349,60 @@ mod os {
 
     #[cfg(target_os = "macos")]
     impl Inherited {
-        /// macOS の ACL は権限の数字と別に効くので、数字は呼ぶ側が後で付ける
-        fn apply(&self, opened: libc::c_int, _mode: u32, _gid: u32) -> io::Result<()> {
+        /// macOS の ACL は権限の数字と別に効くので、数字は呼ぶ側が後で付ける 当てるのは元の作品を
+        /// 読めた人にだけ残す形（[`Inherited::narrowed`]）
+        fn apply(&self, opened: libc::c_int, mode: u32, gid: u32) -> io::Result<()> {
+            let narrowed = self.narrowed(mode, gid)?;
             // SAFETY: 自分で開いた記述子へ、組んだ ACL を当てる
-            check(unsafe { acl::acl_set_fd_np(opened, self.0, acl::ACL_TYPE_EXTENDED) }).map(drop)
+            check(unsafe { acl::acl_set_fd_np(opened, narrowed.0, acl::ACL_TYPE_EXTENDED) })
+                .map(drop)
         }
 
-        fn named(&self, _mode: u32, _gid: u32) -> Vec<String> {
-            text_of(self.0)
+        /// 権限の数字 `mode` で新しく置いた時に付く項目の文字 組めなければ、どの控えの項目とも
+        /// 合わない印を返す（使い回さずに新しく置く 安全な側）
+        fn named(&self, mode: u32, gid: u32) -> Vec<String> {
+            self.narrowed(mode, gid)
+                .map(|narrowed| text_of(narrowed.0))
+                .unwrap_or_else(|_| vec![String::from("\0")])
+        }
+
+        /// 棚の継承の項目を、元の作品（権限の数字 `mode`）を読めた人にだけ残す形にした ACL
+        ///
+        /// 許す項目の利用者は元の作品のほかの人の分と、グループは控えのグループ `gid` と同じなら
+        /// グループの分、違えばほかの人の分と重ねる 重ねないと、元の作品を読めなかった人が棚の
+        /// 継承の項目を通して控えを読める（#654 の CodeRabbit の講評 Linux の
+        /// [`Inherited::narrowed`] と同じ決まり） 持ち主（保存した人）の項目は今までどおり 拒む
+        /// 項目は狭める側なので残す 許しが無くなった項目も残す（Linux の項目が --- で残るのと同じ
+        /// 相手が誰かは変えず、渡す許しだけを狭める） 元の数字で誰にも渡していない権限の変更と
+        /// 持ち主の変更は、重ねる項目からは落とす
+        fn narrowed(&self, mode: u32, gid: u32) -> io::Result<Inherited> {
+            // SAFETY: 空の ACL を作る 返った物は Inherited が放す
+            let made = unsafe { acl::acl_init(1) };
+            if made.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mut result = Inherited(made);
+            // SAFETY: 引数を取らない
+            let owner = unsafe { libc::geteuid() };
+            let mut id = acl::ACL_FIRST_ENTRY;
+            loop {
+                let mut entry: acl::Entry = std::ptr::null_mut();
+                // SAFETY: self.0 は持っている ACL entry は書ける場所
+                if unsafe { acl::acl_get_entry(self.0, id, &mut entry) } != 0 {
+                    break;
+                }
+                id = acl::ACL_NEXT_ENTRY;
+                let mut copied: acl::Entry = std::ptr::null_mut();
+                // SAFETY: result.0 は acl_init が返した物
+                check(unsafe { acl::acl_create_entry(&mut result.0, &mut copied) })?;
+                // SAFETY: どちらも有効な項目
+                check(unsafe { acl::acl_copy_entry(copied, entry) })?;
+                let Some(class) = granted_class(copied, owner, mode, gid)? else {
+                    continue;
+                };
+                narrow_class(copied, class)?;
+            }
+            Ok(result)
         }
 
         /// macOS の ACL は権限の数字と別に効くので、数字はそのまま
@@ -1333,6 +1412,105 @@ mod os {
 
         fn unreadable(&self) -> bool {
             false
+        }
+    }
+
+    /// 許す項目 `entry` が重なるべき元の作品の分（rwx の 3 つの印） 持ち主の項目と拒む項目は
+    /// 重ねないので `None` 相手が分からない（番号を引けない）時はほかの人の分（狭い側）
+    #[cfg(target_os = "macos")]
+    fn granted_class(
+        entry: acl::Entry,
+        owner: libc::uid_t,
+        mode: u32,
+        gid: u32,
+    ) -> io::Result<Option<u32>> {
+        let mut tag: libc::c_int = 0;
+        // SAFETY: entry は有効な項目
+        check(unsafe { acl::acl_get_tag_type(entry, &mut tag) })?;
+        if tag != acl::ACL_EXTENDED_ALLOW {
+            return Ok(None);
+        }
+        // SAFETY: entry は有効な項目 返る物は 16 バイトの GUID で acl_free で放す
+        let qualifier = unsafe { acl::acl_get_qualifier(entry) };
+        if qualifier.is_null() {
+            return Ok(Some(mode & 0o7));
+        }
+        let mut found: libc::id_t = 0;
+        let mut kind: libc::c_int = -1;
+        // SAFETY: qualifier は 16 バイトの GUID を指す
+        let known = unsafe { acl::mbr_uuid_to_id(qualifier.cast(), &mut found, &mut kind) } == 0;
+        // SAFETY: acl_get_qualifier が返した物を 1 度だけ放す
+        unsafe { acl::acl_free(qualifier) };
+        Ok(match (known, kind) {
+            (true, acl::ID_TYPE_UID) if found == owner => None,
+            (true, acl::ID_TYPE_GID) if found == gid => Some((mode >> 3) & 0o7),
+            _ => Some(mode & 0o7),
+        })
+    }
+
+    /// 項目 `entry` の許しを元の作品の分 `class`（rwx）と重ねる
+    #[cfg(target_os = "macos")]
+    fn narrow_class(entry: acl::Entry, class: u32) -> io::Result<()> {
+        let read = [acl::ACL_READ_DATA, acl::ACL_READ_EXTATTRIBUTES];
+        let write = [
+            acl::ACL_WRITE_DATA,
+            acl::ACL_APPEND_DATA,
+            acl::ACL_DELETE,
+            acl::ACL_WRITE_ATTRIBUTES,
+            acl::ACL_WRITE_EXTATTRIBUTES,
+        ];
+        let mut dropped: Vec<libc::c_int> = vec![acl::ACL_WRITE_SECURITY, acl::ACL_CHANGE_OWNER];
+        if class & 0o4 == 0 {
+            dropped.extend(read);
+        }
+        if class & 0o2 == 0 {
+            dropped.extend(write);
+        }
+        if class & 0o1 == 0 {
+            dropped.push(acl::ACL_EXECUTE);
+        }
+        let mut permset: acl::Permset = std::ptr::null_mut();
+        // SAFETY: entry は有効な項目
+        check(unsafe { acl::acl_get_permset(entry, &mut permset) })?;
+        for perm in dropped {
+            // SAFETY: permset は entry の許し
+            check(unsafe { acl::acl_delete_perm(permset, perm) })?;
+        }
+        // SAFETY: entry へ許しを戻す
+        check(unsafe { acl::acl_set_permset(entry, permset) }).map(drop)
+    }
+
+    /// 開いたファイル `opened` の ACL に、持ち主のほかの人へ中身を読ませる許す項目があるか
+    ///
+    /// 拒む項目の並びやグループの顔ぶれまでは見ない 読める人がいると見る側に倒すと古い世代を
+    /// 片付ける側になるが、渡す項目は [`Inherited::narrowed`] で元の作品を読めた人にだけ残すので、
+    /// 読める人は元の作品も読めた人
+    #[cfg(target_os = "macos")]
+    fn acl_lends_reading(opened: libc::c_int) -> io::Result<bool> {
+        let Some(found) = acl_at(opened)? else {
+            return Ok(false);
+        };
+        // SAFETY: 引数を取らない
+        let owner = unsafe { libc::geteuid() };
+        let mut id = acl::ACL_FIRST_ENTRY;
+        loop {
+            let mut entry: acl::Entry = std::ptr::null_mut();
+            // SAFETY: found は持っている ACL
+            if unsafe { acl::acl_get_entry(found.0, id, &mut entry) } != 0 {
+                return Ok(false);
+            }
+            id = acl::ACL_NEXT_ENTRY;
+            // 持ち主の項目と拒む項目は None 読む許しは中身を読む許しで見る
+            if granted_class(entry, owner, 0o7, u32::MAX)?.is_none() {
+                continue;
+            }
+            let mut permset: acl::Permset = std::ptr::null_mut();
+            // SAFETY: entry は found の項目
+            check(unsafe { acl::acl_get_permset(entry, &mut permset) })?;
+            // SAFETY: permset は entry の許し
+            if unsafe { acl::acl_get_perm_np(permset, acl::ACL_READ_DATA) } == 1 {
+                return Ok(true);
+            }
         }
     }
 

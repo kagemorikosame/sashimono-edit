@@ -471,15 +471,19 @@ def fill_atomic(
     *,
     durable: bool = False,
     expect: Expected | None = None,
+    before_placing: Callable[[], object] | None = None,
 ) -> os.stat_result:
     """新しく作った仮のファイルを ``fill`` で埋めてから ``path`` の名前を付ける
 
     仮のファイルの名前・片付け・置き換えの決まりは :func:`write_atomic` と同じ 持ち出し用の
     パッケージ（#423）のように、手元に丸ごと抱えられない大きな物を少しずつ書くのに使う
     ``fill`` が投げたら仮のファイルを片付けて上げ直す（前のファイルは無傷で残る）
+    ``before_placing`` は書き終えて同期した後、名前を付ける直前に呼ぶ 投げれば同じく片付けて
+    上げ直す 同期には時間がかかるので、``fill`` の最後で確かめると、同期の間に変わった事を
+    見落とす（#654 の CodeRabbit） それでも名前を付けるまでの短い間は残り、不可分には守れない
     書いた仮のファイルの身元を返す（:func:`copy_atomic` と同じ）
     """
-    return _fill(Path(path), fill, durable, expect)
+    return _fill(Path(path), fill, durable, expect, before_placing=before_placing)
 
 
 #: 置き換えた前のファイルを残す世代の既定 画面の設定のバックアップの世代数の既定と同じ
@@ -625,8 +629,11 @@ def _fill(
     *,
     private: bool = False,
     access: bytes | None = None,
+    before_placing: Callable[[], object] | None = None,
 ) -> os.stat_result:
     """仮のファイルを新しく作って ``fill`` で中身を入れ、``path`` の名前を付ける
+
+    ``before_placing`` は閉じて同期した後、名前を付ける直前に呼ぶ（:func:`fill_atomic`）
 
     ``finish`` は書き終えた仮のファイル（開いたまま）を受け取る（時刻を合わせる など）
     ``private`` が真なら、仮のファイルを持ち主だけが読み書きできる権限で作る（:func:`copy_atomic`）
@@ -662,6 +669,8 @@ def _fill(
                 if durable:
                     os.fsync(handle.fileno())
                 written = os.fstat(handle.fileno())
+            if before_placing is not None:
+                before_placing()
             if expect is None:
                 _replace(temporary, path)
             elif expect.identity is None:

@@ -1248,6 +1248,39 @@ class TestTheBackups:
         with folder_pin.folder_of(shelf, steady=True) as held, held.open_read(final) as reader:
             assert held.access_like_new(reader, 0o644)
 
+    @pytest.mark.parametrize(("mode", "reads"), [(0o640, False), (0o644, True)])
+    def test_an_inherited_entry_lends_reading_only_to_who_could_read_the_project_on_macos(
+        self, tmp_path: Path, mode: int, reads: bool
+    ) -> None:
+        # macOS の棚の継承の項目も、元の作品を読めなかった人には読む許しを渡さない 元 0640 なら
+        # 継承の項目で読む許しを持つ nobody（グループの外）は控えを読めない 元 0644 なら読める
+        # 渡すと、元の作品を読めなかった人が棚を通して控えを読める（#654 の CodeRabbit の講評）
+        # 使い回す控えの照らしも同じ形と見る
+        import subprocess
+
+        from sashimono.core.io import folder_pin
+
+        if sys.platform != "darwin":
+            pytest.skip("macOS の ACL の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        lent = _lending_to_nobody(shelf)
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            found = held.stat(temporary)
+            held.place_inherited(temporary, final, (found.device, found.inode), mode)
+        assert lent(shelf / final)
+        shown = subprocess.run(
+            ["ls", "-le", str(shelf / final)], capture_output=True, text=True, check=False
+        ).stdout
+        entries = [line for line in shown.splitlines() if "nobody" in line]
+        assert entries
+        assert any("read" in line for line in entries) == reads, shown
+        with folder_pin.folder_of(shelf, steady=True) as held, held.open_read(final) as reader:
+            assert held.access_like_new(reader, mode)
+
     def test_old_generations_stay_when_the_backup_is_readable_only_by_the_saver_on_linux(
         self, tmp_path: Path
     ) -> None:

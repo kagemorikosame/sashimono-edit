@@ -574,12 +574,14 @@ def write_package(
                 # 見積もりは書く前の物 書いた後の目録が越えたら、開けないパッケージを残さずに断る
                 raise PackageError(_manifest_refusal(len(manifest)))
             zipped.writestr(MANIFEST, manifest)
-        # 仕上げた後、名前を付ける前に見る 投げれば仮のファイルは消える（:func:`fill_atomic`）
-        stop_if_narrowed()
         progress(1.0, "書き終えました")
 
     try:
-        written = fill_atomic(target, fill, durable=True, expect=expect)
+        # 取り消しは同期の後、名前を付ける直前にも見る（``before_placing``） 投げれば仮のファイルは
+        # 消え、前からある出力は変わらない 名前を付けるまでの短い間は残る（不可分には守れない）
+        written = fill_atomic(
+            target, fill, durable=True, expect=expect, before_placing=stop_if_narrowed
+        )
     except Cancelled:
         raise
     except PackageError:

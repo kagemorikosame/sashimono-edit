@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -1030,6 +1031,45 @@ class TestRoundTrip:
         finally:
             set_scope_source(None)
         assert list(out.iterdir()) == []
+
+    def test_a_package_is_not_placed_when_the_scope_narrows_while_it_is_synced(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """書き終えて同期している間に許しを取り消しても、名前を付ける直前に見て置かない 前からある
+        パッケージは変えない ``fill`` の最後で見ると、同期の間の取り消しを見落とす（#654 の
+        CodeRabbit）
+        """
+        from sashimono.core.model_scope import ModelScope, set_scope_source
+        from sashimono.engine.encode.export_job import ScopeGuard
+
+        project, scope, _objs = self._outside_models(tmp_path, 1)
+        current = [scope]
+        plain = os.fsync
+
+        def synced_then_taken_back(number: int) -> None:
+            plain(number)
+            current[0] = ModelScope(project_folder=str(tmp_path / "作品"))
+
+        monkeypatch.setattr(os, "fsync", synced_then_taken_back)
+        out = tmp_path / "出力"
+        out.mkdir()
+        package = out / f"取り消し{PACKAGE_SUFFIX}"
+        package.write_bytes(b"old")
+        set_scope_source(lambda: current[0])
+        try:
+            with pytest.raises(PackageError, match="狭まった"):
+                write_package(
+                    project,
+                    package,
+                    PackOptions(),
+                    scratch=tmp_path / "scratch",
+                    scope=scope,
+                    guard=ScopeGuard(),
+                )
+        finally:
+            set_scope_source(None)
+        assert package.read_bytes() == b"old"
+        assert list(out.iterdir()) == [package]
 
     def test_a_package_stops_at_the_next_model_when_the_scope_narrows(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
