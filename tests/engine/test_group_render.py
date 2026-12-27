@@ -332,7 +332,7 @@ def test_only_the_moving_effects_keep_their_keys() -> None:
     assert x.at(4) == pytest.approx(-48.0)
 
 
-@pytest.mark.parametrize("blurred", ["none", "off", "group"])
+@pytest.mark.parametrize("blurred", ["none", "off", "group", "closed", "closed_group"])
 def test_keys_are_shifted_only_for_a_motion_blur(blurred: str) -> None:
     # ブラーが無い（切ってある）クリップには、配置も今の時刻の止まった値で渡す キーを
     # ずらして渡すと、読む側が対象ごとにキーを全部写して確かめ直し、ブラーを使わない作品の
@@ -342,10 +342,16 @@ def test_keys_are_shifted_only_for_a_motion_blur(blurred: str) -> None:
     blur = registry.require("motion_blur").create()
     group = _moving_group(start=2)
     own: tuple[Effect, ...] = ()
+    # シャッター 0 のブラーは描く側が飛ばす（何もしない） 持たないのと同じに扱う
+    closed = registry.require("motion_blur").create(shutter=0.0)
     if blurred == "off":
         own = (replace(blur, enabled=False),)
     elif blurred == "group":
         group = replace(group, effects=(blur, *group.effects))
+    elif blurred == "closed":
+        own = (closed,)
+    elif blurred == "closed_group":
+        group = replace(group, effects=(closed, *group.effects))
     clip = Clip(
         timeline_start=0,
         duration=20,
