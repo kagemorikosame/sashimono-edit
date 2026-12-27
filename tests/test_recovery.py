@@ -1493,6 +1493,35 @@ def test_a_reused_backup_placed_only_for_the_saver_is_told(
     assert again.private
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="持ち主だけの数字は Linux と macOS の物")
+def test_a_reused_backup_of_a_project_only_the_saver_could_read_is_not_told(
+    tmp_path: Path,
+) -> None:
+    """画面の手の保存（``take``）で控えを使い回す時も、新しく置く時と同じ元の数字で見る 元も控えも
+    持ち主だけ（0600）なら、戻す人が読めなくなった訳では無いので印を返さない 元の数字を見ないと、
+    知らせが出て、読める古い世代も残る（#654 の CodeRabbit）
+    """
+    from sashimono.core.io import recovery
+    from sashimono.core.io.atomic import CopiedOut, expect_now
+    from sashimono.core.io.pre_upgrade import snapshot_of
+
+    target = tmp_path / "本編.sme"
+    target.write_text("中身", "utf-8")
+    target.chmod(0o600)
+    root = tmp_path / "state"
+    approved = expect_now(target)
+
+    def take(into: tuple[Folder, str] | None) -> CopiedOut:
+        return snapshot_of(target, approved, None, into=into)
+
+    first = recovery.backup_with_shelf(target, root, take=take)
+    assert first is not None and first.added and not first.private
+    assert stat.S_IMODE(first.path.stat().st_mode) == 0o600
+    again = recovery.backup_with_shelf(target, root, take=take, reuse=True)
+    assert again is not None and not again.added
+    assert not again.private
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="umask は Linux と macOS の物")
 def test_a_backup_is_placed_under_a_umask_that_drops_the_owner_read(tmp_path: Path) -> None:
     """持ち主の読みを落とす umask（0444）でも控えを置ける 写した一時の物が 0200 のままだと、置く所が

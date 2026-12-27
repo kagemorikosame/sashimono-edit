@@ -931,6 +931,33 @@ class TestTheVersionBeingWritten:
             os.close(handle)
             other.chmod(0o700)
 
+    def test_a_shelter_swapped_for_another_own_folder_keeps_its_permissions(
+        self, tmp_path: Path
+    ) -> None:
+        # 権限は開いて身元を照らした手へ当て、名前では当てない 名前で当てると、見た後に同じ名前へ
+        # 自分の別のフォルダを移された時、そのフォルダの権限を変えてから断る（#654 の CodeRabbit
+        # の講評 macOS とそのほかの Unix）
+        if sys.platform == "win32":
+            pytest.skip("仮のフォルダは Linux と macOS だけで作る")
+        shelter = tmp_path / "作品.sme.0123.private"
+        shelter.mkdir()
+        shelter.chmod(0o300)
+        seen = shelter.stat()
+        shelter.rename(tmp_path / "退けた物")
+        shelter.mkdir()
+        shelter.chmod(0o300)
+        handle = os.open(tmp_path, os.O_RDONLY)
+        try:
+            with pytest.raises(OSError):
+                native.safe_io_narrow_shelter(
+                    handle, str(tmp_path), shelter.name, seen.st_dev, seen.st_ino, 0o700
+                )
+            assert stat.S_IMODE(shelter.stat().st_mode) == 0o300
+        finally:
+            os.close(handle)
+            shelter.chmod(0o700)
+            (tmp_path / "退けた物").chmod(0o700)
+
     def test_a_shelter_replaced_after_being_seen_is_not_removed(self, tmp_path: Path) -> None:
         # 落ちて残った仮のフォルダを片付ける時は、並べた時に見た実体と消す実体を照らす 壊れると、
         # 見た後に棚の項目を改名できる別の書き手が同じ名前へ別のフォルダを置いた時、そのフォルダと

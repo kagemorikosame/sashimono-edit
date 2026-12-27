@@ -1212,6 +1212,42 @@ class TestTheBackups:
         named = next(allowed for tag, allowed, uid in items if tag == 0x02 and uid == nobody)
         assert named & mask & 0o4 == 0
 
+    def test_a_named_user_keeps_reading_when_the_project_was_readable_by_everyone_on_linux(
+        self, tmp_path: Path
+    ) -> None:
+        # 名前付きの項目は棚で絞る前の元の数字と重ねる 棚の other が --- でも、元の作品を誰でも
+        # 読めた（0644）なら、棚が名前で読ませる人は控えを読める 棚で絞った後の数字と重ねると、
+        # 名前付きの項目まで --- になり、戻す人が読めない（#654 の CodeRabbit） 使い回す控えの
+        # 照らしも同じ元の数字で組み、新しく置いた控えを同じ形と見る
+        import struct
+
+        from sashimono.core.io import folder_pin
+
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の ACL の話")
+        nobody = self._nobody()
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        self._lend_only_to(shelf, nobody)
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            found = held.stat(temporary)
+            result = held.place_inherited(temporary, final, (found.device, found.inode), 0o644)
+        assert not result.private
+        placed = os.getxattr(shelf / final, "system.posix_acl_access")
+        items = [
+            struct.unpack_from("<HHI", placed, 4 + 8 * index)
+            for index in range((len(placed) - 4) // 8)
+        ]
+        mask = next(allowed for tag, allowed, _id in items if tag == 0x10)
+        named = next(allowed for tag, allowed, uid in items if tag == 0x02 and uid == nobody)
+        assert named & mask == 0o4
+        assert next(allowed for tag, allowed, _id in items if tag == 0x20) == 0
+        with folder_pin.folder_of(shelf, steady=True) as held, held.open_read(final) as reader:
+            assert held.access_like_new(reader, 0o644)
+
     def test_old_generations_stay_when_the_backup_is_readable_only_by_the_saver_on_linux(
         self, tmp_path: Path
     ) -> None:
@@ -1292,7 +1328,7 @@ class TestTheBackups:
             ).inherited
             assert lent(shelf / final)
             with held.open_read(final) as reader:
-                assert held.access_like_new(reader)
+                assert held.access_like_new(reader, 0o640)
             # 持ち主のグループだけ読めなくする マスクと名前付きの項目と権限の数字は同じまま
             value = bytearray(os.getxattr(shelf / final, "system.posix_acl_access"))
             for index in range((len(value) - 4) // 8):
@@ -1301,7 +1337,7 @@ class TestTheBackups:
             os.setxattr(shelf / final, "system.posix_acl_access", bytes(value))
             assert stat.S_IMODE((shelf / final).stat().st_mode) == 0o640
             with held.open_read(final) as reader:
-                assert not held.access_like_new(reader)
+                assert not held.access_like_new(reader, 0o640)
 
     def test_the_copy_does_not_take_the_dacl_of_the_shelf_before_it_is_checked(
         self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

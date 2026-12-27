@@ -271,6 +271,14 @@ SCOPE_NARROWED_MESSAGE = tr_later(
     " 狭めた後の場所で、もう一度書き出してください"
 )
 
+#: 外の AI のモデルの写しが上限を越え、子を使わずに同じプロセスで書いた時の知らせ
+#: 子で書くのは、読み込んだスクリプトやモデルの読み込みが落ちても画面を巻き込まないための隔離
+#: 黙って同じプロセスへ戻ると、隔離されている前提で使う人に分からない（#654 の CodeRabbit）
+IN_PROCESS_NOTICE = tr_later(
+    "外の AI のモデルが大きく、別のプロセスへ渡せないので、このプロセスで書き出した"
+    " 書き出しの途中で落ちると画面も閉じる"
+)
+
 
 class ScopeGuard:
     """外の AI に使わせる場所が書き出しの途中で狭まったかを、書き出しの後で写す側にも見せる物
@@ -335,9 +343,10 @@ def _outside_models(
     try:
         return freeze_models(values, scope, should_stop=should_stop)
     except ModelFreezeError as exc:
+        # 上限は合わせたバイト数か解いた材質の数（:class:`ModelFreezeError`）
         _log.warning(
-            "外の AI のモデルの写しが %s MiB を越える（%s）ので、子を使わずに書き出す",
-            exc.limit // (1024 * 1024),
+            "外の AI のモデルの写しが上限 %s を越える（%s）ので、子を使わずに書き出す",
+            exc.limit,
             exc.place,
         )
         return None
@@ -515,6 +524,8 @@ def export_anywhere(
             if chosen.audio_only
             else _outside_models(project, runtime.model_scope, should_cancel)
         )
+        if models is None and notice is not None:
+            notice(IN_PROCESS_NOTICE)
         if models is not None:
             target_written = _export_in_child(
                 project,

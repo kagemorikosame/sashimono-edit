@@ -286,6 +286,7 @@ from sashimono.engine.checks.scan import LOUDNESS
 from sashimono.engine.decode import ProbeError, forget_probe, probe_media
 from sashimono.engine.decode.batch import ProbeBatch
 from sashimono.engine.encode import BitrateChoice, build_settings, chosen_range, export_target
+from sashimono.engine.encode.export_job import ScopeGuard
 from sashimono.engine.gpu import opengl_usable
 from sashimono.engine.package.archive import (
     PACKAGE_SUFFIX,
@@ -4920,6 +4921,9 @@ class MainWindow(QMainWindow):
         # 外の AI が置いたモデルの MTL と絵は、描く側と同じ範囲で収める 書き出しの途中で設定を
         # 変えても、始めた時の範囲で最後まで決める（裏のスレッドから設定を読まない）
         scope = self.model_scope()
+        # 作り始めた後に外の AI の素材の許しを取り消されたら、収めたまま置かない（書き出しと同じ
+        # 見張り :class:`ScopeGuard`）
+        guard = ScopeGuard()
 
         def work(progress: Callable[[float, str], None], cancelled: Callable[[], bool]) -> object:
             def write(path: Path) -> PackResult:
@@ -4932,6 +4936,7 @@ class MainWindow(QMainWindow):
                     cancelled=cancelled,
                     expect=expect,
                     scope=scope,
+                    guard=guard,
                 )
 
             if check is None:

@@ -27,7 +27,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -430,8 +430,45 @@ class _Walked:
     absent: tuple[Path, ...] = ()
 
 
-#: 読んだ MTL の中身と解いた材質（実体の場所ごと :func:`freeze_models` が使い回す）
-_Libraries = dict[Path, tuple[bytes, list[tuple[str, tuple[float, ...], str | None]]]]
+#: 書き出しの写しが持つ解いた材質の合わせた数の上限（:func:`freeze_models`）
+#: 解いた材質 1 つは名前・色・絵の名前を持つ Python の物で、数百バイトを使う MTL の合わせた
+#: 上限（:data:`MAX_FROZEN_MODEL_BYTES`）は中身のバイトしか数えないので、短い ``newmtl`` の行を
+#: 並べた MTL だと、本文の何十倍もの量を解いた材質として持ち続ける（#654 の CodeRabbit の講評）
+#: 描く側の材質の数としては十分に多く、持つ量が数十 MB に収まる数にした 越える作品は
+#: :class:`ModelFreezeError` で子を使わない同じプロセスの書き出しへ戻す（描く側は持ち続けない）
+MAX_FROZEN_MATERIALS = 65536
+
+
+@dataclass(slots=True)
+class _Libraries:
+    """書き出しの写しで読んだ MTL（:func:`freeze_models` が OBJ の間で使い回す）
+
+    ``bodies`` は実体の場所ごとの中身と解いた材質 ``names`` は OBJ のフォルダから書いた名前
+    （``フォルダ / 名前``）ごとの実体の場所 同じ書き出しの中で、2 つ目の OBJ を読む前に共有の
+    MTL を消されても、1 つ目で持った本文を使い回す 使い回さないと、同じ MTL を使う OBJ の片方
+    だけが材質を失い、書き出しの中でモデルの見た目が食い違う（#654 の CodeRabbit）
+    ``materials`` は持った解いた材質の合わせた数（:data:`MAX_FROZEN_MATERIALS`）
+    """
+
+    bodies: dict[Path, tuple[bytes, list[tuple[str, tuple[float, ...], str | None]]]] = field(
+        default_factory=dict
+    )
+    names: dict[Path, Path] = field(default_factory=dict)
+    materials: int = 0
+
+    def keep(
+        self,
+        written: Path,
+        place: Path,
+        data: bytes,
+        entries: list[tuple[str, tuple[float, ...], str | None]],
+    ) -> None:
+        """読んだ MTL を覚える 解いた材質の合わせた数が上限を越えれば :class:`ModelFreezeError`"""
+        self.materials += len(entries)
+        if self.materials > MAX_FROZEN_MATERIALS:
+            raise ModelFreezeError(place, MAX_FROZEN_MATERIALS)
+        self.bodies[place] = (data, entries)
+        self.names[written] = place
 
 
 def _walk(
@@ -473,22 +510,28 @@ def _walk(
         中身と解いた結果を使い回す（いくつもの OBJ が使う MTL を 1 度だけ読み、写しの中身と
         依存を同じ本文から決める）
         """
+        written = folder / name
         if libraries_read is not None:
             peek = checked(name, "library", read=False)
-            if peek.refused or peek.place is None:
+            if peek.refused:
+                # 今の決まりで断る物は、前に持った本文があっても使わない
                 return peek, None
-            known = libraries_read.get(peek.place)
-            if known is not None:
+            # 今は無い（同じ書き出しの中で消された）物は、書いた名前から前に読んだ実体を引く
+            place = peek.place or libraries_read.names.get(written)
+            known = libraries_read.bodies.get(place) if place is not None else None
+            if place is not None and known is not None:
                 content, parsed_entries = known
                 if len(content) > allowed:
-                    return _Opened(place=peek.place, large=True, spent=len(content)), None
-                return _Opened(place=peek.place, data=content, spent=len(content)), parsed_entries
+                    return _Opened(place=place, large=True, spent=len(content)), None
+                return _Opened(place=place, data=content, spent=len(content)), parsed_entries
+            if peek.place is None:
+                return peek, None
         found = checked(name, "library", read=True, limit=allowed)
         if found.data is None:
             return found, None
         entries = list(native.mesh3d_parse_mtl(found.data))
         if libraries_read is not None and found.place is not None:
-            libraries_read[found.place] = (found.data, entries)
+            libraries_read.keep(written, found.place, found.data, entries)
         return found, entries
 
     read = 0
@@ -576,7 +619,14 @@ def read_model_texture(model: Model, path: Path) -> bytes | None:
         return model.frozen.get(path)
     if model.folder is None:
         return None
-    return _open_checked(path, "texture", folder=model.folder, scope=model.scope).data
+    found = _open_checked(path, "texture", folder=model.folder, scope=model.scope)
+    if model.scope is not None and found.place is not None and found.data is not None:
+        # 外の AI のモデルは、実際に読んだ実体の場所も書き出しの見張りへ足す 読んだ時に覚えた
+        # 場所だけを見ると、後で絵をほかの許した場所へのリンクに替えられた時、読んだ先の許しを
+        # 取り消しても気付かず置く（#654 の CodeRabbit の講評） 本人の物は範囲で決めないので
+        # 足さない（足すと外の AI の範囲の外として、本人の物を描いた書き出しを止める）
+        _note_places((found.place,))
+    return found.data
 
 
 @dataclass(frozen=True, slots=True)
@@ -844,7 +894,11 @@ MAX_FROZEN_MODEL_BYTES = 4 * MAX_MODEL_BYTES
 
 
 class ModelFreezeError(Exception):
-    """書き出しのモデルの写しが :data:`MAX_FROZEN_MODEL_BYTES` を越える ``place`` は越えた物"""
+    """書き出しのモデルの写しが上限を越える ``place`` は越えた物 ``limit`` は越えた上限
+
+    上限は合わせた量（:data:`MAX_FROZEN_MODEL_BYTES` バイト）か、解いた材質の合わせた数
+    （:data:`MAX_FROZEN_MATERIALS`）
+    """
 
     def __init__(self, place: Path, limit: int) -> None:
         super().__init__(str(place))
@@ -883,7 +937,7 @@ def freeze_models(
     if limit is None:
         limit = MAX_FROZEN_MODEL_BYTES
     held: dict[Path, bytes] = {}
-    libraries_read: _Libraries = {}
+    libraries_read = _Libraries()
     by_obj: dict[Path, ModelFiles] = {}
     spent = 0
 
@@ -987,9 +1041,15 @@ def recording_model_reads(reads: ModelReads) -> Iterator[None]:
 
 
 def _note_reads(model: Model | None) -> None:
+    if model is not None and model.reads:
+        _note_places(model.reads)
+
+
+def _note_places(places: Sequence[Path]) -> None:
+    """このスレッドが書き出しの見張りの中なら、読んだ実体の場所 ``places`` を足す"""
     reads: ModelReads | None = getattr(_recording, "reads", None)
-    if reads is not None and model is not None and model.reads:
-        reads.add(model.reads)
+    if reads is not None:
+        reads.add(places)
 
 
 class ModelStore:

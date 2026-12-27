@@ -784,6 +784,150 @@ def test_an_export_in_this_process_is_not_placed_when_a_drawn_model_is_taken_bac
     assert not target.exists()
 
 
+def test_an_export_in_this_process_watches_the_picture_it_actually_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同じプロセスの書き出しは、絵を読むたびに実際に読んだ実体の場所も見張る 初めの描画の後に
+    絵をほかの許した場所へのリンクに替え、その場所の許しを取り消したら置かない 読んだ時に覚えた
+    場所だけを見ると、取り消した場所の絵で描いたまま置く（#654 の CodeRabbit の講評）
+    """
+    from sashimono.engine.encode import export_job
+    from sashimono.engine.encode.exporter import CANCELLED_MESSAGE, ExportError, ExportSettings
+
+    shared = tmp_path / "共有"
+    other = shared / "別"
+    (shared / "tex").mkdir(parents=True)
+    other.mkdir()
+    (shared / "tex" / "t.png").write_bytes(b"\x89PNG\r\n\x1a\nfirst")
+    (other / "t.png").write_bytes(b"\x89PNG\r\n\x1a\nother")
+    (shared / "a.mtl").write_text("newmtl red\nKd 1 0 0\nmap_Kd tex/t.png\n", encoding="utf-8")
+    obj = shared / "形.obj"
+    obj.write_text(f"mtllib a.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
+    folders = ((str(shared), "効果音"), (str(other), "動画"))
+    current = [ModelScope(folders=folders, ai_categories=("効果音", "動画"))]
+
+    def drawn_twice(_project: object, settings: ExportSettings, **options: Any) -> Path:
+        model = shapes3d.ModelStore().get(obj, False, outside=True)
+        assert model is not None
+        ((texture, _first, _count),) = model.parts
+        assert texture is not None
+        assert shapes3d.read_model_texture(model, texture) is not None
+        (shared / "tex").rename(shared / "tex-前")
+        _link_folder(shared / "tex", other)
+        assert shapes3d.read_model_texture(model, texture) == b"\x89PNG\r\n\x1a\nother"
+        # 読んだ先（別）だけを取り消す 初めに読んだ場所（共有の下）は許したまま
+        current[0] = ModelScope(folders=folders, ai_categories=("効果音",))
+        if options["should_cancel"]():
+            raise ExportError(CANCELLED_MESSAGE)
+        settings.path.write_bytes(b"made")
+        return settings.path
+
+    monkeypatch.setattr(export_job, "export_project", drawn_twice)
+    target = tmp_path / "出力.mp4"
+    set_scope_source(lambda: current[0])
+    try:
+        with pytest.raises(ExportError, match="狭まった"):
+            export_job.export_anywhere(
+                _outside_model_project(obj),
+                ExportSettings(path=target, video_codec="libx264"),
+                separate_process=False,
+                guard=export_job.ScopeGuard(),
+            )
+    finally:
+        set_scope_source(None)
+    assert not target.exists()
+
+
+def test_a_shared_library_removed_while_freezing_is_kept_from_the_first_read(
+    tmp_path: Path,
+) -> None:
+    """同じ書き出しの中で、2 つ目の OBJ を読む前に共有の MTL を消されても、1 つ目で持った本文を
+    使い回す 使い回さないと、同じ MTL を使う OBJ の片方だけが材質を失う（#654 の CodeRabbit）
+    """
+    obj, scope = _shared_model(tmp_path)
+    other = obj.with_name("別.obj")
+    other.write_bytes(obj.read_bytes())
+    library = obj.with_name("a.mtl")
+    calls: list[int] = []
+
+    def remove(_places: tuple[Path, ...]) -> bool:
+        calls.append(1)
+        if len(calls) == 2:
+            library.unlink()
+        return False
+
+    frozen = shapes3d.freeze_models([str(obj), str(other)], scope, should_stop=remove)
+    first, second = (files for _value, files in frozen)
+    assert first is not None and second is not None
+    assert first.libraries and second.libraries
+    assert second.libraries[0][2] is first.libraries[0][2]
+    assert [name for name, _place, _data in second.textures] == ["t.png"]
+
+
+def test_a_library_refused_on_the_second_obj_is_not_taken_from_the_first(tmp_path: Path) -> None:
+    """前に持った本文を使い回すのは、今は無い物だけ 今の決まりで断る書き方（OBJ のフォルダの外）は
+    使い回さない
+    """
+    obj, scope = _shared_model(tmp_path)
+    inner = obj.parent / "下"
+    inner.mkdir()
+    other = inner / "別.obj"
+    other.write_text(f"mtllib ../a.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
+    frozen = shapes3d.freeze_models([str(obj), str(other)], scope)
+    first, second = (files for _value, files in frozen)
+    assert first is not None and first.libraries
+    assert second is not None and second.libraries == ()
+
+
+def test_freezing_stops_when_the_parsed_materials_pass_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """解いた材質の合わせた数が上限を越えたら、写しを作らずに :class:`ModelFreezeError`（呼ぶ側は
+    同じプロセスで書く） 中身のバイトだけを数えると、短い材質の行を並べた MTL で解いた材質を
+    本文の何十倍も持つ（#654 の CodeRabbit の講評）
+    """
+    obj, scope = _shared_model(tmp_path)
+    obj.with_name("a.mtl").write_text(
+        "newmtl red\nKd 1 0 0\nnewmtl blue\nKd 0 0 1\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(shapes3d, "MAX_FROZEN_MATERIALS", 1)
+    with pytest.raises(shapes3d.ModelFreezeError) as raised:
+        shapes3d.freeze_models([str(obj)], scope)
+    assert raised.value.limit == 1
+
+
+def test_an_export_written_in_this_process_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """写しが上限を越えて子を使わずに書いた時は、隔離が無い事を知らせに 1 行出す 黙ると、子で
+    書く前提で使う人に分からない（#654 の CodeRabbit）
+    """
+    from sashimono.engine.encode import export_job
+    from sashimono.engine.encode.exporter import ExportSettings
+
+    obj, scope = _shared_model(tmp_path)
+    monkeypatch.setattr(export_job, "run_in_process", lambda *a, **k: pytest.fail("子を起こした"))
+
+    def written_here(_project: object, settings: ExportSettings, **_options: Any) -> Path:
+        settings.path.write_bytes(b"made")
+        return settings.path
+
+    monkeypatch.setattr(export_job, "export_project", written_here)
+    monkeypatch.setattr(shapes3d, "MAX_FROZEN_MATERIALS", 0)
+    notes: list[str] = []
+    set_scope_source(lambda: scope)
+    try:
+        export_job.export_anywhere(
+            _outside_model_project(obj),
+            ExportSettings(path=tmp_path / "出力.mp4", video_codec="libx264"),
+            separate_process=True,
+            notice=notes.append,
+        )
+    finally:
+        set_scope_source(None)
+    assert notes == [export_job.IN_PROCESS_NOTICE]
+
+
 def test_an_export_keeps_a_model_that_a_scene_change_draws_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

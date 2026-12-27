@@ -848,10 +848,15 @@ def backup_with_shelf(
             _clear_stale_copies(held)
             if take is not None:
                 if reuse:
-                    same = _same_digest_as_newest(held, take(None))
+                    # 写しの覚えは使い回す控えの持ち主だけかの判定にも使う 新しく置く時と同じ
+                    # 元の数字（:func:`placed_mode`）で見ないと、元も控えも持ち主だけの時に、
+                    # 戻す人が読めなくなったと誤って知らせ、読める古い世代も残す（#654 の
+                    # CodeRabbit）
+                    taken_once = take(None)
+                    same = _same_digest_as_newest(held, taken_once)
                     if same is not None and not _newer_elsewhere(target, identity, same, others):
                         held.verify()
-                        private = _reused_private(held, folder / same, None)
+                        private = _reused_private(held, folder / same, taken_once)
                         return MadeBackup(folder / same, shelf, added=False, private=private)
                 temporary, taken = _take_into(held, take)
                 made, private = _place_taken(held, folder, temporary, taken)
@@ -873,7 +878,7 @@ def backup_with_shelf(
                 # 画面は既定の置き場へ控え直さない（#652 の CodeRabbit の指摘） 違えば
                 # FolderSwappedError（OSError）で下の失敗の道へ渡す
                 held.verify()
-                private = _reused_private(held, folder / same, _source_mode(origin, copied))
+                private = _reused_private(held, folder / same, _source_of(origin, copied))
                 return MadeBackup(folder / same, shelf, added=False, private=private)
             made, private = _write_backup(held, folder, origin, copied)
             held.verify()
@@ -1037,28 +1042,36 @@ def _place_named(
         number += 1
 
 
-def _source_mode(origin: Path, copied: CopiedOut | None) -> int | None:
-    """控えの元の権限の数字（使い捨ての写しからなら写した時の覚え） 見られなければ ``None``"""
+def _source_of(origin: Path, copied: CopiedOut | None) -> CopiedOut | None:
+    """控えの元の権限の覚え（使い捨ての写しからなら写した時の覚え） 見られなければ ``None``
+
+    使い回す控えの照らし（:func:`_permission_source`）と同じ物を作る
+    """
     if copied is not None:
-        return copied.mode
+        return copied
     try:
-        return origin.stat().st_mode
+        with origin.open("rb") as source:
+            return _permission_source(None, source, os.fstat(source.fileno()))
     except OSError:
         return None
 
 
-def _reused_private(held: Folder, reused: Path, source_mode: int | None) -> bool:
+def _reused_private(held: Folder, reused: Path, origin: CopiedOut | None) -> bool:
     """使い回す控えが、元の作品を読めた人がいたのに持ち主のほかに誰も読めない物か 置いた時
     （:meth:`Folder.place_inherited` の ``private``）と同じ決まりで見て、同じく知らせる
 
     知らせないと、同じ中身で保存し直した時だけ戻す人が読めない事を案内しない（#654 の
-    CodeRabbit） ``source_mode`` は元の権限の数字 分からない時は読めた人がいたと見る（黙るより
-    知らせる側に倒す）
+    CodeRabbit） ``origin`` は元の権限の覚え 新しく置く時と同じく、控えの持ち主とグループに
+    合わせた数字（:func:`placed_mode`）で読めた人がいたかを見る 元の数字のまま見ると、新しく
+    置く時には持ち主だけになる元（ACL を持つ・持ち主の違う物）で食い違う 分からない時は読めた
+    人がいたと見る（黙るより知らせる側に倒す）
     """
-    if source_mode is not None and source_mode & 0o044 == 0:
-        return False
     try:
         with held.open_read(reused.name) as reader:
+            if origin is not None:
+                asked = placed_mode(origin, os.fstat(reader.fileno()))
+                if asked & 0o044 == 0:
+                    return False
             private = not native.safe_io_readable_by_others(reader.fileno())
     except OSError:
         return False
@@ -1102,9 +1115,10 @@ def _same_digest_as_newest(held: Folder, copied: CopiedOut) -> str | None:
             opened = os.fstat(reader.fileno())
             if not stat.S_ISREG(opened.st_mode) or _is_reparse_point(opened):
                 return None
+            asked = placed_mode(_permission_source(copied, reader, opened), opened)
             if not _same_permissions(held, opened, copied, reader, opened, reader):
                 return None
-            if not _access_like_new(held, reader):
+            if not _access_like_new(held, reader, asked):
                 return None
             return newest if _digest_from(reader) == copied.digest else None
     except OSError:
@@ -1280,7 +1294,8 @@ def _same_as_newest(held: Folder, origin: Path, copied: CopiedOut | None = None)
                 return None
             # 棚の受け継がせる許しも新しく置くなら付く物と同じか 前の作り方の控え（許しを受け
             # 継がない物）を使い回すと、戻す人が読めないまま残る（#654 の CodeRabbit の講評）
-            if not _access_like_new(held, reader):
+            asked = placed_mode(_permission_source(copied, source, read), opened)
+            if not _access_like_new(held, reader, asked):
                 return None
             same = _digest_from(reader) == _digest_from(source)
         return newest if same else None
@@ -1329,8 +1344,11 @@ def _placed_like_new(held: BinaryIO) -> bool:
     return _owner_of(access) in owners
 
 
-def _access_like_new(held: Folder, reader: BinaryIO) -> bool:
+def _access_like_new(held: Folder, reader: BinaryIO, asked: int) -> bool:
     """押さえた棚 ``held`` の控え ``reader`` の許しが、棚に今新しく置くなら付く物と同じか
+
+    ``asked`` は新しく置くなら求める数字（棚で絞る前 :func:`placed_mode`） 名前付きの項目は
+    この数字と重ねて置くので、比べる側も同じ数字で組む
 
     Windows の新しい控えは、照らし終えるまで今の利用者だけの DACL で作り、置いた後に棚の許しを
     受け継ぎ直す（:func:`_place_exclusive`） 棚が中のファイルへ受け継がせる許しを持てば、置いた
@@ -1342,7 +1360,7 @@ def _access_like_new(held: Folder, reader: BinaryIO) -> bool:
     ほかの OS は名前付きの許しを比べる（:meth:`Folder.access_like_new`）
     """
     if sys.platform != "win32":
-        return held.access_like_new(reader)
+        return held.access_like_new(reader, asked)
     try:
         access = native.safe_io_read_access(reader.fileno())
         if access is None:

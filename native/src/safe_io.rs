@@ -546,11 +546,14 @@ mod os {
         Ok(after)
     }
 
-    /// macOS とそのほかの Unix には O_PATH が無く、O_SEARCH は辿る権利が要る（umask 0177 では
-    /// 0600 になり開けない） `fchmodat` の AT_SYMLINK_NOFOLLOW でリンクを辿らずに当てる 見た後に
-    /// リンクへ替えられても変わるのはリンクその物の権限だけで、先の物は変わらない 自分の物でない
-    /// フォルダへ替えられても持ち主でないので当たらない（EPERM） 当てた後に名前を見直し、見た物と
-    /// 同じ実体のフォルダでなければ断る
+    /// macOS とそのほかの Unix には O_PATH が無い 名前で当てる `fchmodat` は、見てから当てるまでに
+    /// 同じ名前へ自分の別のフォルダを移されると、そのフォルダの権限を変えてしまう（#654 の CodeRabbit
+    /// の講評） そこでリンクを辿らずに開いた手の身元（装置・番号・持ち主）を見た物と照らし、その手へ
+    /// `fchmod` で当てる 名前で当てる道は残さない
+    ///
+    /// 開くには読む権利か辿る権利が要る 読む権利で開けなければ（umask が持ち主の読みを落とした
+    /// 0300 など）、辿る権利だけで開ける O_SEARCH（macOS と FreeBSD）で開き直す どちらも無い時
+    /// （0200 など）は整えられずに断る（写しを作らない安全な側）
     #[cfg(not(target_os = "linux"))]
     fn narrow_to_owner(
         folder: libc::c_int,
@@ -558,16 +561,37 @@ mod os {
         seen: (u64, u64),
         wanted: libc::mode_t,
     ) -> io::Result<libc::stat> {
-        // SAFETY: shelter は NUL で終わる
-        check(unsafe {
-            libc::fchmodat(folder, shelter.as_ptr(), wanted, libc::AT_SYMLINK_NOFOLLOW)
-        })?;
-        let after = status_at(folder, shelter, libc::AT_SYMLINK_NOFOLLOW)?;
-        own_folder(&after)?;
-        if identity(&after) != seen {
+        let held = open_shelter(folder, shelter)?;
+        let opened = status(held.0)?;
+        own_folder(&opened)?;
+        if identity(&opened) != seen {
             return Err(io::Error::from_raw_os_error(libc::EPERM));
         }
+        // SAFETY: held は上で開いて身元を照らした記述子
+        check(unsafe { libc::fchmod(held.0, wanted) })?;
+        let after = status(held.0)?;
+        own_folder(&after)?;
         Ok(after)
+    }
+
+    /// 仮のフォルダをリンクを辿らずに開く 読む権利で開けなければ辿る権利で開き直す
+    #[cfg(not(target_os = "linux"))]
+    fn open_shelter(folder: libc::c_int, shelter: &CString) -> io::Result<Owned> {
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        // SAFETY: shelter は NUL で終わる
+        let readable = check(unsafe { libc::openat(folder, shelter.as_ptr(), flags) });
+        match readable {
+            Ok(number) => Ok(Owned(number)),
+            #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+            Err(error) if error.raw_os_error() == Some(libc::EACCES) => {
+                let flags = libc::O_SEARCH | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC;
+                // SAFETY: shelter は NUL で終わる
+                Ok(Owned(check(unsafe {
+                    libc::openat(folder, shelter.as_ptr(), flags)
+                })?))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// 落ちた書き手が残した仮のフォルダ `shelter` を、中の仮のファイルごと消す
@@ -830,7 +854,7 @@ mod os {
         // 終えた中身（完成の世代と同じ物）なので、仮の名のうちに読める人は完成の名前でも読める
         // 人で、新しく読めるようになる人はいない 止まって残った仮の名は次の片付けで消す 両方を
         // 同時に満たす道が無いので、戻せない控えを残さない方を選んだ
-        let applied = access.apply(opened.0, wanted, gid).and_then(|()| {
+        let applied = access.apply(opened.0, asked, gid).and_then(|()| {
             // SAFETY: 自分で開いた記述子へ権限の数字を当てる
             check(unsafe { libc::fchmod(opened.0, wanted as libc::mode_t) }).map(drop)
         });
@@ -937,17 +961,21 @@ mod os {
     /// 効く許し macOS はすべての項目）を比べる 持ち主・マスク（無ければグループ）・ほかの人の分は
     /// 権限の数字と同じで、呼ぶ側が数字で比べる 棚に受け継がせる許しが無ければ、名前付きの項目を
     /// 1 つも持たない時だけ真
-    pub fn access_like_new(handle: Handle, opened: i64) -> io::Result<bool> {
+    ///
+    /// `asked` は新しく置くなら求める数字（棚で絞る前 [`place_inherited`] の `asked`） 名前付きの
+    /// 項目は置く時と同じくこの数字と重ねる 棚で絞った後の今の物の数字と重ねると、棚の other が
+    /// 狭い時に、置く時とは違う狭い項目と比べ、新しく置いた控えまで違う物と見て毎回作り直す
+    /// （#654 の CodeRabbit）
+    pub fn access_like_new(handle: Handle, opened: i64, asked: u32) -> io::Result<bool> {
         let folder = descriptor(handle)?;
         let opened = descriptor(opened)?;
         let wanted = inherited_access(folder)?;
-        // 新しく置く物の権限の数字は、呼ぶ側が比べ終えた今の物の数字と同じ
         let found = status(opened)?;
-        #[allow(clippy::unnecessary_cast)] // mode_t と gid_t の幅は OS ごとに違う
-        let (mode, gid) = ((found.st_mode as u32) & 0o7777, found.st_gid as u32);
+        #[allow(clippy::unnecessary_cast)] // gid_t の幅は OS ごとに違う
+        let gid = found.st_gid as u32;
         Ok(named_entries(opened)?
             == wanted
-                .map(|access| access.named(mode, gid))
+                .map(|access| access.named(asked & 0o7777, gid))
                 .unwrap_or_default())
     }
 
@@ -2696,7 +2724,7 @@ mod os {
     }
 
     /// Windows の受け継ぎは [`read_access`] の DACL で比べるので、ここではいつも真
-    pub fn access_like_new(_handle: Handle, _opened: isize) -> io::Result<bool> {
+    pub fn access_like_new(_handle: Handle, _opened: isize, _asked: u32) -> io::Result<bool> {
         Ok(true)
     }
 
@@ -3528,9 +3556,14 @@ fn safe_io_inherited_mode(
 /// 開いたファイル（記述子）の許しが、棚に今新しく置くなら付く物と同じか（Linux と macOS
 /// Windows はいつも真） 使い回す控えが、棚の受け継がせる許しを持たないまま残らないようにするため
 #[pyfunction]
-fn safe_io_access_like_new(py: Python<'_>, handle: Handle, descriptor: i64) -> PyResult<bool> {
+fn safe_io_access_like_new(
+    py: Python<'_>,
+    handle: Handle,
+    descriptor: i64,
+    asked: u32,
+) -> PyResult<bool> {
     let opened = handle_of(py, descriptor)?;
-    py.detach(|| os::access_like_new(handle, opened))
+    py.detach(|| os::access_like_new(handle, opened, asked))
         .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
 }
 

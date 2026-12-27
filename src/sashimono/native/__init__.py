@@ -446,14 +446,16 @@ def safe_io_readable_by_others(descriptor: int) -> bool:
     return _ext.safe_io_readable_by_others(descriptor)
 
 
-def safe_io_access_like_new(handle: int, descriptor: int) -> bool:
+def safe_io_access_like_new(handle: int, descriptor: int, asked: int) -> bool:
     """開いたファイル ``descriptor`` の許しが、棚 ``handle`` に今新しく置くなら付く物と同じか
+
+    ``asked`` は新しく置くなら求める権限の数字（棚で絞る前）
 
     Linux と macOS の名前付きの項目を比べる Windows はいつも真（DACL は別に比べる）
     """
     with _loading():
         import sashimono.native._ext as _ext
-    return _ext.safe_io_access_like_new(handle, descriptor)
+    return _ext.safe_io_access_like_new(handle, descriptor, asked)
 
 
 def safe_io_unlink(handle: int, folder: str, name: str) -> None:

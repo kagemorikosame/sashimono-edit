@@ -29,7 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path, PurePosixPath
-from typing import IO, Any, BinaryIO
+from typing import IO, TYPE_CHECKING, Any, BinaryIO
 
 from sashimono import __version__
 from sashimono.core.i18n import tr_later
@@ -76,6 +76,9 @@ from sashimono.engine.shapes3d import (
     rewritten_mtl,
     rewritten_obj,
 )
+
+if TYPE_CHECKING:
+    from sashimono.engine.encode.export_job import ScopeGuard
 
 __all__ = [
     "MANIFEST",
@@ -335,11 +338,19 @@ def write_package(
     cancelled: Callable[[], bool] = lambda: False,
     expect: Expected | None = None,
     scope: ModelScope | None = None,
+    guard: ScopeGuard | None = None,
 ) -> PackResult:
     """作品と素材を ``target`` へまとめる 書き終えるまで前のファイルは無傷で残る
 
     ``scope`` は外の AI が置いたモデルの MTL と絵を収めてよい場所 省けば描く側と同じ今の範囲
     （:func:`~sashimono.core.model_scope.scope_now`）
+
+    ``guard`` を渡すと、外の AI の範囲で収めた物の実体の場所の許しが、今の範囲
+    （:func:`~sashimono.core.model_scope.scope_now`）で失われていないかを、モデルごとの境界と
+    ZIP を仕上げて置く直前に見る（見張りを ``guard`` へ渡す） 失われていれば仮のファイルを消して
+    :class:`PackageError`（``SCOPE_NARROWED_MESSAGE``） 書き出しと同じく、作り始めた後に許しを
+    取り消された素材を、始めた時の範囲のまま人へ渡すパッケージに収めない（#654 の CodeRabbit の
+    講評）
 
     ``scratch`` は範囲を切り出した素材を一時に置くフォルダ（1 本ずつ書いては消す）
     止められたら :class:`Cancelled` 書けなければ :class:`PackageError`
@@ -444,6 +455,9 @@ def write_package(
         _require_space(scratch, largest, "作業用のフォルダ（アプリのキャッシュ）")
     if cancelled():
         raise Cancelled
+    #: 外の AI の範囲で収めた物の実体の場所（取り消しの見張りが見る）
+    outside_places: list[Path] = []
+    stop_if_narrowed = _narrowed_check(guard, outside_places)
     parts = _model_parts(
         [
             (file_entries[value], origins)
@@ -453,6 +467,8 @@ def write_package(
         len(found.files) + 1,
         chosen_scope,
         cancelled,
+        outside_places,
+        stop_if_narrowed,
     )
     parts.withheld[:0] = unfit
     #: 外の AI のクリップの OBJ の欄の値 -> 外の AI の範囲で収めた物の名前 無ければ名前だけにする
@@ -558,6 +574,8 @@ def write_package(
                 # 見積もりは書く前の物 書いた後の目録が越えたら、開けないパッケージを残さずに断る
                 raise PackageError(_manifest_refusal(len(manifest)))
             zipped.writestr(MANIFEST, manifest)
+        # 仕上げた後、名前を付ける前に見る 投げれば仮のファイルは消える（:func:`fill_atomic`）
+        stop_if_narrowed()
         progress(1.0, "書き終えました")
 
     try:
@@ -746,11 +764,40 @@ class _ModelParts:
     outside: dict[str, str | None]
 
 
+def _narrowed_check(guard: ScopeGuard | None, places: list[Path]) -> Callable[[], None]:
+    """外の AI の範囲で収めた物の実体の場所 ``places`` のどれかの許しが、今の範囲で失われていれば
+    :class:`PackageError` を投げる物（:func:`write_package` の ``guard``）
+
+    ``places`` は収めるたびに足される 見張りは ``guard`` へも渡し、呼ぶ側が後から見られるように
+    する ``guard`` が無ければ何も見ない
+    """
+    if guard is None:
+        return lambda: None
+    from sashimono.engine.encode.export_job import SCOPE_NARROWED_MESSAGE
+
+    def narrowed() -> bool:
+        if not places:
+            return False
+        now = scope_now()
+        # 場所は読んだ時に解いた実体なので解き直さない 書き方で外と分かれば問い合わせない
+        return not all(now.written_allows(place) and now.allows(place) for place in places)
+
+    guard.watch_with(narrowed)
+
+    def check() -> None:
+        if guard.narrowed():
+            raise PackageError(SCOPE_NARROWED_MESSAGE)
+
+    return check
+
+
 def _model_parts(
     models: list[tuple[_Entry, frozenset[bool]]],
     first: int,
     scope: ModelScope,
     cancelled: Callable[[], bool],
+    outside_places: list[Path] | None = None,
+    stop_if_narrowed: Callable[[], None] = lambda: None,
 ) -> _ModelParts:
     """モデルの OBJ が読む MTL と絵を、モデルの一部として収める物 OBJ の中の名前も書き換える
 
@@ -772,6 +819,9 @@ def _model_parts(
     で別の物を指す 2 つの値の由来がまとまり、外の AI の物まで広い範囲で読む（#654 の CodeRabbit の
     講評） 収めた MTL と絵も実体の場所の文字と中身で使い回し、狭い範囲で読んだ物と中身の違う物を
     外の AI の物に指させない 1 つ読むたびに ``cancelled`` を見る
+
+    外の AI の範囲で収めた物の実体の場所は ``outside_places`` へ足し、モデルごとの境界で
+    ``stop_if_narrowed`` を呼ぶ（:func:`write_package` の ``guard``）
     """
     result = _ModelParts([], [], [], {})
     #: （絵の実体の場所, 中身） -> 収めた名前（同じ絵を使う OBJ が幾つあっても 1 度だけ入れる）
@@ -813,9 +863,16 @@ def _model_parts(
             names[name] = libraries[library]
         return rewritten_obj(files.data, names)
 
+    def note_outside(files: ModelFiles) -> None:
+        if outside_places is not None:
+            outside_places.append(files.obj)
+            outside_places.extend(place for _name, place, _data in files.libraries)
+            outside_places.extend(place for _name, place, _data in files.textures)
+
     for entry, origins in models:
         if cancelled():
             raise Cancelled
+        stop_if_narrowed()
         own, outside = False in origins, True in origins
         # 本人の物があれば entries の物は本人の範囲（OBJ のフォルダの下）で、外の AI の物だけ
         # なら狭い範囲で収める
@@ -835,6 +892,7 @@ def _model_parts(
         if not outside:
             continue
         if not own:
+            note_outside(files)
             result.outside[entry.name] = entry.name
             continue
         if cancelled():
@@ -844,6 +902,7 @@ def _model_parts(
             result.withheld.append(entry.original)
             result.outside[entry.name] = None
             continue
+        note_outside(narrow)
         data = bundled(narrow)
         # 中身が同じなら（範囲で外れる物が無ければ）本人の物と同じ物を指す
         result.outside[entry.name] = (

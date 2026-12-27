@@ -229,14 +229,17 @@ class Folder:
         """
         return native.safe_io_inherited_mode(self._handle, str(self.path), mode)
 
-    def access_like_new(self, reader: BinaryIO) -> bool:
+    def access_like_new(self, reader: BinaryIO, asked: int) -> bool:
         """開いたファイル ``reader`` の許しが、このフォルダに今新しく置くなら付く物と同じか
+
+        ``asked`` は新しく置くなら求める数字（棚で絞る前） Linux の名前付きの項目はこの数字と
+        重ねて置くので、比べる側も同じ数字で組む
 
         Linux と macOS の名前付きの許し（棚が受け継がせる物）を比べる 前の作り方の控えや、許しを
         足した控えを使い回すと、戻す人が読めない控えや、読めるはずの無い人が読める控えが残り続ける
         Windows は真（DACL は呼ぶ側が比べる）
         """
-        return native.safe_io_access_like_new(self._handle, reader.fileno())
+        return native.safe_io_access_like_new(self._handle, reader.fileno(), asked)
 
     def stat(self, name: str) -> NameStatus:
         """``name`` の身元（リンクは辿らない） 無ければ ``FileNotFoundError``"""

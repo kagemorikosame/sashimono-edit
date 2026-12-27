@@ -964,6 +964,109 @@ class TestRoundTrip:
             )
         assert read == []
 
+    @staticmethod
+    def _outside_models(tmp_path: Path, count: int) -> tuple[Any, Any, list[Path]]:
+        """共有のフォルダに絵を使う外の AI のモデルを ``count`` 個置いた作品と、読んでよい範囲"""
+        from sashimono.core.model_scope import ModelScope
+        from sashimono.effects.sources import MODEL
+
+        shared = tmp_path / "共有"
+        shared.mkdir()
+        (shared / "t.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        (shared / "a.mtl").write_text("newmtl red\nKd 1 0 0\nmap_Kd t.png\n", encoding="utf-8")
+        objs = []
+        clips = []
+        for number in range(count):
+            obj = shared / f"形{number}.obj"
+            obj.write_text(
+                "mtllib a.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\nf 1 2 3\n", encoding="utf-8"
+            )
+            objs.append(obj)
+            params = {**MODEL.default_params(), "file": str(obj), "outside_ai": True}
+            clips.append(
+                Clip(
+                    timeline_start=40 * number,
+                    duration=30,
+                    source=GeneratedSource(MODEL.kind, params),
+                )
+            )
+        scope = ModelScope(folders=((str(shared), "効果音"),), ai_categories=("効果音",))
+        return _project([], clips), scope, objs
+
+    def test_a_package_is_not_placed_when_the_scope_narrows_before_it_is_finished(
+        self, tmp_path: Path
+    ) -> None:
+        """作り始めた後に外の AI の素材の許しを取り消したら、ZIP を仕上げても置かず、仮のファイルも
+        残さない 始めた時の範囲で収めたまま置くと、取り消した素材を人へ渡す（#654 の CodeRabbit の
+        講評）
+        """
+        from sashimono.core.model_scope import ModelScope, set_scope_source
+        from sashimono.engine.encode.export_job import ScopeGuard
+
+        project, scope, _objs = self._outside_models(tmp_path, 1)
+        current = [scope]
+
+        def taken_back(_fraction: float, _text: str) -> None:
+            # 中身を書いている間に取り消す
+            current[0] = ModelScope(project_folder=str(tmp_path / "作品"))
+
+        out = tmp_path / "出力"
+        out.mkdir()
+        package = out / f"取り消し{PACKAGE_SUFFIX}"
+        guard = ScopeGuard()
+        set_scope_source(lambda: current[0])
+        try:
+            with pytest.raises(PackageError, match="狭まった"):
+                write_package(
+                    project,
+                    package,
+                    PackOptions(),
+                    scratch=tmp_path / "scratch",
+                    progress=taken_back,
+                    scope=scope,
+                    guard=guard,
+                )
+            assert guard.narrowed()
+        finally:
+            set_scope_source(None)
+        assert list(out.iterdir()) == []
+
+    def test_a_package_stops_at_the_next_model_when_the_scope_narrows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """収める途中で許しを取り消したら、次のモデルを読まずに止める（モデルごとの境界で見る）"""
+        from sashimono.core.model_scope import ModelScope, set_scope_source
+        from sashimono.engine.encode.export_job import ScopeGuard
+        from sashimono.engine.package import archive
+        from sashimono.engine.shapes3d import model_files as plain
+
+        project, scope, _objs = self._outside_models(tmp_path, 2)
+        current = [scope]
+        read: list[Path] = []
+
+        def read_then_taken_back(path: Path, chosen: ModelScope | None = None) -> Any:
+            read.append(path)
+            current[0] = ModelScope(project_folder=str(tmp_path / "作品"))
+            return plain(path, chosen)
+
+        monkeypatch.setattr(archive, "model_files", read_then_taken_back)
+        package = tmp_path / f"取り消し{PACKAGE_SUFFIX}"
+        set_scope_source(lambda: current[0])
+        try:
+            with pytest.raises(PackageError, match="狭まった"):
+                write_package(
+                    project,
+                    package,
+                    PackOptions(),
+                    scratch=tmp_path / "scratch",
+                    scope=scope,
+                    guard=ScopeGuard(),
+                )
+        finally:
+            set_scope_source(None)
+        assert len(read) == 1
+        assert not package.exists()
+
     def test_a_package_whose_manifest_would_be_too_large_is_refused_before_writing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
