@@ -756,7 +756,8 @@ Sashimono-cli.exe run 作品.sme jet_cut --args-file 引数.json --overwrite
 
 結果は標準出力へ JSON の object を 1 つ（UTF-8 端末の cp932 に任せない） `--json-out` でファイルにも
 書く 形は `status` `command` `operation` `value` `message` `project`（`input` `output` `written`
-`kept` `kept_waiting` `pre_upgrade_copy` `changed`） `dry_run`
+`kept` `kept_waiting` `pre_upgrade_copy` `changed` `unsynced`） `dry_run`
+`unsynced` は置けたが名前をフォルダごと書き切れたかを確かめられなかった理由（空なら書き切れた） 置けているので成功の 0 で返す
 
 | 終了コード | `status` | 意味 |
 |---|---|---|

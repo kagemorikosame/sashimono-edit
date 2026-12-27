@@ -1667,8 +1667,8 @@ def save_project(
     relative: bool = True,
     relative_to: Path | None = None,
     make_parents: bool = True,
-) -> None:
-    """プロジェクトをファイルへ書き出す
+) -> OSError | None:
+    """プロジェクトをファイルへ書き出す 置いた名前をフォルダごと書き切れなかった理由を返す
 
     一時ファイルへ書いてから差し替える 書き込み中に落ちても、既存のプロジェクト
     ファイルは無傷で残る 編集作業をまるごと失うのが一番痛い失敗なので、
@@ -1683,6 +1683,8 @@ def save_project(
     AI の保存は確かめて押さえた既存のフォルダにだけ書く 名前の道筋で親を作り直すと、押さえた
     後に上のフォルダの行き先を差し替えられたとき、許した範囲の外にフォルダを作る
     （PR #638 の CodeRabbit の指摘）
+    返すのは :func:`~sashimono.core.io.atomic.write_atomic` と同じく、置けたがフォルダを書き切れ
+    なかった理由（書き切れたら ``None``） 置けなかった時は今までどおり ``OSError`` を投げる
     """
     path = Path(path)
     if make_parents:
@@ -1709,7 +1711,7 @@ def save_project(
             f"、この作品は {size >> 20} MB） 開くときの上限を超えると、次に開けなくなります",
             str(path),
         )
-    write_atomic(path, text, durable=True, expect=expect)
+    return write_atomic(path, text, durable=True, expect=expect)
 
 
 def too_large_to_save(project: Project, *, saved_at: Path | None = None) -> bool | None:

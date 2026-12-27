@@ -231,8 +231,19 @@ mod os {
     /// （#646 の子） フォルダの書き切りを受け付けないファイルシステム（EINVAL・ENOTSUP）は
     /// 書き切れたかを知る手が無いので、断らずに通す（断ると、その置き場へは保存できなくなる）
     pub fn sync_folder(handle: Handle) -> io::Result<()> {
-        // SAFETY: 自分が持つフォルダの記述子を書き切るだけ
-        match check(unsafe { libc::fsync(descriptor(handle)?) }) {
+        // 持っている手は辿るだけの権利（Linux の O_PATH macOS の O_SEARCH）で開いてあり、そのまま
+        // fsync すると EBADF になる（#666 の Codex P1） 押さえた手を基準に「.」を読む権利で開き
+        // 直して書き切る 名前を辿り直さないので、押さえている間に差し替えられた先を書き切らない
+        // SAFETY: 自分が持つフォルダの記述子を基準に開き、開いた物は Owned が閉じる
+        let opened = Owned(check(unsafe {
+            libc::openat(
+                descriptor(handle)?,
+                c".".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        })?);
+        // SAFETY: 開き直した自分の記述子を書き切るだけ
+        match check(unsafe { libc::fsync(opened.0) }) {
             Ok(_) => Ok(()),
             Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP)) => {
                 Ok(())
@@ -3930,4 +3941,22 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_lock_abandon, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_hold_problem, module)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 開いたフォルダを書き切れる 辿るだけの権利の手をそのまま fsync すると Linux で EBADF に
+    /// なり、書き切りの保存がどれも置いた後に失敗する（#666 の Codex P1）
+    #[test]
+    fn a_held_folder_can_be_synced() {
+        let folder = std::env::temp_dir();
+        for hold in [false, true] {
+            let handle = os::open_folder(&folder, hold).expect("フォルダを開けない");
+            let synced = os::sync_folder(handle);
+            os::close_folder(handle).expect("フォルダを閉じられない");
+            synced.expect("フォルダを書き切れない");
+        }
+    }
 }

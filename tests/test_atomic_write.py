@@ -301,6 +301,44 @@ class TestAFailedWriteLeavesTheOldFile:
         write_atomic(tmp_path / "preferences.json", "{}")
         assert synced == []
 
+    def test_a_failed_folder_sync_still_reports_the_placed_save(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、置いた後にフォルダを書き切れないだけで保存の失敗として投げ、呼ぶ側が置いた
+        # 作品の場所と錠を戻すか、CLI が同じ編集をもう 1 度重ねる（#666 の CodeRabbit）
+        def refuse(_self: Folder) -> None:
+            raise OSError(5, "書き切れない")
+
+        monkeypatch.setattr(Folder, "sync", refuse)
+        target = tmp_path / "本編.sme"
+        unsynced = save_project(Project.create(), target)
+        assert isinstance(unsynced, OSError)
+        assert json.loads(target.read_text(encoding="utf-8"))["format"] == "sashimono-project"
+
+    def test_old_generations_are_kept_when_the_folder_was_not_synced(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、名前が電源断で消えうる保存のために、戻り先の古い世代を先に消す
+        # （#666 の CodeRabbit）
+        from dataclasses import replace
+
+        from sashimono.core.io.atomic import expect_now
+
+        target = tmp_path / "完成.sme"
+        target.write_text("0", encoding="utf-8")
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=1))
+        oldest = next(path for path in tmp_path.iterdir() if path != target)
+
+        def refuse(_self: Folder) -> None:
+            raise OSError(5, "書き切れない")
+
+        monkeypatch.setattr(Folder, "sync", refuse)
+        expect = replace(expect_now(target), keep=1)
+        assert write_atomic(target, "2", durable=True, expect=expect) is not None
+        assert target.read_text(encoding="utf-8") == "2"
+        assert oldest.exists()
+        assert len(expect.unsynced) == 1
+
     def test_the_folder_is_synced_for_real(self, tmp_path: Path) -> None:
         # 本物の OS の呼び出しが通る（Linux と macOS は fsync Windows は何もしない）
         from sashimono.core.io.folder_pin import folder_of

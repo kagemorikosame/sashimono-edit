@@ -184,6 +184,23 @@ class TestNew:
         assert kept[0].read_bytes() == before
         assert outcome.project is not None and outcome.project["kept"] == str(kept[0])
 
+    def test_an_overwrite_that_could_not_sync_the_folder_is_still_a_success(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、置けたのにフォルダを書き切れないだけで失敗を返し、同じ指示をやり直した時に
+        # もう編集した作品を読んで同じ編集を重ねる（#666 の CodeRabbit）
+        from sashimono.core.io.folder_pin import Folder
+
+        def refuse(_self: Folder) -> None:
+            raise OSError(5, "書き切れない")
+
+        monkeypatch.setattr(Folder, "sync", refuse)
+        outcome = cli("new", made, "--overwrite", "--width", "640", "--height", "480")
+        assert outcome.status == "ok", outcome.message
+        assert outcome.project is not None and outcome.project["written"] is True
+        assert "書き切れない" in str(outcome.project["unsynced"])
+        assert load_project(made).settings.width == 640
+
     def test_overwriting_an_older_project_stops_without_the_copy(
         self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

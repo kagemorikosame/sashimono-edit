@@ -580,6 +580,36 @@ class TestTheBackups:
         finally:
             created.close()
 
+    def test_a_save_whose_folder_was_not_synced_is_saved_and_keeps_generations(
+        self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、置けたのにフォルダを書き切れないだけで保存の失敗と知らせ、名前が電源断で
+        # 消えうる保存のために古い控えまで入れ替える（#666 の CodeRabbit）
+        from sashimono.core.io.folder_pin import Folder
+
+        del qt_application
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        try:
+            created._path = tmp_path / "本編.sme"
+            for number in range(3):
+                created.execute(RenameProject(f"{number} 回目"))
+                assert created.save_project()
+            before = set(backup_folder(created._path, root).iterdir())
+
+            def refuse(_self: Folder) -> None:
+                raise OSError(5, "書き切れない")
+
+            created.execute(RenameProject("書き切れない回"))
+            with monkeypatch.context() as patched:
+                patched.setattr(Folder, "sync", refuse)
+                assert created.save_project()
+            assert "書き切れない" in created.statusBar().currentMessage()
+            assert created._saved is created._document.project
+            assert before <= set(backup_folder(created._path, root).iterdir())
+        finally:
+            created.close()
+
     def test_a_refused_save_keeps_the_old_generations(
         self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

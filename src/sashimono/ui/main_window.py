@@ -592,6 +592,15 @@ def _exists_in(path: Path) -> bool:
     return True
 
 
+def _unsynced_note(error: OSError) -> str:
+    """置けたが、名前をフォルダごと書き切れたかを確かめられなかった時に添える文"""
+    return tr(
+        "（保存したが、名前をディスクへ書き切れたかを確かめられなかった 古い控えは片付けずに"
+        "残した 電源が切れる前にもう 1 度保存してください: {error}）",
+        error=error,
+    )
+
+
 def _copy_note(path: Path, copy: Path | None) -> str:
     """AI の保存の後、前の版で開ける写しを ``.bak`` 以外の名前に置いたときに知らせる言葉
 
@@ -3973,7 +3982,10 @@ class MainWindow(QMainWindow):
         # 世代の控えを足して古い世代を片付けるのは、最後の照らしを通った後 先にすると、断る
         # 保存のために正しい古い世代を消す（PR #638 の CodeRabbit の指摘） この後に押さえを
         # 放すまでの間にフォルダを移される場合は守る範囲の外（docs/development.md の「守る範囲」）
-        if kept is not None:
+        # 名前を書き切れたかを確かめられなかった保存では片付けない（画面の保存と同じ）
+        if expect is not None and approved.unsynced:
+            note += _unsynced_note(approved.unsynced[0])
+        elif kept is not None:
             note += self._back_up_kept(path, kept)
         elif expect is not None:
             # 前のファイルが無い名前への AI の保存でも、容量の上限は整理する 退避やほかの棚で
@@ -4081,7 +4093,12 @@ class MainWindow(QMainWindow):
             if copy is not None and _exists_in(copy):
                 _add_to_message(exc, tr("（前の版で開ける写しは {name} にある）", name=copy.name))
             raise
-        if backed:
+        if approved.unsynced:
+            # 置けたが名前を書き切れたかを確かめられなかった 保存できた物として扱い、知らせる
+            # 古い控えは片付けない 電源断で名前ごと消えうる保存のために、戻り先を先に消さない
+            # （#666 の CodeRabbit）
+            note += _unsynced_note(approved.unsynced[0])
+        elif backed:
             note += self._settle_backups(path, backed[0])
         else:
             # 控えを足しも使い回しもしなかった保存（前のファイルが無い名前・控えを取らない設定・
