@@ -3951,6 +3951,13 @@ mod tests {
     /// なり、書き切りの保存がどれも置いた後に失敗する（#666 の Codex P1）
     #[test]
     fn a_held_folder_can_be_synced() {
+        // macOS の一時の置き場は /var がリンク（/private/var）で、押さえる開き方はリンクを辿らずに
+        // 断るので、辿った先の場所で開く
+        #[cfg(unix)]
+        let folder = std::env::temp_dir()
+            .canonicalize()
+            .expect("一時の置き場を辿れない");
+        #[cfg(not(unix))]
         let folder = std::env::temp_dir();
         for hold in [false, true] {
             let handle = os::open_folder(&folder, hold).expect("フォルダを開けない");
