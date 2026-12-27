@@ -339,6 +339,32 @@ class TestAFailedWriteLeavesTheOldFile:
         assert oldest.exists()
         assert len(expect.unsynced) == 1
 
+    def test_the_previous_file_is_kept_when_the_folder_was_not_synced(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、隣に残さない手の保存（keep_aside=False）で、名前を書き切れたかを確かめられ
+        # なかったのに直前のファイルを消し、もう 1 度保存する前の電源断で直前の版を失う
+        # （#666 の CodeRabbit の 2 回目の講評） 書き切れた時は今までどおり残さない
+        from dataclasses import replace
+
+        from sashimono.core.io.atomic import expect_now
+
+        target = tmp_path / "完成.sme"
+        target.write_text("0", encoding="utf-8")
+        synced = replace(expect_now(target), keep_aside=False)
+        assert write_atomic(target, "1", durable=True, expect=synced) is None
+        assert sorted(path.name for path in tmp_path.iterdir()) == [target.name]
+
+        def refuse(_self: Folder) -> None:
+            raise OSError(5, "書き切れない")
+
+        monkeypatch.setattr(Folder, "sync", refuse)
+        expect = replace(expect_now(target), keep_aside=False)
+        assert write_atomic(target, "2", durable=True, expect=expect) is not None
+        assert target.read_text(encoding="utf-8") == "2"
+        [kept] = expect.kept
+        assert kept.parent == tmp_path and kept.read_text(encoding="utf-8") == "1"
+
     def test_the_folder_is_synced_for_real(self, tmp_path: Path) -> None:
         # 本物の OS の呼び出しが通る（Linux と macOS は fsync Windows は何もしない）
         from sashimono.core.io.folder_pin import folder_of

@@ -817,7 +817,10 @@ def _replace_expected(
         _put_back(aside, path)
         raise
     unsynced = sync() if sync is not None else None
-    if not expect.keep_aside:
+    # 名前を書き切れたかを確かめられなかった時は、隣に残さない設定でも退けた前の物を残す 消すと、
+    # 控えを取らない設定や控えを作れなかった時に、知らせを見てもう 1 度保存する前に電源が切れると、
+    # 直前の版がどこにも残らない（#666 の CodeRabbit の 2 回目の講評） 残し方は隣に残す時と同じ
+    if not expect.keep_aside and unsynced is None:
         # 置き換えは済んだ 退けた物は、照らさずに置き換えていた前と同じく残さない 消せなければ
         # 退けた名前のまま残し、呼ぶ側が知らせられるよう覚える
         try:

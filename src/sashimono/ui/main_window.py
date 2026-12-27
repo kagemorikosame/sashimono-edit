@@ -4105,7 +4105,16 @@ class MainWindow(QMainWindow):
             # 控えを作れなかった）でも、容量の上限は整理する 退避やほかの棚で上限を超えていても、
             # 新しい名前への保存のたびに整理を飛ばすと上限が効かない（#652 の CodeRabbit の講評）
             note += self._backups_settled([])
-        if approved.kept:
+        if approved.kept and approved.unsynced:
+            # 名前を書き切れたかを確かめられなかったので、退けた前の本体を消さずに残した
+            # （:func:`~sashimono.core.io.atomic.write_atomic` #666 の CodeRabbit の 2 回目）
+            # 場所を知らせないと、電源断の後に人が直前の版を探せない
+            note += tr(
+                "（書き切れたかを確かめるまで、置き換える前の作品を {name} として残した"
+                " 確かめられたら消してかまいません）",
+                name=approved.kept[-1].name,
+            )
+        elif approved.kept:
             # 退けた前の本体を消せずに残した（``keep_aside`` が偽でも、消せなければ残す） 保存は
             # 済んでいるので断らない 黙ると、書きかけの片付けにもかからない物が作品の横に知らない
             # まま溜まる（#652 と同じ文言）
