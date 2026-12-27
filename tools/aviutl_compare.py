@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import io
 import json
 import os
 import re
@@ -62,6 +63,12 @@ from sashimono.compat.aviutl.mapping import map_object  # noqa: E402
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report  # noqa: E402
 from sashimono.compat.catalog import place  # noqa: E402
 from sashimono.compat.mapped import MappedObject  # noqa: E402
+
+# 記録の文言には cp932 に無い字（— など）が混ざる 既定の cp932 のまま書くと、測った数を書いた後で
+# UnicodeEncodeError で止まり失敗に見える（#649 で PYTHONIOENCODING=utf-8 を付けて回避した）
+# 読み込む側の道具（filter・scale・tag・motion_effect の見本）もここを通る
+if isinstance(sys.stdout, io.TextIOWrapper):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

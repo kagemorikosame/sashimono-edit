@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -94,3 +96,32 @@ def test_a_file_is_counted_once_however_many_objects_fail(
     tallies = tool.count([path], FrameRate(30))
     assert len(tallies["*"].broken) == 2
     assert tallies["*"].broken_files == 1
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "aviutl_count",
+        "aviutl_compare",
+        "aviutl_filter_probes",
+        "aviutl_scale_probes",
+        "aviutl_tag_probes",
+        "aviutl_motion_effect_probes",
+    ],
+)
+def test_records_with_characters_outside_cp932_are_printed(name: str) -> None:
+    """記録の文言の「—」が cp932 に無く、出力が cp932 のままだと書く所で止まる（#649 で回避した）
+
+    道具を読み込んだ後に cp932 に無い字を出し、止まらずに utf-8 で出る事を見る
+    """
+    code = f"import sys; sys.path.insert(0, sys.argv[1]); import {name}; print('差の記録 — 終わり')"
+    environment = {**os.environ, "PYTHONIOENCODING": "cp932", "PYTHONUTF8": "0"}
+    finished = subprocess.run(
+        [sys.executable, "-c", code, str(ROOT / "tools")],
+        capture_output=True,
+        env=environment,
+        check=False,
+        timeout=120,
+    )
+    assert finished.returncode == 0, finished.stderr.decode("utf-8", errors="replace")
+    assert "差の記録 — 終わり" in finished.stdout.decode("utf-8")
