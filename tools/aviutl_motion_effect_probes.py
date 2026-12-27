@@ -23,7 +23,6 @@ r"""粒子化と動きの効果の効き方を AviUtl2 に描かせて測る（#
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import sys
 from pathlib import Path
@@ -299,9 +298,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=("build", "measure"))
     parser.add_argument("--only", default="", help="並べる見本の名前の頭（, で区切る）")
     arguments = parser.parse_args(argv)
-    # 記録の文言には cp932 に無い字（— など）が混ざる 黙って落ちると測った数を書いた後で失敗に見える
-    if isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(errors="replace")
     work: Path = arguments.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     if arguments.command == "build":

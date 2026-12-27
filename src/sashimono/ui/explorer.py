@@ -314,7 +314,11 @@ class _Worker(QObject):
                     del self._pending[key]
                 if self._closed:
                     return
-            self.finished.emit(key, result)
+                # 錠の中で送る 錠の外で送ると、閉じたかを見た後・送る前に画面のスレッドが
+                # :meth:`close` を終えて部品を消し、消えた物から送って Qt ごと落ちる（Ubuntu の
+                # CI の test_explorer の片付けで Segmentation fault） 送るのは画面のスレッドへ
+                # 積むだけで待たないので、錠を持ったままでも止まらない
+                self.finished.emit(key, result)
 
     def forget(self) -> None:
         """待っている仕事を捨てる（別のフォルダを開いた）
@@ -598,6 +602,9 @@ class _PreviewPane(QWidget):
         super().__init__(parent)
         self._player = player
         self._before_play = before_play
+        #: 窓を閉じたか 裏で調べ終えたスレッドが、閉じた後に知らせを送らないよう錠の中で見る
+        self._probe_lock = threading.Lock()
+        self._probe_closed = False
         self._shown_frame = -1
         self._seeking = False
         self._last_error: str | None = None
@@ -719,10 +726,23 @@ class _PreviewPane(QWidget):
         self._probe_number += 1
         number = self._probe_number
         threading.Thread(
-            target=lambda: self._probed.emit(number, path, probe(path)),
+            target=self._probe_in_background,
+            args=(number, path),
             name="explorer-probe",
             daemon=True,
         ).start()
+
+    def _probe_in_background(self, number: int, path: Path) -> None:
+        """裏のスレッドで調べて知らせる 閉じた後は知らせない
+
+        調べるのは遅いドライブで長くかかり、その間に窓を閉じて部品が消えうる 閉じたかを錠の
+        中で見て、そのまま錠の中で送る（:meth:`_Worker._run` と同じ理由）
+        """
+        item = probe(path)
+        with self._probe_lock:
+            if self._probe_closed:
+                return
+            self._probed.emit(number, path, item)
 
     @property
     def opening(self) -> bool:
@@ -799,6 +819,8 @@ class _PreviewPane(QWidget):
         self._show_state()
 
     def close_player(self) -> None:
+        with self._probe_lock:
+            self._probe_closed = True
         self._timer.stop()
         self._play_when_open = False
         # 調べている途中の結果も受け取らない 閉じた後に開いて鳴らさない

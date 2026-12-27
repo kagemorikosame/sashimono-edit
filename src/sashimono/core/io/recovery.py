@@ -173,6 +173,11 @@ class RecoverySession:
             "saved_at": datetime.now().isoformat(timespec="microseconds"),
             # 本文に書かない値（:attr:`RecoveryEntry.field_lua_held`）
             "field_lua_held": project.field_lua_held,
+            # 組にする本文の要約（:func:`_body_digest`） 本文を先に確定してからメモを書くので、
+            # その間に落ちると、新しい本文と前のメモが残る 要約で組を確かめないと、止めた作品の
+            # 本文に前の「止めない」メモが付き、許す設定が切でも欄の Lua が走る（PR #649 の
+            # 44 回目のレビュー）
+            "body": _body_digest(self.path),
         }
         write_atomic(self._meta_path(self._folder, self.session), json.dumps(meta))
 
@@ -283,12 +288,25 @@ def find_orphans(root: Path | None = None) -> list[RecoveryEntry]:
             saved_at = datetime.fromtimestamp(project_path.stat().st_mtime)
         source = meta.get("source")
         held = meta.get("field_lua_held")
+        name = meta.get("name")
+        if meta and not _pairs_with(meta, project_path):
+            # 本文とメモが組でない（メモの確定の前に落ちた・前の版のメモ） 欄の Lua は止める側に倒す
+            held = True
+            if isinstance(meta.get("body"), str):
+                # 要約があって合わない時は、名前と保存先も採らない 採ると、A から B へ差し替えて
+                # 戻した直後に落ちた時、A の本文に B の保存先が付き、復元で B の錠を取って、次の
+                # 保存で A の中身を B へ上書きする（#666 の CodeRabbit） 保存先の無い作品として
+                # 開けば、保存の時に人が選ぶ 要約の無いメモ（0.2.9 以前）は採る 0.2.9 には
+                # 欄の Lua も差し替えの取り消しも無く、このずれは起きない 採らないと、版を上げた
+                # 人の復元だけが名無しに落ちる
+                source = None
+                name = None
         found.append(
             RecoveryEntry(
                 session=session,
                 path=project_path,
                 source=Path(source) if isinstance(source, str) else None,
-                name=str(meta.get("name") or "無題"),
+                name=str(name or "無題"),
                 saved_at=saved_at,
                 offered=(offered_at := _offered_at(folder, session)) is not None,
                 offered_at=offered_at,
@@ -296,6 +314,30 @@ def find_orphans(root: Path | None = None) -> list[RecoveryEntry]:
             )
         )
     return sorted(found, key=lambda entry: entry.saved_at, reverse=True)
+
+
+def _body_digest(path: Path) -> str:
+    """退避の本文の要約 メモと本文が同じ回に書いた組かを見る（:func:`_pairs_with`）
+
+    少しずつ読んで要約へ渡す 丸ごと読むと、保存の上限に近い退避では候補を並べるだけで作品の
+    大きさのメモリを使う（#666 の CodeRabbit）
+    """
+    with path.open("rb") as reader:
+        return _digest_from(reader).hex()
+
+
+def _pairs_with(meta: dict[str, object], body: Path) -> bool:
+    """メモ ``meta`` が本文 ``body`` と同じ回に書いた組か 読めない・要約の無いメモは組でない
+
+    番号でなく本文の要約で結ぶ 番号は本文に書かないので、本文だけが新しくなった時に見分けられない
+    """
+    digest = meta.get("body")
+    if not isinstance(digest, str):
+        return False
+    try:
+        return _body_digest(body) == digest
+    except OSError:
+        return False
 
 
 def _clear_stale_writing(folder: Path) -> None:

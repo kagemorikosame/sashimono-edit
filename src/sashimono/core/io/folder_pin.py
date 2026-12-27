@@ -296,6 +296,13 @@ class Folder:
                 f"{self.path}"
             )
 
+    def sync(self) -> None:
+        """フォルダの中で付けた名前をディスクへ書き切る
+
+        書き切りの保存（:func:`~sashimono.core.io.atomic.write_atomic` の ``durable``）で使う
+        """
+        native.safe_io_sync_folder(self._handle)
+
     def identity(self) -> tuple[int, int]:
         """開いたフォルダの身元（装置・番号） 人が許したときのフォルダと比べるのに使う"""
         return native.safe_io_folder_identity(self._handle)

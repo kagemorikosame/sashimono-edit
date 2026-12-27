@@ -300,6 +300,8 @@
     "（素材のファイルを読めないので、ほかの作品には覚えていない）": " (not remembered for other projects because the media file cannot be read)",
     "（置き換える前の作品は {name} として残した）": " (the project before replacement was kept as {name})",
     "置き換える前の作品が {name} として退けたまま残っているので保存しなかった 別の窓が保存している途中なら、終わってからもう 1 度保存してください": "Not saved because the project before replacement is still set aside as {name}. If another window is saving, save again after it finishes.",
+    "（保存したが、名前をディスクへ書き切れたかを確かめられなかった 古い控えは片付けずに残した 電源が切れる前にもう 1 度保存してください: {error}）": " (saved, but could not confirm the name was flushed to disk; older backups were kept, so save again before the power goes off: {error})",
+    "（書き切れたかを確かめるまで、置き換える前の作品を {name} として残した 確かめられたら消してかまいません）": " (until the save is confirmed on disk, the project before replacement was kept as {name}; you may delete it once confirmed)",
     "（置き換える前の作品を消せなかったので {name} として残した 要らなければ消してください）": " (the project before replacement could not be deleted and was kept as {name}; delete it if not needed)",
     "（古いバックアップを入れ替えられなかった: {error}）": " (could not rotate old backups: {error})",
     "（前の作品を片付けるためにフォルダを並べられなかった 要らない物が溜まっていないか見てください）": " (could not list the folder to tidy earlier projects; check that unneeded ones are not piling up)",

@@ -374,7 +374,7 @@ def copy_crate_licenses(metadata: Mapping[str, object], linked: set[str], licens
 
 
 def lint() -> int:
-    """書式（rustfmt）・規約（clippy）・使用許諾の一覧を見る"""
+    """書式（rustfmt）・規約（clippy）・単体の試験（cargo test）・使用許諾の一覧を見る"""
     problems = missing_tools()
     if problems:
         for problem in problems:
@@ -386,6 +386,9 @@ def lint() -> int:
         # 警告も止める 警告のまま残すと、次に読んだ人が直すのか残すのかを決められない
         # --release は組む時と同じ設定で見るため（作業場所の物を使い回せる）
         ("clippy", ["cargo", "clippy", "--release", "--locked", "--", "-D", "warnings"]),
+        # Rust の中だけで確かめる分かれ道（OS の失敗の種類など）の単体の試験 Python の試験からは
+        # 起こせない分かれ道があり、走らせないと clippy だけで確かめた事になる（#652 の 25 回目）
+        ("cargo test", ["cargo", "test", "--release", "--locked"]),
     ):
         print(f"--- {name}", flush=True)
         if subprocess.run(command, cwd=CRATE, check=False).returncode != 0:

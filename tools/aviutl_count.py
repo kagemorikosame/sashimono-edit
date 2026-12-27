@@ -25,6 +25,7 @@ YMM4 側の ``tools/ymm4_probes.py`` と同じ考え方で、**実物に出る�
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import sys
 from collections import Counter
@@ -42,6 +43,11 @@ from sashimono.compat.aviutl.exo import ALIAS_SUFFIXES, ExoParseError, load_exo
 from sashimono.compat.aviutl.mapping import map_object
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.timebase import FrameRate
+
+# 記録の文言には cp932 に無い字（— など）が混ざる 既定の cp932 のまま書くと、測った数を書いた後で
+# UnicodeEncodeError で止まり失敗に見える（#649 で PYTHONIOENCODING=utf-8 を付けて回避した）
+if isinstance(sys.stdout, io.TextIOWrapper):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 def default_roots() -> list[Path]:

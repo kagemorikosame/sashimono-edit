@@ -330,6 +330,45 @@ class TestSave:
         assert len(backed_up) == 1
 
     @HELD_WRITES
+    @pytest.mark.parametrize("name", ["save_project", "save_project_as"])
+    def test_a_save_whose_folder_was_not_synced_is_saved_and_told(
+        self,
+        window: MainWindow,
+        folder: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+    ) -> None:
+        # 壊れると、置けたのにフォルダを書き切れないだけで保存の失敗として返し、別名の保存は
+        # 置いた作品の場所と錠を戻す 戻すと、置いた中身があるのに未保存のまま前の場所を指す
+        # 世代の控えも、名前が電源断で消えうる保存のために足さない（#666 の CodeRabbit）
+        from sashimono.core.io.folder_pin import Folder
+
+        window._preferences = replace(window._preferences, backup=True, backup_generations=3)
+        save_project(window._document.project, folder / "作品.sme")
+        track = window._document.project.timeline.tracks[0]
+        window.apply_commands([SetTrackState(track.id, muted=True)], "ミュート")
+        backed_up: list[Path] = []
+
+        def back_up_kept(path: Path, kept: Path) -> str:
+            backed_up.append(kept)
+            return ""
+
+        def refuse(_self: Folder) -> None:
+            raise OSError(5, "書き切れない")
+
+        monkeypatch.setattr(window, "_back_up_kept", back_up_kept)
+        monkeypatch.setattr(Folder, "sync", refuse)
+        target = folder / ("第二稿.sme" if name == "save_project_as" else "作品.sme")
+        arguments = {"path": str(target)} if name == "save_project_as" else {}
+        _asked, box = _drive(window, _operation(name), arguments)
+        assert box.get("error") is None, box.get("error")
+        assert "書き切れない" in json.dumps(box.get("result"), ensure_ascii=False)
+        assert not window.is_modified
+        assert window.project_path == target.resolve()
+        assert load_project(target).timeline == window._document.project.timeline
+        assert backed_up == []
+
+    @HELD_WRITES
     def test_no_copy_is_taken_when_generations_are_off(
         self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -659,6 +698,29 @@ class TestTheTargetChangingAfterApproval:
         result = box.get("result")
         assert isinstance(result, dict)
         assert result["state"] == "done", result
+        assert target.read_bytes() == b"new video"
+
+    def test_an_export_whose_folder_was_not_synced_is_done_and_told(
+        self, window: MainWindow, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、置けたのに名前を書き切れたかを確かめられなかった事を黙り、電源断で名前ごと
+        # 消えうるのを人も AI も知らない 置けた事は成功のまま（#666 の CodeRabbit の講評）
+        from sashimono.core.io.folder_pin import Folder
+
+        def refuse(_self: Folder) -> None:
+            raise OSError(5, "書き切れない")
+
+        target = folder / "完成.mp4"
+        target.write_bytes(b"previous")
+        self._fake_export(monkeypatch, lambda: None)
+        monkeypatch.setattr(Folder, "sync", refuse)
+        _asked, box = _drive(
+            window, _operation("export_video"), {"path": str(target), "wait_seconds": 60}
+        )
+        result = box.get("result")
+        assert isinstance(result, dict)
+        assert result["state"] == "done", result
+        assert "書き切れない" in json.dumps(result, ensure_ascii=False)
         assert target.read_bytes() == b"new video"
 
     @HELD_WRITES

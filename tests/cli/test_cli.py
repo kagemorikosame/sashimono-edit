@@ -184,6 +184,23 @@ class TestNew:
         assert kept[0].read_bytes() == before
         assert outcome.project is not None and outcome.project["kept"] == str(kept[0])
 
+    def test_an_overwrite_that_could_not_sync_the_folder_is_still_a_success(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、置けたのにフォルダを書き切れないだけで失敗を返し、同じ指示をやり直した時に
+        # もう編集した作品を読んで同じ編集を重ねる（#666 の CodeRabbit）
+        from sashimono.core.io.folder_pin import Folder
+
+        def refuse(_self: Folder) -> None:
+            raise OSError(5, "書き切れない")
+
+        monkeypatch.setattr(Folder, "sync", refuse)
+        outcome = cli("new", made, "--overwrite", "--width", "640", "--height", "480")
+        assert outcome.status == "ok", outcome.message
+        assert outcome.project is not None and outcome.project["written"] is True
+        assert "書き切れない" in str(outcome.project["unsynced"])
+        assert load_project(made).settings.width == 640
+
     def test_overwriting_an_older_project_stops_without_the_copy(
         self, cli: Run, work: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -242,7 +259,7 @@ class TestNew:
         elsewhere = tmp_path / "別の所"
         elsewhere.mkdir()
         real = elsewhere / "本物.sme"
-        real.write_bytes(json.dumps({"format": "sashimono-project", "version": 10}).encode())
+        real.write_bytes(json.dumps({"format": "sashimono-project", "version": 9}).encode())
         real.chmod(0o644)
         link = work / "リンク.sme"
         # POSIX でも試験のファイルシステムがリンクを断ることがある そこでは理由を出して飛ばす
@@ -418,7 +435,7 @@ class TestNew:
 
     def _old_link(self, work: Path) -> tuple[Path, Path, str]:
         real = work / "本物.sme"
-        old_format = json.dumps({"format": "sashimono-project", "version": 10})
+        old_format = json.dumps({"format": "sashimono-project", "version": 9})
         real.write_text(old_format, encoding="utf-8")
         link = work / "リンク.sme"
         try:
@@ -453,7 +470,7 @@ class TestNew:
         elsewhere = work / "別の所"
         elsewhere.mkdir()
         real = elsewhere / "本物.sme"
-        old_format = json.dumps({"format": "sashimono-project", "version": 10})
+        old_format = json.dumps({"format": "sashimono-project", "version": 9})
         real.write_text(old_format, encoding="utf-8")
         link = work / "リンク.sme"
         try:
@@ -559,7 +576,7 @@ class TestNew:
         hidden = work / "隠した所"
         hidden.mkdir()
         real = hidden / "本物.sme"
-        old_format = json.dumps({"format": "sashimono-project", "version": 10})
+        old_format = json.dumps({"format": "sashimono-project", "version": 9})
         real.write_text(old_format, encoding="utf-8")
         real.chmod(0o644)
         hidden.chmod(0o700)

@@ -47,6 +47,7 @@ from sashimono.compat.limits import FILE_LIMIT, read_limited
 
 __all__ = [
     "EMBEDDED_PREFIX",
+    "FIELD_LUA_PREFIX",
     "LookupKey",
     "ModuleFile",
     "ScriptSnapshot",
@@ -54,6 +55,7 @@ __all__ = [
     "SkippedDll",
     "embedded_kind",
     "entry_digest",
+    "field_lua_kind",
     "file_digest",
     "forget_runs",
     "is_probing",
@@ -153,6 +155,8 @@ def read_module(path: Path, *, native: bool) -> ModuleFile:
 
 #: テキストに埋め込んだ Lua の種類の名前の頭 本文ごとに 1 つ（:func:`embedded_kind`）
 EMBEDDED_PREFIX = "aviutl-text:"
+#: 作品の欄に書いた Lua（スクリプト制御）の種類の名前の頭 本文ごとに 1 つ（:func:`field_lua_kind`）
+FIELD_LUA_PREFIX = "aviutl-field:"
 #: 一覧に無い台本を、代わりの描き方で描いた印（:attr:`_Run.entry`）
 _MISSING = "-"
 
@@ -167,6 +171,18 @@ def embedded_kind(text: str) -> str:
     """
     data = text.encode("utf-8", "surrogatepass")
     return EMBEDDED_PREFIX + hashlib.sha256(data).hexdigest()
+
+
+def field_lua_kind(text: str) -> str:
+    """作品の欄に書いた Lua の、プレビューの記録と写しの種類の名前
+
+    埋め込みの Lua（:func:`embedded_kind`）と同じく本文の要約で名前を付ける 名前が無いと、
+    欄の Lua が ``require`` で読んだモジュールを記録も写しもせず、書き出しの途中で
+    書き換えたモジュールで、確かめた絵と違う動画を黙って書く（PR #649 の Codex P2）
+    頭を埋め込みと分けるのは、同じ本文でも走らせ方（``obj`` の渡し方）が違うため
+    """
+    data = text.encode("utf-8", "surrogatepass")
+    return FIELD_LUA_PREFIX + hashlib.sha256(data).hexdigest()
 
 
 @dataclass(slots=True)
@@ -194,6 +210,11 @@ class _Run:
     native: bool | None = None
     #: プレビューで読み込めなかった DLL のモジュールの場所（:func:`note_unloadable`）
     unloadable: set[str] = field(default_factory=set)
+    #: プレビューで読み込めた DLL のモジュールの場所 読めなかった物と分けて持つ どちらにも無い
+    #: 物は「プレビューで読もうとしていない」 分けないと、プレビューせずに書き出す（CLI など）時に
+    #: 読めないだけで「確かめた絵と違う」として書き出しを止める Windows 専用の DLL を読めない
+    #: macOS と Linux で、前は代わりの描き方で書き出せた台本が書き出せなくなる（PR #646 の講評）
+    loadable: set[str] = field(default_factory=set)
 
 
 #: 台本の種類ごとに、プレビュー（写しを持たずに走らせた所）で見た物
@@ -375,7 +396,7 @@ def note_unloadable(kind: str, path: str, *, failed: bool, epoch: int | None = N
     """台本 ``kind`` が DLL のモジュール ``path`` を読み込もうとし、読めなかった（``failed``）か
     読めた
 
-    書き出しで読めたかがプレビューと同じ台本だけ通す（:meth:`ScriptSnapshot.unloadable_in_preview`）
+    書き出しで読めたかがプレビューと同じ台本だけ通す（:meth:`ScriptSnapshot.load_agrees`）
     """
     # 診断の描き直しは人が見た絵ではないので覚えない（:func:`probing`）
     if not kind or is_probing():
@@ -383,11 +404,13 @@ def note_unloadable(kind: str, path: str, *, failed: bool, epoch: int | None = N
     with _RUNS_LOCK:
         if not _current(epoch):
             return
-        found = _run_of(kind).unloadable
+        run = _run_of(kind)
         if failed:
-            found.add(path)
+            run.unloadable.add(path)
+            run.loadable.discard(path)
         else:
-            found.discard(path)
+            run.unloadable.discard(path)
+            run.loadable.add(path)
 
 
 def note_lookup(kind: str, key: LookupKey, path: Path | None, epoch: int | None = None) -> None:
@@ -505,10 +528,14 @@ class ScriptSnapshot:
             kind: dict(run.shaders) for kind, run in self._preview.items() if run.shaders
         }
         #: プレビューで読み込めなかった DLL のモジュールの場所 台本ごと 子へも渡す
-        #: （:meth:`unloadable_in_preview`） 台本を分けないと、別の台本がプレビューで読めなかった
+        #: （:meth:`load_agrees`） 台本を分けないと、別の台本がプレビューで読めなかった
         #: だけの DLL を、この台本が書き出しで読めなくても通す（PR #646 の 787abf7f への講評）
         self.unloadable: dict[str, frozenset[str]] = {
             kind: frozenset(run.unloadable) for kind, run in self._preview.items() if run.unloadable
+        }
+        #: プレビューで読み込めた DLL のモジュールの場所 台本ごと 子へも渡す（:meth:`load_agrees`）
+        self.loadable: dict[str, frozenset[str]] = {
+            kind: frozenset(run.loadable) for kind, run in self._preview.items() if run.loadable
         }
         #: 描く側が走らせようとした、プレビューと違う台本 立ったら書き出しは書き上げずに断る
         self.differed: str | None = None
@@ -606,14 +633,23 @@ class ScriptSnapshot:
             return False
         return True
 
-    def unloadable_in_preview(self, kind: str, path: Path) -> bool:
-        """台本 ``kind`` が DLL のモジュール ``path`` を、プレビューで読み込めなかったか
+    def load_agrees(self, kind: str, path: Path, *, loaded: bool) -> bool:
+        """台本 ``kind`` が書き出しで DLL のモジュール ``path`` を読めたか（``loaded``）が、
+        プレビューと食い違わないか
 
-        呼ぶ側は、書き出しで読めたかがこれと食い違えば書き出しを断る 読めなかった時は値なしで
-        描き、読めた時は DLL の値で描くので、どちらへ食い違ってもプレビューと違う絵になる
-        （プレビューで描いていない台本の DLL が読めない時も、確かめた絵が無いので断る）
+        呼ぶ側は偽なら書き出しを断る 読めなかった時は値なしで描き、読めた時は DLL の値で描くので、
+        どちらへ食い違ってもプレビューと違う絵になる
+        プレビューで読もうとしていない時（プレビューせずに書き出す CLI・プレビューで描いていない
+        台本）は食い違いと見ない 比べる確かめた絵が無く、書き出しで読めなかった事はその場で
+        確かめたので、前と同じく値なしの代わりの描き方で続ける 断ると、Windows 専用の DLL を
+        読めない macOS と Linux で、その台本を含む作品を書き出せない（PR #646 の講評）
         """
-        return str(path) in self.unloadable.get(kind, frozenset())
+        name = str(path)
+        if name in self.unloadable.get(kind, frozenset()):
+            return not loaded
+        if name in self.loadable.get(kind, frozenset()):
+            return loaded
+        return True
 
     def check_loaded(self, path: Path) -> bool:
         """読み込んだ DLL ``path`` の中身が写しと同じか 違えば :attr:`refused` を立てる
@@ -807,6 +843,7 @@ def _copy_run(run: _Run) -> _Run:
         shaders=dict(run.shaders),
         native=run.native,
         unloadable=set(run.unloadable),
+        loadable=set(run.loadable),
     )
 
 

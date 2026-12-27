@@ -13,7 +13,7 @@ from pathlib import Path
 
 from sashimono.compat.aviutl.catalog import PREFIX as SCRIPT_PREFIX
 from sashimono.compat.aviutl.embedded import has_embedded
-from sashimono.compat.aviutl.snapshot import embedded_kind
+from sashimono.compat.aviutl.snapshot import embedded_kind, field_lua_kind
 from sashimono.core.i18n import tr_later
 from sashimono.core.model import (
     Clip,
@@ -30,6 +30,7 @@ from sashimono.core.model import (
 from sashimono.core.packed import read_windows
 from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.effects import registry
+from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
 from sashimono.effects.sources import MODEL_KIND, source_registry
 from sashimono.effects.spec import FileSpec, FontSpec
 from sashimono.effects.strokes import STROKE
@@ -327,7 +328,7 @@ def _note_fonts(
 
 
 def drawn_script_kinds(
-    project: Project, frame_range: tuple[int, int] | None = None
+    project: Project, frame_range: tuple[int, int] | None = None, *, field_lua: bool = True
 ) -> tuple[str, ...]:
     """書き出しが実際に描く AviUtl のスクリプトの種類の名前（重なりを除いて出てきた順）
 
@@ -337,12 +338,18 @@ def drawn_script_kinds(
     （:mod:`sashimono.compat.aviutl.snapshot`）に入れる台本で、数え過ぎると描かない台本の
     書き換えで書き出しを断る テキストに埋め込んだ Lua も、本文ごとの種類
     （:func:`~sashimono.compat.aviutl.snapshot.embedded_kind`）で数える（使うモジュールを写すため）
+    作品の欄の Lua も同じく本文ごとの種類
+    （:func:`~sashimono.compat.aviutl.snapshot.field_lua_kind`）で数える
 
     ``frame_range`` を渡すと、描き始める前に断るための目安として、その範囲（本編のコマ
     ``[頭, 尻)``）に重なる本編のクリップが自分で走らせる台本だけを数える シーンの中と
     グループ制御の効果は数えず、描く側が走らせる所で見る
     （:meth:`~sashimono.compat.aviutl.snapshot.ScriptSnapshot.note_drawn`） 置いた区間から数えると、
     倍速で飛ばすコマや、グループの当てる相手の無い所の台本まで数え、描かない台本で断る
+
+    ``field_lua`` が偽なら作品の欄の Lua を数えない 描く側が走らせない（作品が止めていて、許す
+    設定も切）時に渡す 数えると、走らない欄の Lua が読むモジュールの書き換えだけで書き出しを
+    断り、止めたままでは描き直しても記録を新しくできない（#666 の CodeRabbit）
     """
     seen: dict[str, None] = {}
     #: たどったシーン → たどった深さ 深い所で先にたどると、上限で中のシーンを数えずに終える
@@ -352,6 +359,16 @@ def drawn_script_kinds(
     def note(kind: str) -> None:
         if kind.startswith(SCRIPT_PREFIX):
             seen.setdefault(kind, None)
+
+    def note_effect(effect: Effect) -> None:
+        if not effect.enabled:
+            return
+        note(effect.kind)
+        if effect.kind == SCRIPT_CONTROL_KIND and field_lua:
+            # 欄の Lua も本文ごとの名前で数える（読むモジュールを写すため 埋め込みと同じ）
+            written = effect.params.get(SCRIPT_SOURCE, "")
+            if isinstance(written, str):
+                seen.setdefault(field_lua_kind(written), None)
 
     def walk(timeline: Timeline, depth: int, span: tuple[int, int] | None) -> None:
         # 描く側（renderer の重ね）と同じく、映るトラック（ミュート・ソロ・音声のトラックを除く）
@@ -365,8 +382,7 @@ def drawn_script_kinds(
                 if span is not None and (clip.is_group or not clip.overlaps(*span)):
                     continue
                 for effect in (*clip.effects, *clip.after_effects):
-                    if effect.enabled:
-                        note(effect.kind)
+                    note_effect(effect)
                 if clip.source is not None:
                     note(clip.source.kind)
                     text = clip.source.params.get("text") if clip.source.kind == "text" else None
@@ -376,8 +392,7 @@ def drawn_script_kinds(
                         if not stroke.enabled:
                             continue
                         for effect in stroke.effects:
-                            if effect.enabled:
-                                note(effect.kind)
+                            note_effect(effect)
                 if span is not None or clip.scene_id is None or depth >= MAX_SCENE_DEPTH:
                     continue
                 scene = project.find_scene(clip.scene_id)

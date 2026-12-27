@@ -278,10 +278,99 @@ class TestAFailedWriteLeavesTheOldFile:
             order.append("replace")
             plain_rename(self, source, target, replace=replace)
 
+        plain_sync = Folder.sync
+
+        def sync(self: Folder) -> None:
+            order.append("sync folder")
+            plain_sync(self)
+
         monkeypatch.setattr(os, "fsync", fsync)
         monkeypatch.setattr(Folder, "rename", rename)
+        monkeypatch.setattr(Folder, "sync", sync)
         save_project(Project.create(), tmp_path / "本編.sme")
-        assert order == ["fsync", "replace"]
+        # 名前を付けた後にフォルダも書き切る 書き切らないと電源断で名前ごと消えうる（#646 の子）
+        assert order == ["fsync", "replace", "sync folder"]
+
+    def test_an_ordinary_write_does_not_wait_for_the_folder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、数十秒おきの退避や設定の保存までフォルダの書き切りを待ち、遅いドライブで
+        # 引っかかる
+        synced: list[None] = []
+        monkeypatch.setattr(Folder, "sync", lambda _self: synced.append(None))
+        write_atomic(tmp_path / "preferences.json", "{}")
+        assert synced == []
+
+    def test_a_failed_folder_sync_still_reports_the_placed_save(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、置いた後にフォルダを書き切れないだけで保存の失敗として投げ、呼ぶ側が置いた
+        # 作品の場所と錠を戻すか、CLI が同じ編集をもう 1 度重ねる（#666 の CodeRabbit）
+        def refuse(_self: Folder) -> None:
+            raise OSError(5, "書き切れない")
+
+        monkeypatch.setattr(Folder, "sync", refuse)
+        target = tmp_path / "本編.sme"
+        unsynced = save_project(Project.create(), target)
+        assert isinstance(unsynced, OSError)
+        assert json.loads(target.read_text(encoding="utf-8"))["format"] == "sashimono-project"
+
+    def test_old_generations_are_kept_when_the_folder_was_not_synced(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、名前が電源断で消えうる保存のために、戻り先の古い世代を先に消す
+        # （#666 の CodeRabbit）
+        from dataclasses import replace
+
+        from sashimono.core.io.atomic import expect_now
+
+        target = tmp_path / "完成.sme"
+        target.write_text("0", encoding="utf-8")
+        write_atomic(target, "1", expect=replace(expect_now(target), keep=1))
+        oldest = next(path for path in tmp_path.iterdir() if path != target)
+
+        def refuse(_self: Folder) -> None:
+            raise OSError(5, "書き切れない")
+
+        monkeypatch.setattr(Folder, "sync", refuse)
+        expect = replace(expect_now(target), keep=1)
+        assert write_atomic(target, "2", durable=True, expect=expect) is not None
+        assert target.read_text(encoding="utf-8") == "2"
+        assert oldest.exists()
+        assert len(expect.unsynced) == 1
+
+    def test_the_previous_file_is_kept_when_the_folder_was_not_synced(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、隣に残さない手の保存（keep_aside=False）で、名前を書き切れたかを確かめられ
+        # なかったのに直前のファイルを消し、もう 1 度保存する前の電源断で直前の版を失う
+        # （#666 の CodeRabbit の 2 回目の講評） 書き切れた時は今までどおり残さない
+        from dataclasses import replace
+
+        from sashimono.core.io.atomic import expect_now
+
+        target = tmp_path / "完成.sme"
+        target.write_text("0", encoding="utf-8")
+        synced = replace(expect_now(target), keep_aside=False)
+        assert write_atomic(target, "1", durable=True, expect=synced) is None
+        assert sorted(path.name for path in tmp_path.iterdir()) == [target.name]
+
+        def refuse(_self: Folder) -> None:
+            raise OSError(5, "書き切れない")
+
+        monkeypatch.setattr(Folder, "sync", refuse)
+        expect = replace(expect_now(target), keep_aside=False)
+        assert write_atomic(target, "2", durable=True, expect=expect) is not None
+        assert target.read_text(encoding="utf-8") == "2"
+        [kept] = expect.kept
+        assert kept.parent == tmp_path and kept.read_text(encoding="utf-8") == "1"
+
+    def test_the_folder_is_synced_for_real(self, tmp_path: Path) -> None:
+        # 本物の OS の呼び出しが通る（Linux と macOS は fsync Windows は何もしない）
+        from sashimono.core.io.folder_pin import folder_of
+
+        with folder_of(tmp_path) as folder:
+            folder.sync()
 
 
 class TestLeftoversAreTidied:

@@ -289,18 +289,38 @@ def test_a_stuck_call_times_out_and_is_cut(monkeypatch: pytest.MonkeyPatch) -> N
         release.wait(GUARD_SECONDS)
         return None
 
+    # 前の試験の残したスレッドは数えない（この試験の受け口のスレッドだけを待つ）
+    earlier = set(_anyio_workers())
     try:
         with _client(invoke, wait_seconds=0.2) as test_client:
             response = test_client.post("/v1/operations/add_text", headers=AUTH, json={"text": "x"})
         # 呼び出しは別のスレッドで動くので、遅い機械では 504 を返した後に始まる（CI の 3.12 で
-        # 起きた） そのときも切れた合図は先に立っているはずなので、始まるのを待ってから見る
-        assert entered.wait(GUARD_SECONDS)
+        # 起きた） 時間切れまでにスレッドが拾わなかった呼び出しは、anyio が動かさずに捨てる
+        # （CI の Windows 3.14 で始まるのを待ち続けて落ちた） 受け口を閉じると anyio の
+        # スレッドは手元の 1 つを片付けて終わるので、始まったかスレッドが終わったかを待つ
+        wait_until(
+            lambda: entered.is_set() or not set(_anyio_workers()) - earlier,
+            "呼び出しが始まるか捨てられる",
+        )
     finally:
         release.set()
     assert response.status_code == 504
     assert response.json()["status"] == "timeout"
-    (caller,) = seen
-    assert caller is not None and caller.gone.is_set()
+    if entered.is_set():
+        # 始まった呼び出しは、切れた合図が先に立っているのを見る
+        (caller,) = seen
+        assert caller is not None and caller.gone.is_set()
+    else:
+        assert seen == []
+
+
+def _anyio_workers() -> list[threading.Thread]:
+    """anyio が呼び出しを動かすスレッドのうち、まだ動いている物"""
+    return [
+        thread
+        for thread in threading.enumerate()
+        if thread.name == "AnyIO worker thread" and thread.is_alive()
+    ]
 
 
 def test_a_disconnected_caller_is_marked_gone() -> None:

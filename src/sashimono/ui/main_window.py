@@ -592,6 +592,15 @@ def _exists_in(path: Path) -> bool:
     return True
 
 
+def _unsynced_note(error: OSError) -> str:
+    """置けたが、名前をフォルダごと書き切れたかを確かめられなかった時に添える文"""
+    return tr(
+        "（保存したが、名前をディスクへ書き切れたかを確かめられなかった 古い控えは片付けずに"
+        "残した 電源が切れる前にもう 1 度保存してください: {error}）",
+        error=error,
+    )
+
+
 def _copy_note(path: Path, copy: Path | None) -> str:
     """AI の保存の後、前の版で開ける写しを ``.bak`` 以外の名前に置いたときに知らせる言葉
 
@@ -659,10 +668,9 @@ class MainWindow(QMainWindow):
         #: 画面が文書に追い付く頼みを積んだか（:meth:`_on_document_moved`）
         self._catch_up_queued = False
         #: 段の中で作品を差し替える前の作品と場所と保存の印（:meth:`_keep_before_replace`）
-        #: （段の番号, 段の始めの作品, 場所, 保存した作品, 退避した作品）
-        self._before_replace: (
-            tuple[int, Project | None, Path | None, Project | None, Project | None] | None
-        ) = None
+        #: （段の番号, 段の始めの作品, 場所, 保存した作品） 退避の印は覚えない（戻した後に書き直す
+        #: :meth:`_restore_before_replace`）
+        self._before_replace: tuple[int, Project | None, Path | None, Project | None] | None = None
         #: 再生ヘッドのフレームを数えているレート 変わったら数え直す（:meth:`_retime_playhead`）
         self._playhead_rate = self._document.project.rate
         #: 前に自動で決めた再生品質の分母 決め直した値が同じなら当てない（#487）
@@ -2351,7 +2359,6 @@ class MainWindow(QMainWindow):
             document.checkpoint_before,
             self._path,
             self._saved,
-            self._autosaved,
         )
 
     def _restore_before_replace(self, root: Project) -> None:
@@ -2359,7 +2366,7 @@ class MainWindow(QMainWindow):
         kept = self._before_replace
         if kept is None:
             return
-        _, start, path, saved, autosaved = kept
+        _, start, path, saved = kept
         if root is not start:
             if not self._document.in_checkpoint:
                 # 段を閉じた（差し替えたまま終えた） もう戻らない
@@ -2368,7 +2375,10 @@ class MainWindow(QMainWindow):
         self._before_replace = None
         self._path = path
         self._saved = saved
-        self._autosaved = autosaved
+        # 退避の印は戻さない 段の間に差し替え先の下書きを退避していると、印を戻すと次のタイマーが
+        # 「変わっていない」として書かず、取り消した下書きが落ちた後の復元に残る 外せば次の
+        # タイマーが戻した作品で書き直す（変更が無ければ退避を消す PR #649 の 44 回目のレビュー）
+        self._autosaved = None
         if path is None:
             self._release_lock()
         elif not self._claim(path, ask=False):
@@ -3972,7 +3982,10 @@ class MainWindow(QMainWindow):
         # 世代の控えを足して古い世代を片付けるのは、最後の照らしを通った後 先にすると、断る
         # 保存のために正しい古い世代を消す（PR #638 の CodeRabbit の指摘） この後に押さえを
         # 放すまでの間にフォルダを移される場合は守る範囲の外（docs/development.md の「守る範囲」）
-        if kept is not None:
+        # 名前を書き切れたかを確かめられなかった保存では片付けない（画面の保存と同じ）
+        if expect is not None and approved.unsynced:
+            note += _unsynced_note(approved.unsynced[0])
+        elif kept is not None:
             note += self._back_up_kept(path, kept)
         elif expect is not None:
             # 前のファイルが無い名前への AI の保存でも、容量の上限は整理する 退避やほかの棚で
@@ -4080,14 +4093,28 @@ class MainWindow(QMainWindow):
             if copy is not None and _exists_in(copy):
                 _add_to_message(exc, tr("（前の版で開ける写しは {name} にある）", name=copy.name))
             raise
-        if backed:
+        if approved.unsynced:
+            # 置けたが名前を書き切れたかを確かめられなかった 保存できた物として扱い、知らせる
+            # 古い控えは片付けない 電源断で名前ごと消えうる保存のために、戻り先を先に消さない
+            # （#666 の CodeRabbit）
+            note += _unsynced_note(approved.unsynced[0])
+        elif backed:
             note += self._settle_backups(path, backed[0])
         else:
             # 控えを足しも使い回しもしなかった保存（前のファイルが無い名前・控えを取らない設定・
             # 控えを作れなかった）でも、容量の上限は整理する 退避やほかの棚で上限を超えていても、
             # 新しい名前への保存のたびに整理を飛ばすと上限が効かない（#652 の CodeRabbit の講評）
             note += self._backups_settled([])
-        if approved.kept:
+        if approved.kept and approved.unsynced:
+            # 名前を書き切れたかを確かめられなかったので、退けた前の本体を消さずに残した
+            # （:func:`~sashimono.core.io.atomic.write_atomic` #666 の CodeRabbit の 2 回目）
+            # 場所を知らせないと、電源断の後に人が直前の版を探せない
+            note += tr(
+                "（書き切れたかを確かめるまで、置き換える前の作品を {name} として残した"
+                " 確かめられたら消してかまいません）",
+                name=approved.kept[-1].name,
+            )
+        elif approved.kept:
             # 退けた前の本体を消せずに残した（``keep_aside`` が偽でも、消せなければ残す） 保存は
             # 済んでいるので断らない 黙ると、書きかけの片付けにもかからない物が作品の横に知らない
             # まま溜まる（#652 と同じ文言）

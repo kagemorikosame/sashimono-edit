@@ -62,8 +62,10 @@ from sashimono.compat.aviutl.runtime import (
 from sashimono.compat.aviutl.snapshot import (
     ScriptSnapshot,
     ShaderCondition,
+    field_lua_kind,
     note_missing,
     note_run,
+    note_seen,
     run_epoch,
 )
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND
@@ -422,6 +424,9 @@ class ScriptStage:
                 isolate_runs=True,
             )
             runtime.set_roots(self._catalog.roots)
+            # 書き出しなら、欄の Lua が読むモジュールも書き出しの始めに固めた写しから取る
+            # 付けないと、書き出しの途中で書き換えたモジュールを読む（PR #649 の Codex P2）
+            runtime.use_snapshot(self._snapshot)
             self._field_runtime = runtime
         return self._field_runtime
 
@@ -672,6 +677,14 @@ class ScriptStage:
                             global_report.note_missing(FIELD_LUA_SPOILED)
                         failed.append(effect)
                         continue
+                    raw_source = effect.params.get(SCRIPT_SOURCE, "")
+                    written = raw_source if isinstance(raw_source, str) else ""
+                    field_kind = field_lua_kind(written)
+                    if self._snapshot is not None and self._snapshot.note_drawn(field_kind):
+                        # 書き出しで、プレビューの後に読むモジュールが替わった欄の Lua は走らせずに
+                        # 断る（配布スクリプトと同じ 下の note_drawn）
+                        failed.append(effect)
+                        continue
                     seens: list[Any] = []
                     before = _snapshot(state, partial(self._copy_options, seens=seens))
                     if before is None:
@@ -691,13 +704,24 @@ class ScriptStage:
                         failed.append(effect)
                         continue
                     _apply_params(state, effect, frame)
-                    written = effect.params.get(SCRIPT_SOURCE, "")
                     state.settle_limit = _settle_limit(state, pending, slots)
-                    result = self._field_lua().run(
-                        written if isinstance(written, str) else "",
+                    # 本文ごとの名前で走らせ、読んだモジュールをプレビューの記録と書き出しの写しへ
+                    # 入れる（テキストに埋め込んだ Lua と同じ）
+                    field_runtime = self._field_lua()
+                    # 写しは走らせる度に付け直す 欄の Lua のランタイムは走り終えると大域と一緒に
+                    # 写しも外す（:meth:`LuaScriptRuntime.reset`） 作る時だけ付けると、同じ
+                    # 書き出しの次のコマから今のファイルのモジュールを読み、途中の書き換えが
+                    # 絵に混ざる（#666 の CodeRabbit）
+                    field_runtime.use_snapshot(self._snapshot)
+                    result = field_runtime.run(
+                        written,
                         state,
                         script=_SCRIPT_CONTROL_LABEL,
+                        kind=field_kind,
+                        epoch=epoch,
                     )
+                    if self._snapshot is None:
+                        note_seen(field_kind, epoch)
                     self._put_back(state, hidden)
                     if result.failed:
                         dropped_images = [call.image for call in state.draws]

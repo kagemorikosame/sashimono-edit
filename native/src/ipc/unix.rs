@@ -1024,9 +1024,7 @@ impl Connection {
             let error = io::Error::last_os_error();
             match error.kind() {
                 io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => {}
-                io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe => {
-                    return Ok(Some(Vec::new()));
-                }
+                kind if closed_by_peer(kind) => return Ok(Some(Vec::new())),
                 _ => return Err(os("ソケットを読むの", &error)),
             }
         }
@@ -1063,7 +1061,7 @@ impl Connection {
             let error = io::Error::last_os_error();
             match error.kind() {
                 io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => {}
-                io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe => return Ok(Some(0)),
+                kind if closed_by_peer(kind) => return Ok(Some(0)),
                 _ => return Err(os("ソケットに書くの", &error)),
             }
         }
@@ -1074,11 +1072,46 @@ impl Connection {
     }
 }
 
+/// 読み書きの失敗が、相手が閉じた事を表すか
+///
+/// macOS は相手が閉じたソケットに ENOTCONN（NotConnected）を返す 閉じた事として扱わないと、
+/// 呼ぶ側に OS の失敗として届き、外の AI が受け口の再起動を待たずに止まる（macOS の CI で
+/// test_pipe が os error 57 で落ちた #646 の子）
+fn closed_by_peer(kind: io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe | io::ErrorKind::NotConnected
+    )
+}
+
 fn refused(error: &io::Error) -> Failure {
     match error.raw_os_error() {
         // 残ったソケットに誰も居ない・名前が無い アプリが起動していない
         Some(libc::ECONNREFUSED | libc::ENOENT) => Failure::NotFound("受け口が無い".into()),
         Some(libc::EACCES | libc::EPERM) => Failure::Denied("受け口の権限で断られた".into()),
         _ => os("アプリの受け口へ繋ぐの", error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 相手が閉じた時に OS が返す失敗をどれも閉じた事にする macOS の ENOTCONN を含める
+    /// 閉じた後の競りは起こし方が OS ごとに違い決まらないので、分け方そのものを確かめる
+    #[test]
+    fn a_socket_the_peer_closed_counts_as_closed() {
+        assert!(closed_by_peer(
+            io::Error::from_raw_os_error(libc::ENOTCONN).kind()
+        ));
+        assert!(closed_by_peer(
+            io::Error::from_raw_os_error(libc::EPIPE).kind()
+        ));
+        assert!(closed_by_peer(
+            io::Error::from_raw_os_error(libc::ECONNRESET).kind()
+        ));
+        assert!(!closed_by_peer(
+            io::Error::from_raw_os_error(libc::EACCES).kind()
+        ));
     }
 }

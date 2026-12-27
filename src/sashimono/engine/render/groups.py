@@ -80,10 +80,15 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
 
 
 def _blurs_motion(effects: Sequence[Effect]) -> bool:
-    """前の時刻の値を読むモーションブラーを、切らずに持つか"""
+    """前の時刻の値を読むモーションブラーを、切らずに持つか
+
+    シャッター 0 のような何もしない値（:meth:`EffectDefinition.is_idle`）は持たない扱い 描く側は
+    飛ばすので、キーをずらして渡しても絵は変わらず、読む側が対象ごとにキーを写して確かめ直す分
+    だけ重くなる（#644 の後の CodeRabbit の講評）
+    """
     for effect in effects:
         definition = registry.get(effect.kind) if effect.enabled else None
-        if definition is not None and definition.blurs_motion:
+        if definition is not None and definition.blurs_motion and not definition.is_idle(effect):
             return True
     return False
 

@@ -20,7 +20,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -29,15 +28,13 @@ from sashimono.core import userdirs
 from sashimono.core.io.atomic import write_atomic
 from sashimono.core.io.serialize import (
     BROKEN_VALUE_ERRORS,
-    NEWER_FIELDS,
-    NEWER_KINDS,
-    NEWER_MANNERS,
     ProjectFileError,
     effect_from_json,
     effect_to_json,
     json_text,
     source_from_json,
     source_to_json,
+    uses_newer,
 )
 from sashimono.core.model import (
     AnimatedValue,
@@ -71,24 +68,15 @@ FORMAT_NAME = "sashimono-preset"
 #: 「新しい形式」で読ませない 使わない物は前と同じ版（層があれば 2、無ければ 1）で書く
 #: 図形の塗りのグラデーションと、エフェクト（グラデーション・模様で塗る）の色のバーの並び
 #: （#364）も同じ理由で版 3 で書く
-#: 版 4 でエフェクトの効き方の欄（``manner`` #597 #598 #602）を足した 0.2.9 までの本体は
-#: 欄を知らずに捨て、AviUtl2 と同じ効き方のグローやノイズを標準の効き方で黙って当てる
-#: 標準でない効き方を選んだエフェクトを持つ物だけ版 4 で書く 版 3 は 0.2.9 が書いたので足さない
-#: 同じ版 4 で点滅・振動・震える・砕け散る・リール回転・エッジ抽出の効き方と
-#: 粒子化（#600 #604）も足した
-#: 同じ 4 で四隅の変形の AviUtl2 の読み方と、反転の 透明度を反転（``alpha``）、ライトなど
-#: 5 つの種類と輝度キーの効き方（#594）も足した
-#: 版 5 でカラーキー・極座標・レンズブラーの効き方（#599 #601）と、極座標の拡大率と回転、
-#: モーションブラー（#603）を足した 版 4 を読む本体もこれらの欄と種類を知らずに捨て、前の
-#: 描き方で黙って当てる 同じ版 4 のまま書くと、その本体は断らずに読んでしまう
-#: 同じ版 5 でカメラ制御と、変形の Z・中心 Z・AviUtl2 と同じ傾ける順（#592）も足した
-#: 同じ版 5 で風景の生成物・周辺ボケ光量と、部分フィルタの縦の境目のぼかし（#595）も足した
-#: 版 4 を読む本体は、風景を描かず、周辺ボケ光量を掛けず、縦のぼかしを横と同じ幅で黙って当てる
-#: 使った物だけ版 5 で書き、ほかは今までの版のまま（作品の版 12 と同じ物）
+#: 版 5 で 0.2.10 の AviUtl2 互換（#592〜#606）で足した物（効果の効き方とその欄・新しい効果と
+#: 生成物・変形の奥行き・部分フィルタの縦の境目のぼかしなど）を足した 0.2.9 までの本体は欄を
+#: 知らずに捨て、知らない種類を描かず、AviUtl2 と同じ効き方のグローやノイズを標準の効き方で
+#: 黙って当てる 使った物だけ版 5 で書き、ほかは今までの版のまま 判定は作品の版 12 と同じ物
+#: （:func:`~sashimono.core.io.serialize.uses_newer`） 別々に持つと、片方だけ足して、プリセットか
+#: 作品の一方が前の版へ黙って届く
+#: 版 4 は 0.2.10 の作りかけの間に書いた番号で、公開版は書いていない 段を 1 つにまとめた後も
+#: 読む（作りかけの版で保存した手元のプリセットを使えるように）
 FORMAT_VERSION = 5
-#: グロー・ノイズ・色ずれ・点滅・振動・砕け散る・登場などの効き方と粒子化、#594 の種類と
-#: 四隅の変形と反転（版 4 で足した物）だけを使うプリセットを書く版
-_MANNER_VERSION = 4
 #: グラデーションを使う（効き方は標準の）プリセットを書く版
 _GRADIENT_VERSION = 3
 #: 縁取りの層を持つ（グラデーションは使わない）プリセットを書く版
@@ -241,9 +229,9 @@ class Preset:
             values["blend_mode"] = self.blend_mode
         if self.clip_to_below is not None:
             values["clip_to_below"] = self.clip_to_below
-        return {
+        written: dict[str, object] = {
             "format": FORMAT_NAME,
-            "version": _version_of(self.source, (*self.effects, *self.after_effects, *self.fixed)),
+            "version": _PLAIN_VERSION,
             "name": self.name,
             "category": self.category,
             # 前の版の本体はこの 2 つだけを読む 版の数字を上げずに項目を足したので、
@@ -259,6 +247,12 @@ class Preset:
             "picture": self.picture,
             "sound": self.sound,
         }
+        written["version"] = (
+            FORMAT_VERSION
+            if uses_newer(written)
+            else _version_of(self.source, (*self.effects, *self.after_effects, *self.fixed))
+        )
+        return written
 
     @classmethod
     def from_dict(cls, data: object) -> Preset:
@@ -325,23 +319,13 @@ class Preset:
 
 
 def _version_of(source: GeneratedSource | None, effects: tuple[Effect, ...] = ()) -> int:
-    """プリセットを書く版 前の版の本体が読んで黙って違う見た目を当てる物だけ版を上げる
+    """0.2.10 で足した物を使わないプリセットを書く版 前の版の本体が読んで黙って違う見た目を
+    当てる物だけ版を上げる
 
     図形の塗りのグラデーションと、エフェクトの色のバーで並べた止まり（#364）も版 3 で書く
     版 2 までの本体は項目を知らず、図形を単色で、エフェクトを前からの 2 色や「色 1」… で塗る
     """
     held = (*effects, *(e for stroke in (source.strokes if source else ()) for e in stroke.effects))
-    # 風景の生成物（#595）は中身の種類で決まる エフェクトだけを見ると、雨のプリセットを版 4 で
-    # 書き、版 4 を読む本体が描けない雨を黙って空の絵で当てる
-    if (source is not None and source.kind in _NEWER_KINDS) or any(
-        _is_newer(effect) for effect in held
-    ):
-        return FORMAT_VERSION
-    if any(
-        _has_manner(effect) or _has_aviutl_mesh(effect) or _has_alpha_flip(effect)
-        for effect in held
-    ):
-        return _MANNER_VERSION
     if any(_has_stops(effect) for effect in held):
         return _GRADIENT_VERSION
     if source is None:
@@ -349,212 +333,6 @@ def _version_of(source: GeneratedSource | None, effects: tuple[Effect, ...] = ()
     if source.kind in ("text", "shape") and uses_gradient(source.params, source.strokes):
         return _GRADIENT_VERSION
     return _LAYERED_VERSION if source.strokes else _PLAIN_VERSION
-
-
-#: 標準でない効き方の名前 エフェクトの種類ごと（:mod:`sashimono.effects.builtin` の選択肢）
-#: 種類で引くのは、スクリプトの欄が同じ ``manner`` という名前を持ちうるため 知らない名前は
-#: 描く側が標準の効き方へ戻すので、前の版でも同じ絵になる（版を上げない）
-_MANNERS: dict[str, frozenset[str]] = {
-    "glow": frozenset({"aviutl_glow", "aviutl_light"}),
-    "noise": frozenset({"aviutl"}),
-    "color_shift": frozenset({"aviutl"}),
-    "fill": frozenset({"aviutl"}),
-    # #600 #604 点滅・振動と震える・砕け散る・リール回転・エッジ抽出
-    "repeat_opacity": frozenset({"aviutl"}),
-    "random_move": frozenset({"aviutl", "aviutl_tremble"}),
-    "crash": frozenset({"aviutl"}),
-    "reel_spin": frozenset({"aviutl"}),
-    "edge_detect": frozenset({"aviutl"}),
-    # #594 輝度キー
-    "luminance_key": frozenset({"aviutl"}),
-    # #605 #606 起き上がって登場・何処からともなく登場
-    "inout_getup": frozenset({"aviutl"}),
-    "inout_blur": frozenset({"aviutl"}),
-}
-
-#: 版 4 で足したエフェクトの種類 0.2.9 までの本体は知らない種類を黙って描かないので、
-#: 持つプリセットは版 4 で書き、前の版には新しい形式として読ませない（粒子化 #600
-#: ライト・ノイズ除去・インターレース解除・オフスクリーン描画・スクリプト制御 #594）
-_NEW_KINDS = frozenset(
-    {"dissolve", "light", "noise_reduction", "deinterlace", "offscreen", "lua_script"}
-)
-
-
-def _has_manner(effect: Effect) -> bool:
-    """標準でない効き方（AviUtl2 と同じ効き方 #597〜#606）を選んだエフェクトか
-    版 4 で足した種類（:data:`_NEW_KINDS`）も同じく版 4 で書く
-
-    前の版は ``manner`` を知らずに捨て、標準の効き方で違う絵を黙って当てる
-    """
-    if effect.kind in _NEW_KINDS:
-        return True
-    manner = effect.params.get("manner")
-    return isinstance(manner, str) and manner in _MANNERS.get(effect.kind, frozenset())
-
-
-def _has_aviutl_mesh(effect: Effect) -> bool:
-    """AviUtl2 の 簡易変形・メッシュ変形 と同じ読み方を選んだ四隅の変形か（#594）
-
-    点を絵の真ん中からの位置で持つ・変形率・三角で描く分割数 は、前の版が知らずに捨てる
-    捨てると点を前からのずれとして読み、絵が大きく崩れたまま黙って当たる
-
-    値は描く側の仕様（``CheckSpec`` ``TrackSpec`` ``ValueSpec`` の ``coerce``）と同じ読み方で
-    見る ファイルに ``"amount": 50`` や ``"absolute": "1"`` と書かれていても描く側は同じ絵に
-    するので、書き方で版が変わると前の版へ違う絵が黙って届く コア層は効果の仕様を読まない
-    ので、ここで同じ読み方を持つ
-    """
-    if effect.kind != "mesh_deform":
-        return False
-    return (
-        _checked(effect.params.get("absolute"))
-        or _moved_amount(effect.params.get("amount"))
-        or _whole(effect.params.get("triangles")) > 0
-    )
-
-
-def _has_alpha_flip(effect: Effect) -> bool:
-    """透明度を反転 を入れた反転か（#594） 0.2.9 までの本体は欄を知らずに捨て、透明な所と
-    不透明な所を入れ替えないまま黙って当てる
-    """
-    return effect.kind == "flip" and _checked(effect.params.get("alpha"))
-
-
-def _checked(value: object) -> bool:
-    """``CheckSpec.coerce`` と同じ読み方の真偽 無い・読めない値は偽（既定）"""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int | float):
-        return bool(value)
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "on"}
-    return False
-
-
-#: 描く側が壊れた数と同じに既定へ戻す大きさ（:data:`sashimono.effects.spec.GPU_FLOAT_LIMIT`）
-#: コア層は効果の仕様を読まないので、同じ数を持つ 変えるときは両方そろえる
-_GPU_FLOAT_LIMIT = 1e30
-
-
-def _moved_amount(value: object) -> bool:
-    """変形率が既定の 100 から動いているか ``TrackSpec.coerce`` と同じ読み方で見る
-
-    数は 0..100 に収める ``AnimatedValue`` は収めない ``TrackSpec.coerce`` はそのまま持ち、
-    描く側も 150 なら 150% で掛ける ここで収めると 150 を既定と見て版 1 で書き、前の版が
-    変形率を知らないまま違う絵を描く ただし描く側が既定へ戻す値（無限・GPU の float に
-    収まらない大きさ ``TrackSpec.scaled_at``）は既定と同じ 版を上げると前の版で開けなくなる
-    """
-    if isinstance(value, AnimatedValue):
-        if value.keyframes:
-            return True
-        static = value.static
-        if not math.isfinite(static) or abs(static) > _GPU_FLOAT_LIMIT:
-            return False
-        return static != 100.0
-    if isinstance(value, bool | int | float):
-        try:
-            number = float(value)
-        except OverflowError:
-            return False
-        return math.isfinite(number) and min(max(number, 0.0), 100.0) != 100.0
-    return False
-
-
-def _whole(value: object) -> int:
-    """``ValueSpec.coerce`` と同じ読み方の整数 無い・読めない値は 0（既定）"""
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and math.isfinite(value):
-        return int(value)
-    return 0
-
-
-def _is_newer(effect: Effect) -> bool:
-    """版 4 を読む本体が知らない描き方を使うエフェクトか（版 5 で書く物）
-
-    足した種類・既知の種類に足した効き方・標準の効き方でも絵を変える足した欄の 3 つを見る
-    種類だけを見ると、知っている種類の足した欄を前の版が捨てて違う絵を当てるのを見落とす
-    """
-    # 前の版は種類の名前を文字列のまま読んで描けず、黙って無い物として当てる
-    # （モーションブラーならぶれない絵）
-    if effect.kind in _NEWER_KINDS:
-        return True
-    manner = effect.params.get("manner")
-    if isinstance(manner, str) and manner in _NEW_MANNERS.get(effect.kind, frozenset()):
-        return True
-    # 既定のまま（極座標なら拡大率 100 と回転 0）なら前と同じ絵なので版を上げない
-    defaults = _NEW_VALUES.get(effect.kind, {})
-    return any(
-        _differs(effect.params.get(name), default) and _takes_effect(effect, name)
-        for name, default in defaults.items()
-    )
-
-
-def _takes_effect(effect: Effect, name: str) -> bool:
-    """足した欄 ``name`` が絵に効くか 効くのに要る欄（:data:`_NEW_VALUE_NEEDS`）が 0 なら効かない
-
-    種類と値だけで決めると、ぼかし 0 の部分フィルタ（AviUtl2 から読んだ長方形でも縦横比から
-    縦の倍率は入る）まで前の版で読めなくなる
-    """
-    needed = _NEW_VALUE_NEEDS.get(name)
-    return needed is None or _differs(effect.params.get(needed), 0.0)
-
-
-#: 版 5 で足したエフェクトと生成物の種類（版 4 の :data:`_NEW_KINDS` とは段が違う）
-#: 風景の生成物と周辺ボケ光量（#595）は作品の版 12 と同じ表
-#: （:data:`~sashimono.core.io.serialize.NEWER_KINDS`）から取る 別々に持つと、片方だけ足して、
-#: プリセットか作品の一方が前の版へ黙って届く カメラ制御（#592）も同じ表から入る 0.2.9 は
-#: カメラを知らず、受け持つ物を撮らずに平らなまま当てる
-#: 3D の光・カメラの動き・材質・立体と変形・ランダム小物配置・モデルファイル（#592）も同じ表から
-#: 入る 0.2.9 は知らず、光の無い平らな絵か何も無い所を黙って当てる（小物やモデルだけの物も版 5
-#: #654 の CodeRabbit の講評） 段は 0.2.9 が読めない一番低い物を守るためにあり、作りかけの
-#: 0.2.10 どうしは分けない
-_NEWER_KINDS: frozenset[str] = frozenset({"motion_blur", *NEWER_KINDS})
-
-#: 版 5 で既知の種類に足した、標準でない効き方の名前
-#: カラーキーの輝度範囲と色差範囲、レンズブラーの光の強さと形はこの効き方の時だけ描くので、
-#: 効き方を見れば足りる（標準の効き方では前と同じ絵）
-#: 単色化の効き方（#593）は作品の版 12 と同じ表
-#: （:data:`~sashimono.core.io.serialize.NEWER_MANNERS`）から取る 別々に持つと、片方だけ足して、
-#: プリセットか作品の一方が前の版へ黙って届く
-_NEW_MANNERS: dict[str, frozenset[str]] = {
-    "color_key": frozenset({"aviutl"}),
-    "polar": frozenset({"aviutl"}),
-    "lens_blur": frozenset({"aviutl"}),
-    # 傾ける順を Y 軸から先にする（#592） 0.2.9 は欄を知らず X 軸から先に傾けて黙って違う絵にする
-    # 段は 0.2.9 が読めない一番低い物を守るためにあり、作りかけの 0.2.10 どうしは分けない
-    # ので、main にある一番新しい段（版 5）へ足す
-    "transform": frozenset({"aviutl"}),
-    **NEWER_MANNERS,
-}
-
-#: 版 5 で足した、標準の効き方でも絵を変える欄と、前と同じ絵になる既定 ``種類 -> {欄: 既定}``
-#: 部分フィルタの縦の境目のぼかし（#595）は作品の版 12 と同じ表
-#: （:data:`~sashimono.core.io.serialize.NEWER_FIELDS`）から取る
-_NEW_VALUES: dict[str, dict[str, float]] = {
-    "polar": {"zoom": 100.0, "rotation": 0.0},
-    # 変形の Z と中心 Z（#592） 0.2.9 の変形は欄を持たず、奥へ置いた絵を画面の面に描く
-    "transform": {"pos_z": 0.0, "anchor_z": 0.0},
-    **NEWER_FIELDS,
-}
-
-#: 足した欄が絵に効くのに要る欄 この欄が 0 の間は、足した欄をどう動かしても絵は同じ
-#: 縦の倍率は境目のぼかしの幅に掛かるので、ぼかしが 0 なら縦も横も 0 のまま
-_NEW_VALUE_NEEDS: dict[str, str] = {"feather_aspect": "feather"}
-
-
-def _differs(value: object, default: float) -> bool:
-    """欄の値が既定と違うか 動く値はどこかで違えば違う扱い（キーの値を見る）"""
-    if value is None:
-        return False
-    if isinstance(value, AnimatedValue):
-        points = [key.value for key in value.keyframes] if value.keyframes else [value.static]
-        return any(float(point) != default for point in points)
-    if isinstance(value, (int, float)):
-        return float(value) != default
-    # 数でない値は描く側が既定へ戻すので、前の版と同じ絵になる
-    return False
 
 
 def _has_stops(effect: Effect) -> bool:

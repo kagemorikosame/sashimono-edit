@@ -362,6 +362,8 @@ class _Target:
     kept: Path | None = None
     #: 書いたときの片付けの様子（片付けられずに残る前の作品 :func:`describe_waiting`）
     tidied: Expected | None = None
+    #: 置けたが、名前をフォルダごと書き切れなかった理由 無ければ空
+    unsynced: str = ""
     #: 書いたときに置いた（または使い回した）前の版で開ける写し 無ければ ``None``
     copy: Path | None = None
 
@@ -501,6 +503,11 @@ def _write(host: HeadlessHost, target: _Target) -> None:
         raise InputError(f"保存できませんでした: {target.path} ({exc}){_copy_left(copy)}") from exc
     target.tidied = expect
     target.copy = copy
+    # 置けたがフォルダを書き切れなかった 置き換えは済んでいるので成功として返し、知らせに書く
+    # 失敗にすると、同じ指示をやり直した時に、もう編集した作品を読んで同じ編集を重ねる
+    # （#666 の CodeRabbit）
+    if expect.unsynced:
+        target.unsynced = str(expect.unsynced[0])
     if expect.kept:
         target.kept = expect.kept[-1]
     target.written = True
@@ -536,6 +543,9 @@ def _project_note(
             str(found) if target is not None and (found := _copy_now(target.copy)) else None
         ),
         "changed": changed,
+        # 置いたが、名前を書き切れたかを確かめられなかった（電源断で名前ごと消えうる） 書いた
+        # 作品は置いてあるので、同じ指示をやり直さずに、置き場の様子を確かめてもらう
+        "unsynced": target.unsynced if target is not None else "",
     }
 
 

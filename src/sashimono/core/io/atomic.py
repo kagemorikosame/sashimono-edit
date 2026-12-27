@@ -22,6 +22,7 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import BinaryIO, NamedTuple, cast
 
@@ -125,7 +126,7 @@ _LOCK_WAIT = 2.0
 
 def write_atomic(
     path: Path, text: str, *, durable: bool = False, expect: Expected | None = None
-) -> None:
+) -> OSError | None:
     """``path`` へ ``text`` を UTF-8 で書く 書き終えるまで元のファイルは無傷で残る
 
     仮のファイルの名前に書き手ごとの印を混ぜる（``<名前>.<印>.writing``） 同じ名前だと、
@@ -137,12 +138,19 @@ def write_atomic(
     印が書き手ごとに違うので、落ちるたびに書きかけが積もる
 
     ``durable`` を真にすると、名前を付ける前にディスクへ書き切る（fsync） 電源が切れても
-    中身の無いファイルに置き換わらない 作り直せない物（プロジェクト）だけに使う
+    中身の無いファイルに置き換わらない 付けた後にフォルダも書き切り、名前ごと消えないようにする
+    作り直せない物（プロジェクト）だけに使う
     数十秒おきの退避や設定まで待たせると、遅いドライブで編集が引っかかる
+
+    フォルダを書き切れなかった時は投げずに、その理由を返す（``expect`` があれば
+    :attr:`Expected.unsynced` にも入れる） 名前はもう置いてあるので、投げると呼ぶ側が保存できな
+    かったと見て、同じ編集をもう 1 度重ねるか、置いた作品の場所と錠を戻してしまう（#666 の
+    CodeRabbit） 呼ぶ側は「保存したが書き切りを確かめられなかった」と知らせる 書き切れた時と
+    ``durable`` が偽の時は ``None``
 
     改行は ``\\n`` のまま書く OS ごとに書く物が変わらないように
     """
-    _write(path, text.encode("utf-8"), durable=durable, expect=expect)
+    return _write(path, text.encode("utf-8"), durable=durable, expect=expect)
 
 
 def write_atomic_bytes(
@@ -197,7 +205,7 @@ def copy_atomic(
             status.st_gid,
             native.safe_io_read_access(reader.fileno()) if keep_stat else None,
         )
-        return _fill(
+        written, _unsynced = _fill(
             Path(path),
             lambda handle: shutil.copyfileobj(reader, handle, _COPY_CHUNK),
             durable,
@@ -206,6 +214,10 @@ def copy_atomic(
             private=keep_stat,
             access=like.access if keep_stat else None,
         )
+        # 写しと書き出しは、フォルダを書き切れなくても置けた物として返す（``expect`` があれば
+        # :attr:`Expected.unsynced` に入る） 書き切りは本体の保存より前に無かった守りで、写しの
+        # 名前を書き切れないだけで本体の保存まで止めない
+        return written
 
 
 def placed_mode(origin: CopiedOut, placed: os.stat_result) -> int:
@@ -483,7 +495,8 @@ def fill_atomic(
     見落とす（#654 の CodeRabbit） それでも名前を付けるまでの短い間は残り、不可分には守れない
     書いた仮のファイルの身元を返す（:func:`copy_atomic` と同じ）
     """
-    return _fill(Path(path), fill, durable, expect, before_placing=before_placing)
+    written, _unsynced = _fill(Path(path), fill, durable, expect, before_placing=before_placing)
+    return written
 
 
 #: 置き換えた前のファイルを残す世代の既定 画面の設定のバックアップの世代数の既定と同じ
@@ -534,6 +547,10 @@ class Expected:
     #: 承認の無い保存 前の作品の控えは控えの置き場に取るので、隣に ``.before-`` を増やさない）
     #: 照らす所（身元・指す先）は残すときと同じ 照らす身元ではないので比べない
     keep_aside: bool = field(default=True, compare=False)
+    #: 名前を置いた後にフォルダを書き切れなかった理由（書いた後に入れる） 置き換えは済んでいる
+    #: 呼んだ側は保存できた物として扱い、書き切りを確かめられなかった事を知らせる
+    #: （:func:`write_atomic`） 入っている時は古い世代を片付けていない
+    unsynced: list[OSError] = field(default_factory=list, compare=False)
 
 
 class TargetChangedError(FileExistsError):
@@ -616,8 +633,11 @@ def _verify_folder_of(folder: Folder, path: Path, expect: Expected) -> None:
         )
 
 
-def _write(path: Path, data: bytes, *, durable: bool, expect: Expected | None = None) -> None:
-    _fill(Path(path), lambda handle: handle.write(data), durable, expect)
+def _write(
+    path: Path, data: bytes, *, durable: bool, expect: Expected | None = None
+) -> OSError | None:
+    _written, unsynced = _fill(Path(path), lambda handle: handle.write(data), durable, expect)
+    return unsynced
 
 
 def _fill(
@@ -630,8 +650,12 @@ def _fill(
     private: bool = False,
     access: bytes | None = None,
     before_placing: Callable[[], object] | None = None,
-) -> os.stat_result:
+) -> tuple[os.stat_result, OSError | None]:
     """仮のファイルを新しく作って ``fill`` で中身を入れ、``path`` の名前を付ける
+
+    返すのは（書いた仮のファイルの身元, フォルダを書き切れなかった理由） ``durable`` なら
+    名前を付けた直後にフォルダを書き切る 書き切れなくても名前は置いてあるので投げない
+    （:func:`write_atomic`）
 
     ``before_placing`` は閉じて同期した後、名前を付ける直前に呼ぶ（:func:`fill_atomic`）
 
@@ -671,12 +695,18 @@ def _fill(
                 written = os.fstat(handle.fileno())
             if before_placing is not None:
                 before_placing()
+            sync = partial(_sync_name, folder) if durable else None
+            unsynced: OSError | None = None
             if expect is None:
                 _replace(temporary, path)
+                unsynced = sync() if sync is not None else None
             elif expect.identity is None:
                 _place_new(temporary, path)
+                unsynced = sync() if sync is not None else None
             else:
-                _replace_expected(temporary, path, expect)
+                unsynced = _replace_expected(temporary, path, expect, sync=sync)
+            if unsynced is not None and expect is not None:
+                expect.unsynced.append(unsynced)
         except BaseException:
             # 後片付けの失敗で元の理由を隠さない
             with contextlib.suppress(OSError):
@@ -687,7 +717,19 @@ def _fill(
         # 返すと、``path`` に新しい中身が無いのに保存済みになる（PR #638 の CodeRabbit の指摘）
         folder.verify()
         _sweep_stale(path)
-    return written
+    return written, unsynced
+
+
+def _sync_name(folder: Folder) -> OSError | None:
+    """置いた名前をフォルダごと書き切る 書き切れなければその理由を返す
+
+    中身だけ書き切っても、フォルダを書き切らないと電源断で名前ごと消えうる（#646 の子）
+    """
+    try:
+        folder.sync()
+    except OSError as exc:
+        return exc
+    return None
 
 
 def _shelter_for(scratch: str) -> str:
@@ -718,7 +760,13 @@ def _refuse_extra_acl(handle: BinaryIO) -> None:
 ASIDE_SUFFIX = ".replaced"
 
 
-def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
+def _replace_expected(
+    temporary: Path,
+    path: Path,
+    expect: Expected,
+    *,
+    sync: Callable[[], OSError | None] | None = None,
+) -> OSError | None:
     """許した前のファイル（``expect``）だけを、新しいファイルで置き換える
 
     照らしてから置き換えるまでを別の操作にすると、その間に別のアプリが置いたファイルを
@@ -736,6 +784,10 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
     断りの文に入れる 黙って消すと、人が許していない形で前のファイルが失われる
     ``ReplaceFileW`` は置き換える物の身元を照らせず、照らしと置き換えの間の割り込みは
     同じく防げないので使わない
+
+    ``sync`` は名前を付けた直後にフォルダを書き切る所（:func:`_sync_name`） 書き切れなかった
+    理由を返す 書き切れなかった時は古い世代を片付けない 名前が電源断で消えうる保存のために、
+    戻り先の古い世代を先に消さない（#666 の CodeRabbit）
     """
     try:
         aside = _set_aside(path)
@@ -764,7 +816,11 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
         # 中断など 戻すだけ試して、元の理由のまま上げる
         _put_back(aside, path)
         raise
-    if not expect.keep_aside:
+    unsynced = sync() if sync is not None else None
+    # 名前を書き切れたかを確かめられなかった時は、隣に残さない設定でも退けた前の物を残す 消すと、
+    # 控えを取らない設定や控えを作れなかった時に、知らせを見てもう 1 度保存する前に電源が切れると、
+    # 直前の版がどこにも残らない（#666 の CodeRabbit の 2 回目の講評） 残し方は隣に残す時と同じ
+    if not expect.keep_aside and unsynced is None:
         # 置き換えは済んだ 退けた物は、照らさずに置き換えていた前と同じく残さない 消せなければ
         # 退けた名前のまま残し、呼ぶ側が知らせられるよう覚える
         try:
@@ -772,7 +828,7 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
                 folder.unlink(aside.name)
         except OSError:
             expect.kept.append(aside)
-        return
+        return unsynced
     try:
         kept = _keep_beside(aside, path)
     except Exception:
@@ -789,9 +845,12 @@ def _replace_expected(temporary: Path, path: Path, expect: Expected) -> None:
     expect.kept.append(kept)
     # 今回退けた物は、この後に世代の控え・.bak・CLI の kept が使う 時計が巻き戻って古い名前に
     # 見えても、この回の片付けにはかけない（PR #640 の CodeRabbit の指摘）
+    if unsynced is not None:
+        return unsynced
     waiting = _tidy_kept(path, max(1, expect.keep), spare=kept.name)
     expect.unlisted[:] = [path.parent] if waiting is None else []
     expect.waiting[:] = waiting or []
+    return None
 
 
 #: 置き換えた前のファイルを残す名前の形 ``<元の名前の頭>.before-<時刻><元の後ろ>``

@@ -159,11 +159,11 @@ class TestReading:
         plain = registry.require("polar").create(zoom=100.0, rotation=0.0)
         assert Preset(name="前と同じ", effects=(plain,)).to_dict()["version"] == 1
 
-    def test_a_reader_of_version_4_refuses_what_it_would_draw_differently(
+    def test_a_reader_of_0_2_9_refuses_what_it_would_draw_differently(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # 版 4 を読む本体（グローなどの効き方まで知る）も、この版で足した種類・効き方・欄は
-        # 知らずに捨てる 版 4 のまま書くと断らずに前の描き方で当てる（PR #644 の指摘）
+        # 0.2.9（プリセットを版 3 まで読む）は、この版で足した種類・効き方・欄を知らずに捨てる
+        # 0.2.10 の段は 1 つなので、グローの効き方だけの物も同じく断る（PR #644 の指摘の先）
         from sashimono.core.io import presets
 
         newer = (
@@ -172,16 +172,13 @@ class TestReading:
             registry.require("polar").create(manner="aviutl"),
             registry.require("color_key").create(manner="aviutl"),
             registry.require("lens_blur").create(manner="aviutl"),
+            registry.require("glow").create(manner="aviutl_glow"),
         )
-        glow = registry.require("glow").create(manner="aviutl_glow")
-        written = [Preset(name="新しい", effects=(effect, glow)).to_dict() for effect in newer]
-        known = Preset(name="版 4", effects=(glow,)).to_dict()
-        monkeypatch.setattr(presets, "FORMAT_VERSION", 4)
+        written = [Preset(name="新しい", effects=(effect,)).to_dict() for effect in newer]
+        monkeypatch.setattr(presets, "FORMAT_VERSION", 3)
         for data in written:
             with pytest.raises(ProjectFileError, match="新しい形式"):
                 Preset.from_dict(data)
-        # 版 4 で足した効き方だけの物は、版 4 を読む本体でもこれまでどおり読める
-        assert Preset.from_dict(known).effects == (glow,)
 
     def test_the_lens_blur_reads_the_light_and_the_shape(self) -> None:
         # 光の強さを落とすと明るい点が 151 のところ 64 ほどに沈み、形は円のままになる
@@ -229,11 +226,11 @@ class TestReading:
     @pytest.mark.parametrize("kind", ["color_key", "polar", "lens_blur"])
     def test_an_old_project_keeps_the_old_look(self, kind: str) -> None:
         # 足した欄の無い前の .sme は、前からの描き方（標準の効き方）で開く 選んだ効き方を
-        # 前の版へ黙って渡さない表（presets._MANNERS）も、この 3 つを知っている
-        from sashimono.core.io.presets import _NEW_MANNERS
+        # 前の版へ黙って渡さない表（serialize.NEWER_PARAMS）も、この 3 つを知っている
+        from sashimono.core.io.serialize import NEWER_PARAMS
 
         assert registry.require(kind).normalize({})["manner"] == "native"
-        assert _NEW_MANNERS[kind] == frozenset({"aviutl"})
+        assert NEWER_PARAMS[kind]["manner"] == ("native", "aviutl")
 
 
 # --- 描き方 --------------------------------------------------------------------------------

@@ -146,9 +146,10 @@ def place_pre_upgrade_copy(
     （``made`` と :func:`withdraw_copies`）
     写しは中身を書き切って（fsync）から名前を付ける 書き切らずに付けると、本体を置いた直後に
     電源が落ちたとき、名前だけで中身の無い写しと新しい形式の本体が残り、前の版で開ける物が
-    無くなる 付けた名前のフォルダの書き切りは、本体の保存（``save_project``）と同じく求めない
-    （Rust の守りにフォルダを書き切る手が無い） 読める人は元の作品にそろえる（``origin`` の権限
-    Windows はアクセス制御） 置けなければ ``OSError`` 呼ぶ側は保存を断る
+    無くなる 付けた名前も、本体の保存（``save_project``）と同じくフォルダごと書き切る
+    （:meth:`~sashimono.core.io.folder_pin.Folder.sync` Windows は何もしない） 読める人は
+    元の作品にそろえる（``origin`` の権限 Windows はアクセス制御）
+    置けなければ ``OSError`` 呼ぶ側は保存を断る
     ``folder`` は保存の始めに覚えた作品のフォルダの身元（:attr:`Expected.folder`） 渡すと、写しを
     置く所がそのフォルダかを照らし、違えば置かずに :class:`FolderChangedError` 照らさないと、
     確かめた後に親の行き先を替えられた時、本体の置き換えは断れても写しだけを別のフォルダに残す

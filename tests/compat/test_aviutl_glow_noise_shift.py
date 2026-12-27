@@ -472,12 +472,12 @@ class TestKeepingNativeLooks:
         # 0.2.9 までの本体は効き方の欄を捨てて標準の効き方で黙って当てるので、新しい版で書く
         aviutl, _ = _mapped("グロー", GLOW)
         written = Preset(name="互換", effects=(aviutl,)).to_dict()
-        assert written["version"] == 4 < PRESET_VERSION
+        assert written["version"] == PRESET_VERSION
         assert Preset.from_dict(json.loads(json.dumps(written))).effects == (aviutl,)
         # 標準の効き方だけの物は前と同じ版 前の版でもこれまでどおり読める
         assert Preset(name="標準", effects=(Effect("glow"),)).to_dict()["version"] == 1
         # 単色化 の明るさのそろえ方（#593）も同じ 前の版は Rec.709 でそろえて淡い色にする
-        # 版 4 を読む本体（#643 の後）も fill の効き方を知らないので、fill は版 5 で書く
+        # 0.2.10 の段は 1 つなので、ほかの効き方と同じ版 5 で書く
         fill = Effect("fill", params={"keep_luma": True, "manner": "aviutl"})
         assert Preset(name="互換", effects=(fill,)).to_dict()["version"] == PRESET_VERSION == 5
         native_noise = Effect("noise", params={"manner": "native"})
@@ -485,9 +485,19 @@ class TestKeepingNativeLooks:
 
     def test_a_preset_with_an_aviutl_3d_manner_is_refused_by_older_versions(self) -> None:
         # 変形の傾ける順・奥行きとカメラ制御（#592）も、0.2.9 は黙って標準の平らな絵で描く
-        # 段は 0.2.9 が読めない一番低い物を守るためなので、main の一番新しい段（版 5）で書く
+        # 傾ける順は X と Y で同時に傾ける時だけ絵を変える（作品の版と同じ判定） 傾けない変形は
+        # AviUtl2 から読んだ物（どれも aviutl を持つ）でも前の版と同じ絵なので版を上げない
         transform = Effect("transform", params={"manner": "aviutl"})
-        assert Preset(name="互換", effects=(transform,)).to_dict()["version"] == PRESET_VERSION
+        assert Preset(name="互換", effects=(transform,)).to_dict()["version"] == 1
+        tilted = Effect(
+            "transform",
+            params={
+                "manner": "aviutl",
+                "rotation_x": AnimatedValue(30.0),
+                "rotation_y": AnimatedValue(40.0),
+            },
+        )
+        assert Preset(name="互換", effects=(tilted,)).to_dict()["version"] == PRESET_VERSION
         camera = GeneratedSource(kind="camera_control", params={"manner": "aviutl"})
         assert Preset(name="互換", source=camera).to_dict()["version"] == PRESET_VERSION
         plain = GeneratedSource(kind="camera_control", params={"manner": "native"})
@@ -584,14 +594,18 @@ class TestKeepingNativeLooks:
         ids=["unknown_manner", "other_kind", "script_number"],
     )
     def test_only_a_known_manner_raises_the_preset_version(self, effect: Effect) -> None:
-        # 版 4 は前の版が黙って違う絵にする物だけ 上げすぎると前の版で読めるプリセットが消える
+        # 新しい版は前の版が黙って違う絵にする物だけ 上げすぎると前の版で読めるプリセットが消える
         assert Preset(name="前と同じ", effects=(effect,)).to_dict()["version"] == 1
 
     def test_the_preset_manners_match_the_effects(self) -> None:
         # 版を決める表とエフェクトの選択肢がずれると、新しい効き方のプリセットが前の版へ黙って届く
-        from sashimono.core.io.presets import _MANNERS
+        from sashimono.core.io.serialize import NEWER_PARAMS
 
-        for kind, manners in _MANNERS.items():
+        for kind, manners in (
+            (kind, frozenset(fields["manner"][1:]))  # type: ignore[index]
+            for kind, fields in NEWER_PARAMS.items()
+            if "manner" in fields
+        ):
             # カメラ制御は生成オブジェクトの効き方（#592）
             definition = registry.get(kind) or source_registry.get(kind)
             assert definition is not None
@@ -601,7 +615,7 @@ class TestKeepingNativeLooks:
 
     def test_a_project_with_an_aviutl_manner_is_refused_by_older_versions(self) -> None:
         # 10 までの本体は効き方の欄を知らずに標準の効き方で描き、読み込んだ作品を黙って違う
-        # 見た目で開く 11 で書いて「更新してください」で止めさせる
+        # 見た目で開く 12 で書いて「更新してください」で止めさせる
         aviutl, _ = _mapped("グロー", GLOW)
         clip = Clip(timeline_start=0, duration=10, source=_square(100), effects=(aviutl,))
         project = Project.create()
@@ -611,16 +625,16 @@ class TestKeepingNativeLooks:
             )
         )
         written = project_to_dict(project)
-        assert written["version"] == PROJECT_VERSION == 11
+        assert written["version"] == NEWEST_FORMAT_VERSION > PROJECT_VERSION
         back = project_from_dict(json.loads(json.dumps(written)))
         assert back.timeline.tracks[0].clips[0].effects[0].params == aviutl.params
         with pytest.raises(ProjectFileError, match="更新"):
             project_from_dict({**written, "version": NEWEST_FORMAT_VERSION + 1})
 
     def test_only_a_project_with_the_fill_manner_is_written_as_twelve(self) -> None:
-        """壊れると、単色化 の AviUtl2 の効き方を使わない作品まで版 12 で書き、11 を読む本体
-        （#643 の後）で開けなくなる 使った作品を 11 で書くと、11 を読む本体が黙って標準の
-        単色化で描く（シーンの中に置いた物も数える）"""
+        """壊れると、単色化 の AviUtl2 の効き方を使わない作品まで版 12 で書き、10 を読む本体
+        （0.2.9）で開けなくなる 使った作品を 10 で書くと、10 を読む本体が黙って標準の単色化で描く
+        （シーンの中に置いた物も数える）"""
         from dataclasses import replace
 
         from sashimono.core.model.project import Scene
@@ -632,7 +646,7 @@ class TestKeepingNativeLooks:
             return replace(project, scenes=(Scene(name="場面", timeline=inner),))
 
         native_fill = Effect("fill", params={"keep_luma": True, "manner": "native"})
-        assert project_to_dict(holding(native_fill))["version"] == 11
+        assert project_to_dict(holding(native_fill))["version"] == 10
         aviutl_fill = Effect("fill", params={"keep_luma": True, "manner": "aviutl"})
         written = project_to_dict(holding(aviutl_fill))
         assert written["version"] == NEWEST_FORMAT_VERSION == 12
@@ -649,11 +663,11 @@ class TestKeepingNativeLooks:
         assert Alias.of("単色", clip).to_dict()["clip_version"] == 12
 
     def test_an_alias_with_an_aviutl_manner_is_refused_by_older_versions(self) -> None:
-        # エイリアスのクリップも作品と同じ版で書く 10 までの本体は clip_version 11 を読まずに断る
+        # エイリアスのクリップも作品と同じ版で書く 10 までの本体は clip_version 12 を読まずに断る
         aviutl, _ = _mapped("ノイズ", NOISE)
         clip = Clip(timeline_start=0, duration=10, source=_square(100), effects=(aviutl,))
         written = Alias.of("互換のノイズ", clip).to_dict()
-        assert written["clip_version"] == PROJECT_VERSION == 11
+        assert written["clip_version"] == NEWEST_FORMAT_VERSION > PROJECT_VERSION
         assert Alias.from_dict(json.loads(json.dumps(written))).clip.effects[0].params == (
             aviutl.params
         )

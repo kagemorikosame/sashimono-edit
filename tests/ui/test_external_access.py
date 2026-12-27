@@ -313,6 +313,9 @@ def test_answers_until_close_survive_turning_it_off_and_on(panel: tuple[ChatPane
     assert len(asked) == 1
     widget.apply_preferences(Preferences(ai_external_access=False))
     widget.apply_preferences(Preferences(ai_external_access=True))
+    # 前の接続のスレッドが残っている間は受け口を開き直せず、見張りの時計が後で開く 開くのを
+    # 待たずに繋ぐと、受け口の無い所へ繋いで NotRunningError で落ちる（3 OS の CI で時々）
+    wait_until(lambda: widget.external_listening, "受け口の開き直し", step=widget._poll)
     assert _read_project(widget, name)["result"]["isError"] is False
     assert len(asked) == 1
     assert widget._external_bridge.may_send(Outbound.FILES) is True

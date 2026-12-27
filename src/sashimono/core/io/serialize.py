@@ -78,10 +78,10 @@ __all__ = [
     "FORMAT_NAME",
     "FORMAT_VERSION",
     "LEGACY_SUFFIXES",
-    "NEWER_FIELDS",
     "NEWER_KINDS",
-    "NEWER_MANNERS",
-    "NEWER_VALUES",
+    "NEWER_PARAMS",
+    "NEWER_PARAM_NEEDS",
+    "NEWER_PARAM_RANGES",
     "NEWEST_FORMAT_VERSION",
     "PRE_UPGRADE_SUFFIX",
     "ProjectFileError",
@@ -105,6 +105,7 @@ __all__ = [
     "style_guide_from_json",
     "style_guide_to_json",
     "too_large_to_save",
+    "uses_newer",
     "written_version",
 ]
 
@@ -181,36 +182,39 @@ FORMAT_NAME = "sashimono-project"
 #: 決めたときだけ書く 9 までのファイルと方針の無いファイルは、空の方針（決めていない）で読む
 #: 同じ 10 で作った声の表記（``credits`` #335）も足した 同じ理由で版を分けない 声を作ったとき
 #: だけ書く 9 までのファイルと表記の無いファイルは、表記なしで読む
-#: 11 で AviUtl2 から読んだ効果の「効き方」の欄（グロー・発光・ノイズ・色ずれの ``manner``
-#: #597 #598 #602）を足した 10 までの本体は欄を知らずに標準の効き方で描くので、AviUtl2 から
-#: 読んだ作品が黙って違う見た目で開き、そのまま書き出せてしまう 3 と同じく「更新してください」
-#: で止める 10 までのファイルは欄を持たないので、何も直さずに読める（欄の無い効果は標準の
-#: 効き方で、前と同じ絵で描く） エイリアスのクリップも同じ版で書くので、前の版は読まずに断る
-#: 同じ 11 で、点滅・振動・震える・砕け散る・リール回転・エッジ抽出の効き方の欄
-#: （``manner`` #600 #604）と、新しい効果の粒子化（``dissolve``）も足した 11 はまだどの公開版も
-#: 書いていないので版を分けない 10 までの本体は知らない効果を黙って描かないので、粒子化を持つ
-#: 作品も「更新してください」で止める
-#: 0.2.10 で同じ形の欄を足すほかの効果も、11 はまだどの公開版も書いていないので版を分けない
-#: （四隅の変形の AviUtl2 の読み方と、反転の 透明度を反転 ``alpha`` #594、輝度キーの効き方も
-#: この 11 に入る）
-#: 使った物で決まる一番低い版で書く（:func:`written_version`） 新しい物を使わない作品はこの版
-FORMAT_VERSION = 11
+#: 0.2.10 の AviUtl2 互換（#592〜#606）で足した物は、使った作品だけ :data:`NEWEST_FORMAT_VERSION`
+#: で書く 使わない作品はこの 10 のまま書き、0.2.9 でも開ける 一律に上げると、通常の保存の
+#: 控え・自動の退避・エイリアスまで前の版で開けなくなり、0.2.10 を試して戻る人の作品が
+#: 前の版に戻れない（PR #643 の承認時の講評）
+#: 使った物で決まる一番低い版で書く（:func:`written_version`）
+FORMAT_VERSION = 10
 
-#: 12 で風景の生成物（雪・雨・雲・水面・フレア・レンズフレア・走査線）と周辺ボケ光量
-#: （``vignette``）、部分フィルタの縦の境目のぼかし（``feather_aspect``）を足した（#595）
-#: 11 を読む本体（#643 の後の開発版）は描く定義を知らず、風景を黙って描かず、周辺ボケ光量を
-#: 掛けず、縦のぼかしを横と同じ幅で描くので、「更新してください」で止める
-#: **使った作品だけ** 12 で書く 使わない作品まで 12 にすると、11 を読む版で同じ絵になる作品まで
-#: 開けなくなる（プリセットの版と同じ考え） 11 までのファイルは何も直さずに読める
-#: 0.2.10 のほかの物（カメラ制御 #592・単色化の効き方 #593）も同じ 12 の段に入れる
-#: カメラ制御は生成物の種類（:data:`NEWER_KINDS`）、変形の奥行き（Z・中心 Z）と傾ける順の
-#: 効き方（``manner`` 同じく #592）は既定の外の値を使う時だけ（:func:`_uses_depth`）12 で書く
-#: 11 までの本体はこの欄を知らずに奥行きを無視して描く
+#: 0.2.10 の AviUtl2 互換で足した物（:data:`NEWER_KINDS`・:data:`NEWER_PARAMS`）を使う作品の版
+#: 足したのは効果の効き方（``manner``）とその効き方で使う欄・新しい効果と生成物（粒子化・
+#: モーションブラー・ライト・風景・周辺ボケ光量・カメラ制御と 3D）・変形の奥行きと傾ける順・
+#: 四隅の変形の AviUtl2 の読み方・反転の 透明度を反転・部分フィルタの縦の境目のぼかしなど
+#: 10 までの本体は欄を知らずに捨て、知らない種類を黙って描かないので、AviUtl2 から読んだ作品が
+#: 違う見た目で開き、そのまま書き出せてしまう 3 と同じく「更新してください」で止める
+#: 11 は 0.2.10 の作りかけの間に書いた番号で、公開版は書いていない 段を 1 つにまとめた後も
+#: 読む（作りかけの版で保存した手元の作品を開けるように） 11 は 12 で足した物の一部しか持た
+#: ないので、何も直さずに読める 10 までのファイルも何も直さずに読める
 NEWEST_FORMAT_VERSION = 12
 
-#: 版 12 で足した生成物とエフェクトの種類（#595） 11 を読む本体は知らずに描かない
+#: 0.2.10 で足したエフェクトと生成物の種類 10 を読む本体は知らずに描かない
+#: 名前は effects の物と同じ（コア層は effects を import しないので文字で持つ）
+#: 0.2.9 の種類の一覧（``tests/fixtures/specs_0_2_9.json``）と今の一覧を試験で比べ、足した種類が
+#: ここに無ければ落とす 手で並べるだけだと、足した効果を数え忘れて前の版へ黙って届く
 NEWER_KINDS: frozenset[str] = frozenset(
     {
+        # 粒子化（#600）・モーションブラー（#603）・#594 の本体のフィルタ
+        "dissolve",
+        "motion_blur",
+        "light",
+        "noise_reduction",
+        "deinterlace",
+        "offscreen",
+        "lua_script",
+        # 風景の生成物と周辺ボケ光量（#595）
         "snow",
         "rain",
         "clouds",
@@ -219,13 +223,11 @@ NEWER_KINDS: frozenset[str] = frozenset(
         "lens_flare",
         "scanlines",
         "vignette",
-        # カメラ制御（#592） 11 を読む本体はカメラを知らず、受け持つ物を平らに並べて描く
+        # カメラ制御（#592） 10 を読む本体はカメラを知らず、受け持つ物を平らに並べて描く
         CAMERA_KIND,
-        # 3D の光・ブルーム・カメラの動き・材質・カメラ制御オプション・立体と変形（#592）と、
-        # ランダム小物配置・モデルファイル（#592 の 3 本目） 11 を読む本体は知らず、光の無い
-        # 平らな絵か何も無い所を黙って描く カメラ制御の無い作品でも、使えば 12 で書く
-        # （#654 の CodeRabbit の講評） 名前は effects.space と effects.sources の物と同じ
-        # （コア層は effects を import しないので文字で持ち、試験で突き合わせる）
+        # 3D の光・ブルーム・カメラの動き・材質・カメラ制御オプション・立体と変形と、
+        # ランダム小物配置・モデルファイル（#592） 10 を読む本体は知らず、光の無い平らな絵か
+        # 何も無い所を黙って描く カメラ制御の無い作品でも、使えば 12 で書く（#654 の講評）
         "light_directional",
         "light_spot",
         "light_point",
@@ -243,21 +245,89 @@ NEWER_KINDS: frozenset[str] = frozenset(
         "model_3d",
     }
 )
-#: 版 12 で足した欄と、11 を読む本体と同じ絵になる値 エフェクトの種類ごと
-#: 縦の倍率は境目のぼかしに掛かるので、ぼかし（``feather``）が 0 の間は 100 でなくても同じ絵
-NEWER_FIELDS: dict[str, dict[str, float]] = {
+#: 0.2.10 で前からある種類に足した欄と、10 を読む本体と同じ絵になる値（その欄の既定） 種類ごと
+#: 既定の外の値を使う欄が 1 つでもあれば 12 で書く 既定のままの欄は前の本体でも同じ絵になる
+#: 値は書いた JSON の形（数・真偽・色の並び） 選択の欄は選べる値の並びで、頭が既定 並びに無い
+#: 文字は描く側が既定へ戻すので数えない（選択の欄は値の並びを持たないと、知らない効き方の名前
+#: まで 12 で書く） 既定の効き方（``native``）は前の見た目なので、効き方の欄でそろえた見た目を
+#: 変えない（保存済みの作品は前の絵のまま開く）
+#: 0.2.9 の欄の一覧と試験で比べ、足した欄がここに無ければ落とす
+#: 変形の奥行きと傾ける順は欄の組み合わせで決まるので、表とは別に見る（:func:`_uses_depth`）
+#: 縦の境目のぼかしは境目のぼかしが効く時だけ数える（:data:`NEWER_PARAM_NEEDS`）
+NEWER_PARAMS: dict[str, dict[str, object]] = {
+    "blur": {"aspect": 0.0},
+    "color_key": {"manner": ("native", "aviutl"), "luma_range": 400.0, "chroma_range": 400.0},
+    "color_shift": {
+        "manner": ("native", "aviutl"),
+        "pair": ("rg_a", "rb_a", "gb_a", "rg_b", "rb_b", "gb_b"),
+    },
+    "crash": {"manner": ("native", "aviutl")},
+    "edge_detect": {
+        "manner": ("native", "aviutl"),
+        "threshold": 0.0,
+        "luma_edges": True,
+        "alpha_edges": False,
+        "color": [1.0, 1.0, 1.0, 1.0],
+    },
+    "fill": {"manner": ("native", "aviutl")},
+    "flip": {"alpha": False},
+    "glow": {
+        "manner": ("native", "aviutl_glow", "aviutl_light"),
+        "shape": ("cross4", "normal", "cross6", "cross8", "cross10", "cross12", "line"),
+        "angle": 25.0,
+        "blur": 1.0,
+        "spread": 50.0,
+        "ratio": 100.0,
+        "light_only": False,
+    },
+    "inout_blur": {"manner": ("native", "aviutl"), "spread": 0.0},
+    "inout_getup": {"manner": ("native", "aviutl"), "force": 0.0},
+    "lens_blur": {
+        "manner": ("native", "aviutl"),
+        "light": 0.0,
+        "shape": ("circle", "square", "hexagon", "pentagon", "triangle", "star"),
+    },
+    "luminance_key": {"manner": ("native", "aviutl")},
+    "mesh_deform": {"absolute": False, "amount": 100.0, "triangles": 0.0},
+    "noise": {
+        "manner": ("native", "aviutl"),
+        "noise_type": ("type1", "type2", "type3", "type4", "type5", "type6"),
+        "blend": ("alpha", "brightness"),
+        "period_x": 1.0,
+        "period_y": 1.0,
+        "threshold": 0.0,
+    },
     "partial_filter": {"feather_aspect": 100.0},
+    "polar": {"manner": ("native", "aviutl"), "zoom": 100.0, "rotation": 0.0},
+    "random_move": {
+        "manner": ("native", "aviutl", "aviutl_tremble"),
+        "angle": 0.0,
+        "period": 1.0,
+        "random_strength": True,
+    },
+    "reel_spin": {"manner": ("native", "aviutl"), "blur": 0.0, "sideways": False},
     "region_blur": {"feather_aspect": 100.0},
+    "repeat_opacity": {
+        "manner": ("native", "aviutl"),
+        "rate": 1.0,
+        "duty": 50.0,
+        "rise": 100.0,
+        "fall": 100.0,
+    },
+    # 変形の奥行きと傾ける順（#592） 組み合わせで見るので、この 3 つは :func:`_uses_depth` が数える
+    "transform": {"manner": ("native", "aviutl"), "pos_z": 0.0, "anchor_z": 0.0},
+    # カメラ制御の深度ぼけ（#653） カメラ制御は種類で 12 になるが、種類の表から外しても深度ぼけを
+    # 使う作品を 10 で書かないよう欄でも数える
+    CAMERA_KIND: {"depth_blur": 0.0},
 }
-#: 版 12 で足した効き方 種類 → 効き方の名前（単色化の明るさのそろえ方 ``fill`` の ``manner``
-#: #593） 11 を読む本体は fill の効き方を知らずに標準の単色化で黙って描く 効き方の無い単色化は
-#: 前と同じ絵なので 11 のまま書く
-NEWER_MANNERS: dict[str, frozenset[str]] = {"fill": frozenset({"aviutl"})}
-#: 版 12 で足した欄と、11 を読む本体と同じ絵になる値（ほかの欄に左右されない物） 種類ごと
-#: カメラ制御の深度ぼけ（``depth_blur`` #653）は、カメラ制御（:data:`NEWER_KINDS`）と同じ 12 の段
-#: 12 はまだ公開版が書いていないので、深度ぼけを知らない開発版の 12 とは分けない（開発版どうしは
-#: 守らない） カメラ制御の種類と別にも数え、種類の表から外しても深度ぼけを使う作品を 11 で書かない
-NEWER_VALUES: dict[str, dict[str, float]] = {CAMERA_KIND: {"depth_blur": 0.0}}
+#: 足した欄が絵に効くのに要る欄 この欄が 0 の間は、足した欄をどう動かしても絵は同じ
+#: 縦の倍率は境目のぼかしの幅に掛かるので、ぼかしが 0 なら縦も横も 0 のまま 種類と値だけで
+#: 決めると、ぼかし 0 の部分フィルタ（AviUtl2 から読んだ長方形でも縦横比から縦の倍率は入る）
+#: まで前の版で読めなくなる
+NEWER_PARAM_NEEDS: dict[str, str] = {"feather_aspect": "feather"}
+#: 変形で、組み合わせで見る欄（:func:`_uses_depth`） 表の既定と比べると、AviUtl2 から読んだ
+#: 傾けない変形（どれも ``aviutl`` を持つ）まで 12 になる
+_TRANSFORM_DEPTH_FIELDS = frozenset({"manner", "pos_z", "anchor_z"})
 
 #: 映像の終わり（``end_time``）を素材の頭から数え始めた版 これより前の値は捨てる
 MEDIA_CLOCK_VERSION = 5
@@ -1205,7 +1275,7 @@ def _json_number(raw: object) -> list[float]:
     return []
 
 
-#: 版 12 で描くようになった変形の欄（#592） 0 でなければ 11 までの本体と違う絵になる
+#: 0.2.10 で描くようになった変形の欄（#592） 0 でなければ 10 までの本体と違う絵になる
 _DEPTH_PARAMS = ("pos_z", "anchor_z")
 
 
@@ -1213,7 +1283,7 @@ def _nonzero(value: ParamValue | None) -> bool:
     """数の欄が 0 でない値を持つか キーフレームがあれば静止の値は使われないので見ない
 
     素の値は描く側（:meth:`~sashimono.effects.spec.TrackSpec.coerce`）と同じく数へ直して見る
-    真偽は 1 と 0 で、真偽を外すと ``pos_z: true``（描く側は Z = 1）を 11 の版で書き、11 までの
+    真偽は 1 と 0 で、真偽を外すと ``pos_z: true``（描く側は Z = 1）を 10 の版で書き、10 までの
     本体で奥行きの無い絵になる（#650 の CodeRabbit） float に収まらない整数は描く側が既定（0）
     へ戻すので数えない
     """
@@ -1230,13 +1300,13 @@ def _nonzero(value: ParamValue | None) -> bool:
 
 
 def _uses_depth(params: dict[str, Any]) -> bool:
-    """書いた変形の欄（``params``）が、版 12 で描くようになった欄（:data:`_DEPTH_PARAMS` と傾ける
+    """書いた変形の欄（``params``）が、0.2.10 で描くようになった欄（:data:`_DEPTH_PARAMS` と傾ける
     順）を既定の外で使うか（#592） 書いた辞書から :func:`written_version` が呼ぶ
 
-    切った効果も数える 11 までの本体で開いて入れ直すと、奥行きを無視した絵になる
+    切った効果も数える 10 までの本体で開いて入れ直すと、奥行きを無視した絵になる
     傾ける順（``manner``）は X 軸と Y 軸の両方で**同時に**傾けるときだけ絵を変えるので、
     そのときだけ数える AviUtl2 から読んだ物はどれも ``aviutl`` を持ち、傾けない物まで 12 に
-    すると、11 を読む版で同じ絵になる作品まで開けなくなる 両方の欄がどこかで 0 でないだけで
+    すると、10 を読む版で同じ絵になる作品まで開けなくなる 両方の欄がどこかで 0 でないだけで
     数えると、X で傾けてから戻し、その後に Y で傾ける動き（どの時刻も 1 軸だけ）まで 12 になる
     """
     # 書いた値を読む時と同じ形（キーフレームの曲線・瞬間移動）へ戻してから見る 書いた辞書の
@@ -1359,69 +1429,203 @@ def _value_at(value: ParamValue | None, frame: int) -> float:
 
 
 def _uses_newer(entry: dict[str, Any]) -> bool:
-    """書いた辞書 1 つ（エフェクトか生成物）が版 12 で足した物を使うか"""
+    """書いた辞書 1 つ（エフェクトか生成物）が 0.2.10 で足した物を使うか"""
     kind = entry.get("kind")
     if not isinstance(kind, str):
         return False
     # 風景を描く内部のエフェクト（``scenery.`` で始まる）は描くときに外すが、書かれていれば
-    # 11 を読む本体はそのまま描きうる
+    # 10 を読む本体はそのまま描きうる
     if kind in NEWER_KINDS or kind.startswith("scenery."):
         return True
     params = entry.get("params")
-    # 変形の奥行きと傾ける順（#592）は欄の組み合わせで決まるので、表とは別に見る
-    if kind == "transform" and isinstance(params, dict) and _uses_depth(params):
-        return True
-    values = NEWER_VALUES.get(kind)
-    if values and isinstance(params, dict):
-        for name, plain in values.items():
-            # キーのどれかでも前と違う値なら数える（:func:`_json_number`）
-            if any(value != plain for value in _json_number(params.get(name))):
-                return True
-    manners = NEWER_MANNERS.get(kind)
-    manner = params.get("manner") if isinstance(params, dict) else None
-    # 文字の時だけ照らす 辞書（アニメーションの値）や数の並びは描く側が標準の効き方へ戻すので
-    # 前の版でも同じ絵 集合へ照らすと hash できずに保存ごと落ちる
-    if manners and isinstance(manner, str) and manner in manners:
-        return True
-    fields = NEWER_FIELDS.get(kind)
-    if not fields or not isinstance(params, dict):
+    if not isinstance(params, dict):
         return False
-    for name, plain in fields.items():
-        if not any(value != plain for value in _json_number(params.get(name))):
+    # 変形の奥行きと傾ける順（#592）は欄の組み合わせで決まるので、表とは別に見る
+    if kind == "transform" and _uses_depth(params):
+        return True
+    for name, plain in NEWER_PARAMS.get(kind, {}).items():
+        if kind == "transform" and name in _TRANSFORM_DEPTH_FIELDS:
             continue
-        # 縦の倍率はぼかしが効くときだけ絵を変える
-        if any(value != 0.0 for value in _json_number(params.get("feather"))):
+        if not _differs_from(params.get(name), plain, NEWER_PARAM_RANGES.get((kind, name))):
+            continue
+        needed = NEWER_PARAM_NEEDS.get(name)
+        if needed is None or any(value != 0.0 for value in _json_number(params.get(needed))):
             return True
     return False
 
 
-def written_version(written: object) -> int:
-    """書いた中身（JSON にする辞書）を読める一番低い版
+def _differs_from(
+    raw: object, plain: object, limits: tuple[float, float, bool] | None = None
+) -> bool:
+    """書いた欄の値 ``raw`` が、前の本体と同じ絵になる値 ``plain`` と違う絵を描くか
 
-    版 12 で足した物（:data:`NEWER_KINDS`・:data:`NEWER_FIELDS`・:data:`NEWER_MANNERS`・
-    :data:`NEWER_VALUES`）を
-    使う所が 1 つでもあれば :data:`NEWEST_FORMAT_VERSION`、無ければ :data:`FORMAT_VERSION`
-    書いた辞書をたどって探す
-    モデルをたどると、エフェクトを持つ所（シーン・縁取りの層・後の場面）を足した時に数え忘れ、
-    11 を読む本体が黙って欠けた絵で開く
+    描く側の仕様（``coerce``）と同じ読み方で見る 書き方（``"amount": 50`` と ``50.0``・
+    ``"absolute": "1"`` と ``true``）で版が変わると、前の版へ違う絵が黙って届く 読めない値は
+    描く側が既定へ戻すので数えない 欄が無ければ既定のまま
+    ``limits`` は数の欄の範囲（:data:`NEWER_PARAM_RANGES`） 素の数は描く側と同じくこの範囲へ
+    収めてから比べる
+    """
+    if raw is None:
+        return False
+    if isinstance(plain, bool):
+        return _checked(raw) != plain
+    if isinstance(plain, tuple):
+        # 選択の欄 文字の時だけ照らす 並びに無い文字・辞書（アニメーションの値）・数は描く側が
+        # 既定へ戻すので前と同じ絵 集合へ照らすと hash できない値で保存ごと落ちる
+        return isinstance(raw, str) and raw in plain[1:]
+    if isinstance(plain, int | float):
+        return _number_differs(raw, float(plain), limits)
+    return raw != plain
+
+
+def _number_differs(raw: object, plain: float, limits: tuple[float, float, bool] | None) -> bool:
+    """数の欄の書いた値 ``raw`` が、前の本体と同じ絵になる ``plain`` と違う絵を描くか
+
+    素の数は描く側（``TrackSpec.coerce`` ``ValueSpec.coerce``）と同じ順で直してから比べる
+    （:func:`_plain_number`） 直す前に既定へ戻る大きさで外すと、``amount: -2e30``（描く側は範囲の
+    下の 0 に収める）を既定と同じと見て前の版で書く（#666 の CodeRabbit の 2 回目）
+    アニメーションの値（``{"static"}``）は、整数の欄（``ValueSpec``）では描く側が受け付けずに既定へ
+    戻すので数えない 数の欄では描く側が範囲へ収めないので、既定へ戻す大きさ（無限・GPU の float に
+    収まらない ``TrackSpec.scaled_at``）だけを外して比べる
+    キーの値が違えば、キーの間に既定と違う値が必ず出る（``2e30`` から ``-2e30`` へ動くと間で 0 を
+    通る） 既定へ戻る大きさのキーを外すと、間の値を数え落とす（#666 の CodeRabbit） 値が 1 つに
+    そろったキーは、曲線によらず間もその値なので静止と同じに見る
+    """
+    if isinstance(raw, bool | int | float):
+        value = _plain_number(raw, limits)
+        return value is not None and value != plain
+    if limits is not None and limits[2]:
+        return False
+    numbers = _json_number(raw)
+    if not numbers:
+        return False
+    if len(set(numbers)) > 1:
+        return True
+    (value,) = set(numbers)
+    if not math.isfinite(value) or abs(value) > _GPU_FLOAT_LIMIT:
+        return False
+    return value != plain
+
+
+def _plain_number(
+    raw: bool | int | float, limits: tuple[float, float, bool] | None
+) -> float | None:
+    """素の数 ``raw`` を描く側が使う数へ直す 既定へ戻る時は ``None``
+
+    整数の欄（``ValueSpec.coerce``）は整数へ切り捨ててから範囲へ収める 数の欄
+    （``TrackSpec.coerce`` と ``scaled_at``）は float へ直して範囲へ収め、壊れた数と GPU の float に
+    収まらない大きさを既定へ戻す 範囲の分からない欄は収めずに同じく見る
+    """
+    if limits is not None and limits[2]:
+        low, high, _whole = limits
+        try:
+            whole = int(raw)
+        except (OverflowError, ValueError):
+            return None
+        return float(min(max(whole, low), high))
+    try:
+        number = float(raw)
+    except OverflowError:
+        return None
+    if limits is not None:
+        low, high, _whole = limits
+        number = min(max(number, low), high)
+    if not math.isfinite(number) or abs(number) > _GPU_FLOAT_LIMIT:
+        return None
+    return number
+
+
+#: :data:`NEWER_PARAMS` の数の欄の範囲（下・上・整数へ切り捨てるか） 素の数は描く側が収めるので
+#: 収めてから比べる（:func:`_number_differs`） コア層は効果の仕様を読まないので同じ数を持ち、
+#: 試験で効果の仕様と突き合わせる 効果として登録していない欄（カメラの制御の ``depth_blur``）は
+#: 範囲で収めないので載せない
+NEWER_PARAM_RANGES: dict[tuple[str, str], tuple[float, float, bool]] = {
+    ("blur", "aspect"): (-100.0, 100.0, False),
+    ("color_key", "luma_range"): (0.0, 4096.0, False),
+    ("color_key", "chroma_range"): (0.0, 4096.0, False),
+    ("edge_detect", "threshold"): (0.0, 100.0, False),
+    ("glow", "angle"): (-3600.0, 3600.0, False),
+    ("glow", "blur"): (0.0, 200.0, False),
+    ("glow", "spread"): (0.0, 1000.0, False),
+    ("glow", "ratio"): (0.0, 100.0, False),
+    ("inout_blur", "spread"): (-10.0, 10.0, False),
+    ("inout_getup", "force"): (-10.0, 10.0, False),
+    ("lens_blur", "light"): (0.0, 60.0, False),
+    ("mesh_deform", "amount"): (0.0, 100.0, False),
+    ("mesh_deform", "triangles"): (0.0, 100.0, True),
+    ("noise", "period_x"): (0.0, 100.0, False),
+    ("noise", "period_y"): (0.0, 100.0, False),
+    ("noise", "threshold"): (0.0, 100.0, False),
+    ("partial_filter", "feather_aspect"): (0.0, 1000000.0, False),
+    ("polar", "zoom"): (0.0, 1000.0, False),
+    ("polar", "rotation"): (-3600.0, 3600.0, False),
+    ("random_move", "angle"): (0.0, 360.0, False),
+    ("random_move", "period"): (0.0, 600.0, False),
+    ("reel_spin", "blur"): (0.0, 100.0, False),
+    ("region_blur", "feather_aspect"): (0.0, 1000000.0, False),
+    ("repeat_opacity", "rate"): (0.0, 60.0, False),
+    ("repeat_opacity", "duty"): (0.0, 100.0, False),
+    ("repeat_opacity", "rise"): (0.0, 100.0, False),
+    ("repeat_opacity", "fall"): (0.0, 100.0, False),
+    ("transform", "pos_z"): (-100000.0, 100000.0, False),
+    ("transform", "anchor_z"): (-100000.0, 100000.0, False),
+}
+
+#: 描く側が壊れた数と同じに既定へ戻す大きさ（:data:`sashimono.effects.spec.GPU_FLOAT_LIMIT`）
+#: コア層は効果の仕様を読まないので、同じ数を持つ 変えるときは両方そろえる（試験で突き合わせる）
+_GPU_FLOAT_LIMIT = 1e30
+
+
+def _checked(value: object) -> bool:
+    """``CheckSpec.coerce`` と同じ読み方の真偽 読めない値は偽（既定）"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
+def uses_newer(written: object) -> bool:
+    """書いた中身（JSON にする辞書）が 0.2.10 で足した物（:data:`NEWER_KINDS`・
+    :data:`NEWER_PARAMS`）を 1 つでも使うか
+
+    作品・エイリアスのクリップ・プリセットの版は、どれもこの 1 つで決める 所ごとに表と判定を
+    持つと、片方だけ足して、作品かプリセットの一方が前の版へ黙って届く
+    書いた辞書をたどって探す モデルをたどると、エフェクトを持つ所（シーン・縁取りの層・後の
+    場面）を足した時に数え忘れ、10 を読む本体が黙って欠けた絵で開く
     """
     stack = [written]
     while stack:
         value = stack.pop()
         if isinstance(value, dict):
             if _uses_newer(value):
-                return NEWEST_FORMAT_VERSION
-            stack.extend(value.values())
+                return True
+            # 効果と生成物の欄（``params``）の中はたどらない 欄の値（ParamValue）は効果を持たない
+            # たどると、台本の欄 ``{"kind": "snow"}`` を風景の種類と取り違え、新しい物を使って
+            # いないのに新しい版で書く（#666 の CodeRabbit）
+            entry = isinstance(value.get("kind"), str) and isinstance(value.get("params"), dict)
+            stack.extend(item for key, item in value.items() if not (entry and key == "params"))
         elif isinstance(value, list):
             stack.extend(value)
-    return FORMAT_VERSION
+    return False
+
+
+def written_version(written: object) -> int:
+    """書いた中身（JSON にする辞書）を読める一番低い版
+
+    0.2.10 で足した物を使えば（:func:`uses_newer`） :data:`NEWEST_FORMAT_VERSION`、使わなければ
+    :data:`FORMAT_VERSION`
+    """
+    return NEWEST_FORMAT_VERSION if uses_newer(written) else FORMAT_VERSION
 
 
 def project_version(project: Project) -> int:
     """``project`` を書く版（:func:`project_to_dict` が書く ``version``）
 
     保存の前に、上書きする作品が書く版より古いかを見る所（:func:`keep_pre_upgrade_copy`）も
-    これで比べる 一番低い版（:data:`FORMAT_VERSION`）とだけ比べると、11 の作品に風景を足して
+    これで比べる 一番低い版（:data:`FORMAT_VERSION`）とだけ比べると、10 の作品に風景を足して
     12 で上書きするときに前の版で開ける写しを取らない
     """
     version = project_to_dict(project)["version"]
@@ -1559,8 +1763,8 @@ def save_project(
     relative: bool = True,
     relative_to: Path | None = None,
     make_parents: bool = True,
-) -> None:
-    """プロジェクトをファイルへ書き出す
+) -> OSError | None:
+    """プロジェクトをファイルへ書き出す 置いた名前をフォルダごと書き切れなかった理由を返す
 
     一時ファイルへ書いてから差し替える 書き込み中に落ちても、既存のプロジェクト
     ファイルは無傷で残る 編集作業をまるごと失うのが一番痛い失敗なので、
@@ -1575,6 +1779,8 @@ def save_project(
     AI の保存は確かめて押さえた既存のフォルダにだけ書く 名前の道筋で親を作り直すと、押さえた
     後に上のフォルダの行き先を差し替えられたとき、許した範囲の外にフォルダを作る
     （PR #638 の CodeRabbit の指摘）
+    返すのは :func:`~sashimono.core.io.atomic.write_atomic` と同じく、置けたがフォルダを書き切れ
+    なかった理由（書き切れたら ``None``） 置けなかった時は今までどおり ``OSError`` を投げる
     """
     path = Path(path)
     if make_parents:
@@ -1601,7 +1807,7 @@ def save_project(
             f"、この作品は {size >> 20} MB） 開くときの上限を超えると、次に開けなくなります",
             str(path),
         )
-    write_atomic(path, text, durable=True, expect=expect)
+    return write_atomic(path, text, durable=True, expect=expect)
 
 
 def too_large_to_save(project: Project, *, saved_at: Path | None = None) -> bool | None:
@@ -1642,8 +1848,8 @@ def checked_older_format(path: Path, writing: int = FORMAT_VERSION) -> bool:
     """``path`` が書く版 ``writing``（:func:`project_version`）より古い形式の作品か
     作品でない物（JSON でない など）は偽
 
-    書く版で比べる 一番低い版（:data:`FORMAT_VERSION`）とだけ比べると、11 の作品に風景を
-    足して 12 で上書きするときに前の版で開ける写しを取らない 11 のまま書くときは 11 の作品を
+    書く版で比べる 一番低い版（:data:`FORMAT_VERSION`）とだけ比べると、10 の作品に風景を
+    足して 12 で上書きするときに前の版で開ける写しを取らない 10 のまま書くときは 10 の作品を
     古いとみなさない（前に上げたときの写しを、上げない保存で潰さない）
 
     読めなければ ``OSError``、作品の上限（:data:`PROJECT_SIZE_LIMIT`）を超えていれば
@@ -1723,7 +1929,7 @@ def keep_pre_upgrade_copy(
 
     写した場所を返す 古い形式でない・無い（新しく保存する）なら何もしない
     既にあるのに読めない（権限が無い・作品の上限を超える など）なら ``OSError`` で、呼ぶ側は
-    上書きを止める 読めないのを「古くない」と読むと、11 の作品を開いた後に読む権限を失ったまま
+    上書きを止める 読めないのを「古くない」と読むと、10 の作品を開いた後に読む権限を失ったまま
     12 で上書きし、前の版で開ける中身をどこにも残さない（フォルダへ書ければ置き換えは通る）
     自動更新で新しい版にしたあと、前の版へ戻した人のため 古い版は新しい形式を開けない
     （「更新してください」で止まる）ので、上げる前の写しが無いと、保存し直した作品へ戻る道が無い

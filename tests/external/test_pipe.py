@@ -822,9 +822,22 @@ def test_callers_that_come_and_go_never_free_the_name() -> None:
         for thread in churners:
             thread.join(GUARD_SECONDS)
     try:
-        assert request({"method": "hello"}, name=server.name)["ok"] is True
+        # 繋いですぐ切った相手の接続のスレッドが席と断りの枠を持っている間は、次の相手が答えを
+        # 受けずに閉じられる（決まりどおりの断り） 席が空くのを待ってから確かめる 受け口が
+        # まだ受けていない切った相手が後から席を取りうるので、答えが返るまで繋ぎ直す
+        # （Ubuntu の CI で 1 度 _CLOSED_EARLY で落ちた #654）
+        wait_until(lambda: server.wait_clients(0.05), "接続のスレッドの終わり")
+        wait_until(lambda: _hello_answered(server), "受け口が答える")
     finally:
         server.stop()
+
+
+def _hello_answered(server: PipeServer) -> bool:
+    """受け口が hello に答えたか 席が埋まっていて答えずに閉じられたら偽"""
+    try:
+        return request({"method": "hello"}, name=server.name)["ok"] is True
+    except NotRunningError:
+        return False
 
 
 def test_a_stale_socket_left_by_a_crash_is_replaced(tmp_path: Any) -> None:

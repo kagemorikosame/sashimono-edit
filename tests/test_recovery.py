@@ -14,6 +14,7 @@ import stat
 import sys
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
@@ -87,6 +88,92 @@ class TestRecovery:
         entries = find_orphans(tmp_path)
         assert [(entry.name, entry.source) for entry in entries] == [("本編", source)]
         assert load_project(entries[0].path).name == "本編"
+
+    def test_a_body_newer_than_its_note_stays_held(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 本文を確定してからメモを書く間に落ちると、欄の Lua を止めた本文に前の「止めない」メモが
+        # 付く 組を確かめないと、許す設定が切でも復元した作品で欄の Lua が走る（PR #649）
+        session = RecoverySession(tmp_path)
+        session.save(Project.create(name="前"), None)
+
+        def crash_before_the_note(path: Path, text: str) -> None:
+            raise OSError("メモを書く前に落ちた")
+
+        monkeypatch.setattr(recovery, "write_atomic", crash_before_the_note)
+        with contextlib.suppress(OSError):
+            session.save(replace(Project.create(name="後"), field_lua_held=True), None)
+        crash(session)
+
+        [entry] = find_orphans(tmp_path)
+        assert load_project(entry.path).name == "後"
+        assert entry.field_lua_held
+
+    def test_a_note_written_with_its_body_keeps_the_choice(self, tmp_path: Path) -> None:
+        # 組になっていれば止めない選びをそのまま戻す 何でも止めると、許して開いた作品まで
+        # 復元のたびに欄の Lua が止まる
+        session = RecoverySession(tmp_path)
+        session.save(Project.create(name="許した"), None)
+        crash(session)
+
+        [entry] = find_orphans(tmp_path)
+        assert not entry.field_lua_held
+
+    def test_an_older_note_without_the_digest_stays_held(self, tmp_path: Path) -> None:
+        # 要約の無いメモ（組を確かめる前の開発版が書いた物）は本文と組か分からないので止める
+        session = RecoverySession(tmp_path)
+        session.save(Project.create(name="前の版"), None)
+        crash(session)
+        note = tmp_path / "recovery" / f"{session.session}.json"
+        meta = json.loads(note.read_text(encoding="utf-8"))
+        del meta["body"]
+        note.write_text(json.dumps(meta), encoding="utf-8")
+
+        [entry] = find_orphans(tmp_path)
+        assert entry.field_lua_held
+
+    def test_a_body_put_back_without_its_note_does_not_take_the_other_name_and_place(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A から B へ差し替え、B を退避した後に A へ戻した直後（本文だけ書いてメモの前）に落ちた
+        # 壊れると、A の本文に B の名前と保存先が付き、復元で B の錠を取って、次の保存で A の
+        # 中身を B へ上書きする（#666 の CodeRabbit）
+        session = RecoverySession(tmp_path)
+        session.save(Project.create(name="A"), tmp_path / "A.sme")
+        session.save(Project.create(name="B"), tmp_path / "B.sme")
+
+        def crash_before_the_note(path: Path, text: str) -> None:
+            raise OSError("メモを書く前に落ちた")
+
+        monkeypatch.setattr(recovery, "write_atomic", crash_before_the_note)
+        with contextlib.suppress(OSError):
+            session.save(Project.create(name="A"), tmp_path / "A.sme")
+        crash(session)
+
+        [entry] = find_orphans(tmp_path)
+        assert load_project(entry.path).name == "A"
+        assert entry.source is None
+        assert entry.name != "B"
+        assert entry.field_lua_held
+
+    def test_an_older_note_without_the_digest_keeps_its_name_and_place(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、0.2.9 以前が書いた要約の無いメモから戻す時に名前と保存先を捨て、版を上げた
+        # 人の復元だけが名無しの保存先の無い作品に落ちる 欄の Lua は止める側のまま
+        session = RecoverySession(tmp_path)
+        source = tmp_path / "前の版.sme"
+        session.save(Project.create(name="前の版"), source)
+        crash(session)
+        note = tmp_path / "recovery" / f"{session.session}.json"
+        meta = json.loads(note.read_text(encoding="utf-8"))
+        del meta["body"]
+        del meta["field_lua_held"]
+        note.write_text(json.dumps(meta), encoding="utf-8")
+
+        [entry] = find_orphans(tmp_path)
+        assert (entry.name, entry.source) == ("前の版", source)
+        assert entry.field_lua_held
 
     def test_a_clean_exit_leaves_nothing(self, tmp_path: Path) -> None:
         # 普通に閉じた後に退避が残ると、次の起動で落ちていない作業まで復元を勧められる

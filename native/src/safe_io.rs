@@ -225,6 +225,33 @@ mod os {
         Ok(same(&held, &named))
     }
 
+    /// 開いたフォルダの中の名前の付け替えをディスクへ書き切る（fsync）
+    ///
+    /// 中身を書き切っても、新しい名前を置いたフォルダを書き切らないと、電源断で名前ごと消えうる
+    /// （#646 の子） フォルダの書き切りを受け付けないファイルシステム（EINVAL・ENOTSUP）は
+    /// 書き切れたかを知る手が無いので、断らずに通す（断ると、その置き場へは保存できなくなる）
+    pub fn sync_folder(handle: Handle) -> io::Result<()> {
+        // 持っている手は辿るだけの権利（Linux の O_PATH macOS の O_SEARCH）で開いてあり、そのまま
+        // fsync すると EBADF になる（#666 の Codex P1） 押さえた手を基準に「.」を読む権利で開き
+        // 直して書き切る 名前を辿り直さないので、押さえている間に差し替えられた先を書き切らない
+        // SAFETY: 自分が持つフォルダの記述子を基準に開き、開いた物は Owned が閉じる
+        let opened = Owned(check(unsafe {
+            libc::openat(
+                descriptor(handle)?,
+                c".".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        })?);
+        // SAFETY: 開き直した自分の記述子を書き切るだけ
+        match check(unsafe { libc::fsync(opened.0) }) {
+            Ok(_) => Ok(()),
+            Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP)) => {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// 開いたフォルダの身元（装置・番号）
     pub fn folder_identity(handle: Handle) -> io::Result<(u64, u64)> {
         let held = status(descriptor(handle)?)?;
@@ -2515,6 +2542,13 @@ mod os {
             == (named.volume, named.index_high, named.index_low))
     }
 
+    /// Windows はフォルダの名前の付け替えをファイルシステムが記録として書き切る（NTFS の
+    /// ジャーナル） フォルダの手は読むために開いており、書き切る（FlushFileBuffers）には書く権利で
+    /// 開き直す要があるので、何もしない
+    pub fn sync_folder(_handle: Handle) -> io::Result<()> {
+        Ok(())
+    }
+
     /// 開いたフォルダの身元（ボリュームの番号・ファイルの番号）
     pub fn folder_identity(handle: Handle) -> io::Result<(u64, u64)> {
         let held = information(raw(handle))?;
@@ -3455,6 +3489,13 @@ fn safe_io_folder_identity(handle: Handle) -> PyResult<(u64, u64)> {
     os::folder_identity(handle).map_err(|error| PyOSError::new_err(error.to_string()))
 }
 
+/// 持っているフォルダの中の名前の付け替えを書き切る（Linux と macOS は fsync Windows は何もしない）
+#[pyfunction]
+fn safe_io_sync_folder(py: Python<'_>, handle: Handle) -> PyResult<()> {
+    py.detach(|| os::sync_folder(handle))
+        .map_err(|error| PyOSError::new_err(error.to_string()))
+}
+
 /// 持っているフォルダの本当の場所（Windows） 照らす要の無い OS では None
 #[pyfunction]
 fn safe_io_folder_real_path(handle: Handle) -> PyResult<Option<OsString>> {
@@ -3872,6 +3913,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_folder_is, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_folder_real_path, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_folder_identity, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_sync_folder, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_create, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_list, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_open_read, module)?)?;
@@ -3899,4 +3941,29 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_lock_abandon, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_hold_problem, module)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 開いたフォルダを書き切れる 辿るだけの権利の手をそのまま fsync すると Linux で EBADF に
+    /// なり、書き切りの保存がどれも置いた後に失敗する（#666 の Codex P1）
+    #[test]
+    fn a_held_folder_can_be_synced() {
+        // macOS の一時の置き場は /var がリンク（/private/var）で、押さえる開き方はリンクを辿らずに
+        // 断るので、辿った先の場所で開く
+        #[cfg(unix)]
+        let folder = std::env::temp_dir()
+            .canonicalize()
+            .expect("一時の置き場を辿れない");
+        #[cfg(not(unix))]
+        let folder = std::env::temp_dir();
+        for hold in [false, true] {
+            let handle = os::open_folder(&folder, hold).expect("フォルダを開けない");
+            let synced = os::sync_folder(handle);
+            os::close_folder(handle).expect("フォルダを閉じられない");
+            synced.expect("フォルダを書き切れない");
+        }
+    }
 }

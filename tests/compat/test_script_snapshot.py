@@ -1045,6 +1045,146 @@ class TestTenthReview:
         helper.write_text('return { text = "新" }\n', "utf-8")
         assert take_snapshot([kind]).differs_from_preview()
 
+    def test_a_module_read_from_field_lua_is_taken(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、作品の欄の Lua が require で読んだモジュールを記録も写しもせず、書き出しの
+        途中で書き換えたモジュールで、確かめた絵と違う動画を黙って書く（PR #649 の Codex P2）"""
+        from dataclasses import replace
+
+        from sashimono.compat.aviutl.snapshot import field_lua_kind
+        from sashimono.core.model import Project
+        from sashimono.core.model.timeline import Track, TrackKind
+        from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
+        from sashimono.engine.package.plan import drawn_script_kinds
+
+        helper = tmp_path / "helper.lua"
+        helper.write_text("return { alpha = 0.25 }\n", "utf-8")
+        shared(main="obj.draw()\n", roots=(tmp_path,))
+        body = 'obj.alpha = require("helper").alpha\n'
+        kind = field_lua_kind(body)
+        field = Effect(kind=SCRIPT_CONTROL_KIND, params={SCRIPT_SOURCE: body})
+
+        def alpha(catalog: ScriptCatalog | ScriptSnapshot) -> float:
+            stage = ScriptStage(catalog, screen=(8, 8))
+            try:
+                (draw,) = stage.run(
+                    Clip(timeline_start=0, duration=10),
+                    (field,),
+                    blank_image(4, 4),
+                    frame=0,
+                    fps=30.0,
+                )
+            finally:
+                stage.close()
+            return float(draw.alpha)
+
+        assert alpha(script_catalog()) == pytest.approx(0.25)
+        assert str(helper.resolve()) in snapshot_module._runs[kind].files
+        clip = Clip(timeline_start=0, duration=10, effects=(field,))
+        base = Project.create()
+        project = base.with_timeline(
+            replace(base.timeline, tracks=(Track(kind=TrackKind.VIDEO, clips=(clip,)),))
+        )
+        assert kind in drawn_script_kinds(project)
+        snapshot = take_snapshot(drawn_script_kinds(project))
+        assert not snapshot.differs_from_preview()
+        # 書き出しの途中で書き換えても、写しを取った時の中身で描く
+        helper.write_text("return { alpha = 0.75 }\n", "utf-8")
+        assert alpha(snapshot) == pytest.approx(0.25)
+        # 書き換えた後に写しを取り直すと、プレビューと違うので断る
+        assert take_snapshot([kind]).differs_from_preview()
+
+    def test_field_lua_keeps_reading_the_snapshot_on_later_frames(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog]
+    ) -> None:
+        """壊れると、欄の Lua のランタイムが走り終えて写しを外した後、同じ描く係の次のコマから
+        今のファイルのモジュールを読み、書き出しの途中の書き換えが絵に混ざる
+        （#666 の CodeRabbit）"""
+        from sashimono.compat.aviutl.snapshot import field_lua_kind
+        from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
+
+        helper = tmp_path / "helper.lua"
+        helper.write_text("return { alpha = 0.25 }\n", "utf-8")
+        shared(main="obj.draw()\n", roots=(tmp_path,))
+        body = 'obj.alpha = require("helper").alpha\n'
+        field = Effect(kind=SCRIPT_CONTROL_KIND, params={SCRIPT_SOURCE: body})
+        preview = ScriptStage(script_catalog(), screen=(8, 8))
+        try:
+            preview.run(
+                Clip(timeline_start=0, duration=10), (field,), blank_image(4, 4), frame=0, fps=30.0
+            )
+        finally:
+            preview.close()
+        snapshot = take_snapshot([field_lua_kind(body)])
+        assert not snapshot.differs_from_preview()
+        helper.write_text("return { alpha = 0.75 }\n", "utf-8")
+        stage = ScriptStage(snapshot, screen=(8, 8))
+        try:
+            seen = [
+                float(
+                    stage.run(
+                        Clip(timeline_start=0, duration=10),
+                        (field,),
+                        blank_image(4, 4),
+                        frame=frame,
+                        fps=30.0,
+                    )[0].alpha
+                )
+                for frame in range(3)
+            ]
+        finally:
+            stage.close()
+        assert seen == pytest.approx([0.25, 0.25, 0.25])
+
+    @pytest.mark.parametrize("held", [True, False])
+    def test_a_held_field_lua_does_not_stop_the_export(
+        self, tmp_path: Path, shared: Callable[..., ScriptCatalog], held: bool
+    ) -> None:
+        """壊れると、作品が止めていて描く側が走らせない欄の Lua まで書き出しの前の照らしに数え、
+        読むモジュールの書き換えだけで書き出しを断る 止めたままでは描き直しても記録を新しく
+        できない（#666 の CodeRabbit） 止めていない欄は今までどおり断る"""
+        from dataclasses import replace
+
+        from sashimono.compat.aviutl.catalog import field_lua_allowed, set_field_lua_allowed
+        from sashimono.core.model import Project
+        from sashimono.core.model.timeline import Track, TrackKind
+        from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
+        from sashimono.engine.encode.exporter import ExportError, export_snapshot
+
+        helper = tmp_path / "helper.lua"
+        helper.write_text("return { alpha = 0.25 }\n", "utf-8")
+        shared(main="obj.draw()\n", roots=(tmp_path,))
+        body = 'obj.alpha = require("helper").alpha\n'
+        field = Effect(kind=SCRIPT_CONTROL_KIND, params={SCRIPT_SOURCE: body})
+        # 前に許してプレビューで走らせた
+        stage = ScriptStage(script_catalog(), screen=(8, 8))
+        try:
+            stage.run(
+                Clip(timeline_start=0, duration=10), (field,), blank_image(4, 4), frame=0, fps=30.0
+            )
+        finally:
+            stage.close()
+        helper.write_text("return { alpha = 0.75 }\n", "utf-8")
+        clip = Clip(timeline_start=0, duration=10, effects=(field,))
+        base = Project.create()
+        project = replace(
+            base.with_timeline(
+                replace(base.timeline, tracks=(Track(kind=TrackKind.VIDEO, clips=(clip,)),))
+            ),
+            field_lua_held=held,
+        )
+        before = field_lua_allowed()
+        set_field_lua_allowed(False)
+        try:
+            if held:
+                export_snapshot(project)
+            else:
+                with pytest.raises(ExportError):
+                    export_snapshot(project)
+        finally:
+            set_field_lua_allowed(before)
+
     def test_a_fill_manner_that_is_not_a_word_is_saved(self) -> None:
         """壊れると、効き方の欄が文字でない（アニメーションの値・数の並び）作品を保存し直す時に
         hash できずに落ち、前は保存できた作品が保存できない"""
@@ -1061,7 +1201,7 @@ class TestTenthReview:
             base = Project.create()
             tracks = (Track(kind=TrackKind.VIDEO, clips=(clip,)),)
             project = base.with_timeline(replace(base.timeline, tracks=tracks))
-            assert project_to_dict(project)["version"] == FORMAT_VERSION == 11
+            assert project_to_dict(project)["version"] == FORMAT_VERSION == 10
 
     def test_the_range_check_leaves_scenes_and_groups_to_the_drawing(self) -> None:
         """壊れると、倍速のシーンで飛ばすコマだけにある台本や、当てる相手の無い所のグループ制御の
@@ -1429,8 +1569,19 @@ class TestADllThatCannotBeLoadedWhileExporting:
         """壊れると、プレビューで読めた DLL が書き出しで読めない時に値なしで描き続け、代わりの
         描き方で描ける台本はプレビューと違う絵を完成品として渡す"""
         snapshot = ScriptSnapshot({}, native_modules=True)
+        snapshot.loadable = {"台本": frozenset({str(tmp_path / "部品.mod2")})}
         assert self._load(tmp_path, monkeypatch, snapshot) is None
         assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
+
+    def test_a_dll_the_preview_never_tried_falls_back_while_exporting(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、プレビューせずに書き出す（CLI など）時に DLL を読めないだけで書き出しを断り、
+        Windows 専用の DLL を読めない macOS と Linux で、前は代わりの描き方で書き出せた作品が
+        書き出せない（PR #646 の講評）"""
+        snapshot = ScriptSnapshot({}, native_modules=True)
+        assert self._load(tmp_path, monkeypatch, snapshot) is None
+        assert snapshot.refused is None
 
     def test_a_dll_that_failed_in_the_preview_too_is_not_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1452,6 +1603,7 @@ class TestADllThatCannotBeLoadedWhileExporting:
         path = tmp_path / "部品.mod2"
         snapshot = ScriptSnapshot({}, native_modules=True)
         snapshot.unloadable = {"別の台本": frozenset({str(path)})}
+        snapshot.loadable = {"台本": frozenset({str(path)})}
         assert self._load(tmp_path, monkeypatch, snapshot, kind="台本") is None
         assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
 
@@ -1481,6 +1633,7 @@ class TestADllThatCannotBeLoadedWhileExporting:
         unloadable: dict[str, frozenset[str]],
         *,
         loads: bool,
+        loadable: dict[str, frozenset[str]] | None = None,
     ) -> tuple[ScriptSnapshot, Any, Any]:
         """台本 A が先に ``obj.module`` で読み（控えに残る）、続く台本 B が控えから受け取る"""
         path = tmp_path / "部品.mod2"
@@ -1499,6 +1652,7 @@ class TestADllThatCannotBeLoadedWhileExporting:
         monkeypatch.setattr(native, "enabled", lambda: True)
         snapshot = ScriptSnapshot({}, native_modules=True)
         snapshot.unloadable = unloadable
+        snapshot.loadable = loadable or {}
         runtime = LuaScriptRuntime(report=CompatibilityReport())
         runtime.use_snapshot(snapshot)
         runtime._folder = tmp_path
@@ -1517,10 +1671,22 @@ class TestADllThatCannotBeLoadedWhileExporting:
         """壊れると、プレビューで読めなかった台本 A が控えた値なしを、プレビューで読めた台本 B
         へも返し、B は書き出しだけ値なしの違う絵を完成品として渡す（PR #646 の 25f0c8f5 への
         CodeRabbit の指摘）"""
+        dll = frozenset({str((tmp_path / "部品.mod2").resolve())})
+        snapshot, first, second = self._through_cache(
+            tmp_path, monkeypatch, {"台本A": dll}, loads=False, loadable={"台本B": dll}
+        )
+        assert first is None and second is None
+        assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
+
+    def test_a_failure_kept_for_one_script_falls_back_for_one_the_preview_never_ran(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、プレビューで描いていない台本 B が控えから読めなかった DLL を受け取るだけで
+        書き出しを断り、DLL を読めない OS で代わりの描き方の書き出しが止まる（PR #646 の講評）"""
         failed = {"台本A": frozenset({str((tmp_path / "部品.mod2").resolve())})}
         snapshot, first, second = self._through_cache(tmp_path, monkeypatch, failed, loads=False)
         assert first is None and second is None
-        assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
+        assert snapshot.refused is None
 
     def test_a_table_kept_for_one_script_is_not_handed_to_one_that_failed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1548,10 +1714,21 @@ class TestADllThatCannotBeLoadedWhileExporting:
         """壊れると、プレビューで読めなかった DLL を台本を分けずにまとめ、別の台本の失敗で
         この台本の書き出しの失敗を通す"""
         failed = snapshot_module._Run(unloadable={"部品.mod2"})
-        snapshot = ScriptSnapshot({}, preview={"台本A": failed, "台本B": snapshot_module._Run()})
-        assert snapshot.unloadable_in_preview("台本A", Path("部品.mod2"))
-        assert not snapshot.unloadable_in_preview("台本B", Path("部品.mod2"))
-        assert pickle.loads(pickle.dumps(snapshot)).unloadable == snapshot.unloadable
+        loaded = snapshot_module._Run(loadable={"部品.mod2"})
+        snapshot = ScriptSnapshot(
+            {}, preview={"台本A": failed, "台本B": loaded, "台本C": snapshot_module._Run()}
+        )
+        dll = Path("部品.mod2")
+        assert snapshot.load_agrees("台本A", dll, loaded=False)
+        assert not snapshot.load_agrees("台本A", dll, loaded=True)
+        assert not snapshot.load_agrees("台本B", dll, loaded=False)
+        assert snapshot.load_agrees("台本B", dll, loaded=True)
+        # プレビューで読もうとしていない台本は、読めても読めなくても比べる相手が無い
+        assert snapshot.load_agrees("台本C", dll, loaded=False)
+        assert snapshot.load_agrees("台本C", dll, loaded=True)
+        copied = pickle.loads(pickle.dumps(snapshot))
+        assert copied.unloadable == snapshot.unloadable
+        assert copied.loadable == snapshot.loadable
 
 
 #: 中で DLL を読み、読めたかで値を変える Lua のモジュール（PR #646 の CodeRabbit の講評の例）
@@ -1577,6 +1754,7 @@ class TestADllInsideACachedLuaModule:
         name: str,
         source: str,
         unloadable: dict[str, frozenset[str]],
+        loadable: dict[str, frozenset[str]] | None = None,
     ) -> tuple[ScriptSnapshot, float, float | None]:
         """台本 A が先にモジュールを読み（控えに残る）、続く台本 B が控えから受け取る
 
@@ -1593,6 +1771,7 @@ class TestADllInsideACachedLuaModule:
         monkeypatch.setattr(native, "enabled", lambda: True)
         snapshot = ScriptSnapshot({}, native_modules=True)
         snapshot.unloadable = unloadable
+        snapshot.loadable = loadable or {}
         runtime = LuaScriptRuntime(report=CompatibilityReport())
         runtime.use_snapshot(snapshot)
         try:
@@ -1610,12 +1789,25 @@ class TestADllInsideACachedLuaModule:
     ) -> None:
         """壊れると、プレビューで DLL を読めなかった台本 A が控えたモジュールの値（0.9）を、
         プレビューでは DLL を読めて 0.5 で描いた台本 B へも返し、B は確かめていない絵を書き出す"""
-        dll = str((tmp_path / "部品.mod2").resolve())
+        dll = frozenset({str((tmp_path / "部品.mod2").resolve())})
         snapshot, first, second = self._two_scripts(
-            tmp_path, monkeypatch, name, source, {"台本A": frozenset({dll})}
+            tmp_path, monkeypatch, name, source, {"台本A": dll}, {"台本B": dll}
         )
         assert first == pytest.approx(0.9) and second is None
         assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
+
+    @pytest.mark.parametrize(("name", "source"), _LUA_ROUTES)
+    def test_a_module_kept_for_one_script_falls_back_for_one_the_preview_never_ran(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, source: str
+    ) -> None:
+        """壊れると、プレビューで描いていない台本 B が、DLL を読めずに控えたモジュールを受け取る
+        だけで書き出しを断り、DLL を読めない OS で書き出しが止まる（PR #646 の講評）"""
+        dll = frozenset({str((tmp_path / "部品.mod2").resolve())})
+        snapshot, first, second = self._two_scripts(
+            tmp_path, monkeypatch, name, source, {"台本A": dll}
+        )
+        assert first == pytest.approx(0.9) and second == pytest.approx(0.9)
+        assert snapshot.refused is None
 
     @pytest.mark.parametrize(("name", "source"), _LUA_ROUTES)
     def test_scripts_that_agree_on_the_dll_share_the_module(

@@ -184,6 +184,49 @@ def _obj(tmp_path: Path, *, normals: bool = True) -> Path:
     return path
 
 
+def _two_clear_squares(tmp_path: Path, *, near_first: bool) -> Path:
+    """半透明の 2 枚の四角を重ねた OBJ 手前（z=-0.2）の赤と奥（z=0.2）の青を、``near_first`` なら
+    手前から、そうでなければ奥から材質の順に書く
+    """
+    folder = tmp_path / ("手前から" if near_first else "奥から")
+    folder.mkdir()
+    (folder / "m.mtl").write_text(
+        "newmtl red\nKd 1 0 0\nd 0.5\nnewmtl blue\nKd 0 0 1\nd 0.5\n", encoding="utf-8"
+    )
+    near = (-0.2, "red")
+    far = (0.2, "blue")
+    lines = ["mtllib m.mtl", "vn 0 0 -1"]
+    for index, (z, material) in enumerate((near, far) if near_first else (far, near)):
+        lines += [f"v {x} {y} {z}" for x, y in ((-0.3, -0.3), (0.3, -0.3), (0.3, 0.3), (-0.3, 0.3))]
+        first = index * 4
+        lines += [f"usemtl {material}", "f " + " ".join(f"{first + k}//1" for k in (1, 2, 3, 4))]
+    path = folder / "重ね.obj"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_clear_faces_of_one_model_overlap_in_depth_order(
+    gl_context: OffscreenGLContext, tmp_path: Path
+) -> None:
+    """同じモデルの中の半透明の面は、材質の並びに依らず奥から手前へ重なる（#654 の Codex P2）
+
+    材質の順に描くと、奥の面を後に書いた材質だけが手前の面に重なり、ファイルの書き方で色が変わる
+    """
+    seen = [
+        _render(
+            gl_context, (), _camera(), _model_clip(_two_clear_squares(tmp_path, near_first=first))
+        )
+        for first in (True, False)
+    ]
+    near_first, far_first = (np.asarray(_at(picture, 160, 90)) for picture in seen)
+    # 両方の色が混ざって見える（片方が隠れていない）
+    assert near_first[0] > 40 and near_first[2] > 40
+    # 手前の赤が上に重なる 奥の青を後に重ねる逆の順でも、どちらの書き方でも同じ絵になり、上の
+    # 突き合わせだけでは見落とす（#666 の CodeRabbit）
+    assert near_first[0] > near_first[2]
+    assert np.abs(near_first - far_first).max() <= 2
+
+
 def _model_clip(path: Path) -> Clip:
     source = GeneratedSource(kind=MODEL.kind, params={**MODEL.default_params(), "file": str(path)})
     return _placed(Clip(timeline_start=0, duration=10, source=source))
