@@ -678,7 +678,8 @@ def _copy_into(origin: Path, held: Folder, name: str, copied: CopiedOut | None) 
             number = writer.fileno()
             like = _permission_source(copied, reader, read)
             os.utime(number, ns=times)
-            os.fchmod(number, placed_mode(like, os.fstat(number)))
+            # 棚の決まり（棚の既定の ACL のマスク・読めない棚は持ち主だけ）も通す
+            os.fchmod(number, held.inherited_mode(placed_mode(like, os.fstat(number))))
             return
     # Windows の権限は読むだけの印しか無い 使い捨ての写しから取るとき（``copied``）は付けると
     # 控えを片付けられなくなるので時刻だけ 作品から直に取るときは今までどおり写す 押さえた棚は
@@ -947,7 +948,10 @@ def _place_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) 
             opened = os.fstat(reader.fileno())
             if not stat.S_ISREG(opened.st_mode) or _digest_from(reader) != copied.digest:
                 raise OSError(f"控えに写した物が写した中身と合わない: {folder / temporary}")
-            wanted = placed_mode(copied, opened)
+            # 棚の決まり（棚の既定の ACL のマスク・読めない棚は持ち主だけ）も通す 通さずに付けると、
+            # 置いた後の付け直しで、棚のマスクで効いていなかった許しや、棚が拒んだ人の読みが効く
+            # （#654 の CodeRabbit）
+            wanted = held.inherited_mode(placed_mode(copied, opened))
             placed = _place_named(held, folder, temporary, (opened.st_dev, opened.st_ino), wanted)
             try:
                 # 棚の許しを当て直した時は同じ数字を付け終えている 付け直しても変わらない
@@ -1021,7 +1025,7 @@ def _same_digest_as_newest(held: Folder, copied: CopiedOut) -> str | None:
             opened = os.fstat(reader.fileno())
             if not stat.S_ISREG(opened.st_mode) or _is_reparse_point(opened):
                 return None
-            if not _same_permissions(opened, copied, reader, opened, reader):
+            if not _same_permissions(held, opened, copied, reader, opened, reader):
                 return None
             if not _access_like_new(held, reader):
                 return None
@@ -1188,7 +1192,7 @@ def _same_as_newest(held: Folder, origin: Path, copied: CopiedOut | None = None)
             read = os.fstat(source.fileno())
             if opened.st_size != read.st_size:
                 return None
-            if not _same_permissions(opened, copied, source, read, reader):
+            if not _same_permissions(held, opened, copied, source, read, reader):
                 return None
             # 棚の受け継がせる許しも新しく置くなら付く物と同じか 前の作り方の控え（許しを受け
             # 継がない物）を使い回すと、戻す人が読めないまま残る（#654 の CodeRabbit の講評）
@@ -1201,6 +1205,7 @@ def _same_as_newest(held: Folder, origin: Path, copied: CopiedOut | None = None)
 
 
 def _same_permissions(
+    shelf: Folder,
     kept: os.stat_result,
     copied: CopiedOut | None,
     source: BinaryIO,
@@ -1219,7 +1224,7 @@ def _same_permissions(
         return (kept.st_mode & stat.S_IWRITE) == (read.st_mode & stat.S_IWRITE)
     if kept.st_uid != os.geteuid():
         return False
-    wanted = placed_mode(_permission_source(copied, source, read), kept)
+    wanted = shelf.inherited_mode(placed_mode(_permission_source(copied, source, read), kept))
     return stat.S_IMODE(kept.st_mode) == wanted
 
 

@@ -204,6 +204,15 @@ class Folder:
             self._handle, str(self.path), source, target, expected, mode, STOP_BEFORE_PLACING
         )
 
+    def inherited_mode(self, mode: int) -> int:
+        """権限の数字 ``mode`` の物をこのフォルダに今新しく置くと付く数字
+        （:func:`sashimono.native.safe_io_inherited_mode`）
+
+        置く所と使い回す控えの照らしは、どちらもこの数字を使う 片方だけが棚の決まりを通すと、
+        置いた後に広い数字で付け直すか、使い回せる控えを違う物と見て毎回作り直す
+        """
+        return native.safe_io_inherited_mode(self._handle, str(self.path), mode)
+
     def access_like_new(self, reader: BinaryIO) -> bool:
         """開いたファイル ``reader`` の許しが、このフォルダに今新しく置くなら付く物と同じか
 

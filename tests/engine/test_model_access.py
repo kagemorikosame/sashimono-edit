@@ -261,6 +261,67 @@ def test_the_renderer_store_does_not_ask_about_a_model_after_its_scope_is_taken_
         set_scope_source(None)
 
 
+def test_an_export_child_is_stopped_when_the_scope_is_narrowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """書き出しの子は始めた時の範囲の写しで描く 途中で外の AI に使わせる場所を狭めたら、子を止めて
+    理由を出し、書いた物を置かない 止めないと、取り消した後のコマにも取り消した場所の素材が入る
+    （#654 の CodeRabbit の講評）
+    """
+    from dataclasses import replace
+
+    from sashimono.core.model import (
+        Clip,
+        GeneratedSource,
+        Project,
+        ProjectSettings,
+        Track,
+        TrackKind,
+    )
+    from sashimono.core.timebase import FrameRate
+    from sashimono.effects.sources import MODEL
+    from sashimono.engine.encode import export_job
+    from sashimono.engine.encode.exporter import ExportError, ExportSettings
+
+    shared = tmp_path / "共有"
+    shared.mkdir()
+    (shared / "a.mtl").write_text("newmtl red\nKd 1 0 0\n", encoding="utf-8")
+    obj = shared / "形.obj"
+    obj.write_text(f"mtllib a.mtl\n{_TRIANGLE}usemtl red\nf 1 2 3\n", encoding="utf-8")
+    params = {**MODEL.default_params(), "file": str(obj), "outside_ai": True}
+    clip = Clip(timeline_start=0, duration=30, source=GeneratedSource(MODEL.kind, params))
+    project = Project.create(ProjectSettings(width=64, height=36, frame_rate=FrameRate(30)))
+    track = Track(kind=TrackKind.VIDEO, name="映像 1", clips=(clip,))
+    project = replace(project, timeline=replace(project.timeline, tracks=(track,)))
+    current = [ModelScope(folders=((str(shared), "効果音"),), ai_categories=("効果音",))]
+    asked: list[bool] = []
+
+    def fake(_job: object, kwargs: dict[str, Any], **options: Any) -> export_job.ExportOutcome:
+        stop = options["should_cancel"]
+        asked.append(bool(stop and stop()))
+        # 書き出しの途中で、本人が素材ライブラリの分類を AI に使わせない物へ替えた
+        current[0] = ModelScope(project_folder=str(tmp_path / "作品"))
+        stopped = bool(stop and stop())
+        asked.append(stopped)
+        written = kwargs["settings"].path
+        written.write_bytes(b"made")
+        return export_job.ExportOutcome(path=str(written), notes=(), cancelled=stopped)
+
+    monkeypatch.setattr(export_job, "run_in_process", fake)
+    target = tmp_path / "出力.mp4"
+    set_scope_source(lambda: current[0])
+    try:
+        with pytest.raises(ExportError, match="狭まった"):
+            export_job.export_anywhere(
+                project, ExportSettings(path=target, video_codec="libx264"), separate_process=True
+            )
+    finally:
+        set_scope_source(None)
+    assert asked == [False, True]
+    assert not target.exists()
+    assert not [path for path in tmp_path.iterdir() if path.name.startswith("出力")]
+
+
 def test_the_export_child_gets_the_scope(tmp_path: Path) -> None:
     """書き出しの子は画面を持たない 範囲を渡さないと、プレビューで色の付いた外の AI のモデルが
     書き出しでだけ灰色になる

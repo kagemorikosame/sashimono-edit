@@ -785,8 +785,10 @@ mod os {
             rename_new(folder, &from, folder, &to)?;
             return Ok(false);
         };
+        // 数字は棚の決まりを通す（棚のマスクとの重なり・棚を読めない時は持ち主だけ
+        // [`inherited_mode`]） 呼ぶ側も置いた後に同じ数字を付ける
         #[allow(clippy::unnecessary_cast)] // mode_t の幅は OS ごとに違う
-        let wanted = mode.unwrap_or((found.st_mode as u32) & 0o7777);
+        let wanted = access.mode_for(mode.unwrap_or((found.st_mode as u32) & 0o7777));
         // 棚の許しは仮の名のうちに当てる 完成の名前へ移した後に当てると、その間に止まった時に
         // 戻す人が読めない控えが世代として残る（#654 の CodeRabbit の講評） 当てるのは照らし
         // 終えた中身（完成の世代と同じ物）なので、仮の名のうちに読める人は完成の名前でも読める
@@ -820,6 +822,19 @@ mod os {
         Ok(true)
     }
 
+    /// 権限の数字 `mode` の物を棚 `handle` に今新しく置くと付く数字
+    ///
+    /// Linux の棚の既定の ACL にマスクがあれば、グループの分はそのマスクとの重なり 数字の
+    /// グループの分は ACL のマスクなので、置き換えで当てると、棚のマスクで効いていなかった
+    /// 名前付きの許しまで効く（#654 の CodeRabbit の講評） カーネルが作る時も既定のマスクと作る時の
+    /// 数字の重なりにする 棚の既定の ACL を読めない時は持ち主だけ（0600 まで） 棚に受け継がせる
+    /// 許しが無い・ほかの OS は `mode` のまま 置く所と使い回す控えの照らしが同じ数字を使う
+    pub fn inherited_mode(handle: Handle, mode: u32) -> io::Result<u32> {
+        let folder = descriptor(handle)?;
+        let mode = mode & 0o7777;
+        Ok(inherited_access(folder)?.map_or(mode, |access| access.mode_for(mode)))
+    }
+
     /// 開いたファイル `opened` の許しが、棚 `handle` に今新しく置くなら付く物と同じか
     ///
     /// 名前付きの項目（Linux は名前付きの利用者とグループと、マスクがある時の持ち主のグループの
@@ -836,9 +851,12 @@ mod os {
         Ok(named_entries(opened)? == wanted.map(|access| access.named(mode)).unwrap_or_default())
     }
 
-    /// 棚が中の物へ受け継がせる許し
+    /// 棚が中の物へ受け継がせる許し `unreadable` は棚の既定の ACL を読めなかった時（中身は空）
     #[cfg(target_os = "linux")]
-    struct Inherited(Vec<u8>);
+    struct Inherited {
+        value: Vec<u8>,
+        unreadable: bool,
+    }
 
     /// POSIX ACL の拡張属性の頭（版 2）と、1 つの項目（種類・許し・利用者かグループの番号）の大きさ
     #[cfg(target_os = "linux")]
@@ -864,7 +882,12 @@ mod os {
         /// 当てる 棚の既定の ACL のまま当ててから数字を付けると、その間は既定の ACL の広い許しで
         /// 一時の物を読める（#654 の CodeRabbit）
         fn apply(&self, opened: libc::c_int, mode: u32) -> io::Result<()> {
-            let mut value = self.0.clone();
+            if self.unreadable {
+                // 当てる ACL が無い 数字（持ち主だけ [`Inherited::mode_for`]）は呼ぶ側が付ける
+                return Ok(());
+            }
+            let mode = self.mode_for(mode);
+            let mut value = self.value.clone();
             let masked = entries(&value).iter().any(|(tag, _, _)| *tag == ACL_MASK);
             for entry in value[ACL_HEAD..].as_chunks_mut::<ACL_ENTRY>().0 {
                 let tag = u16::from_le_bytes([entry[0], entry[1]]);
@@ -888,12 +911,35 @@ mod os {
             .map(drop)
         }
 
-        /// 権限の数字 `mode` で新しく置いた時に付く、比べる項目 マスクは数字のグループの分になる
+        /// 権限の数字 `mode` で新しく置いた時に付く、比べる項目 マスクは数字のグループの分
+        /// （棚のマスクと重ねた物）になる
         fn named(&self, mode: u32) -> Vec<(u16, u16, u32)> {
+            if self.unreadable {
+                return Vec::new();
+            }
             compared(
-                entries(&self.0),
-                Some(u16::try_from((mode >> 3) & 0o7).unwrap_or(0)),
+                entries(&self.value),
+                Some(u16::try_from((self.mode_for(mode) >> 3) & 0o7).unwrap_or(0)),
             )
+        }
+
+        /// 新しく置く物の権限の数字（[`inherited_mode`]） 棚の既定の ACL を読めなければ持ち主
+        /// だけ 読めない棚の既定の ACL（拒む項目を含みうる）を当てられないのに、元の作品の数字で
+        /// グループやほかの人へ渡すと、棚が拒んだ人まで控えを読める（#654 の CodeRabbit の指摘）
+        /// マスクがあれば、グループの分は棚のマスクと重ねる 名前付きの項目があればマスクは必ず
+        /// ある（無い ACL はカーネルが受けない）ので、マスクの無い時は数字のまま
+        fn mode_for(&self, mode: u32) -> u32 {
+            if self.unreadable {
+                return mode & 0o600;
+            }
+            let limit = entries(&self.value)
+                .iter()
+                .find(|(tag, _, _)| *tag == ACL_MASK)
+                .map(|(_, allowed, _)| u32::from(*allowed));
+            match limit {
+                Some(limit) => (mode & !0o070) | (((mode >> 3) & limit & 0o7) << 3),
+                None => mode,
+            }
         }
     }
 
@@ -1005,7 +1051,11 @@ mod os {
                 if opened < 0 {
                     let error = io::Error::last_os_error();
                     if error.raw_os_error() == Some(libc::EACCES) {
-                        return Ok(None);
+                        // 置くのは続けるが、持ち主だけにする（[`Inherited::mode_for`]）
+                        return Ok(Some(Inherited {
+                            value: Vec::new(),
+                            unreadable: true,
+                        }));
                     }
                     return Err(error);
                 }
@@ -1037,7 +1087,10 @@ mod os {
                 entry[2..4].copy_from_slice(&allowed.to_le_bytes());
             }
         }
-        Ok(Some(Inherited(value)))
+        Ok(Some(Inherited {
+            value,
+            unreadable: false,
+        }))
     }
 
     #[cfg(target_os = "linux")]
@@ -1104,6 +1157,11 @@ mod os {
 
         fn named(&self, _mode: u32) -> Vec<String> {
             text_of(self.0)
+        }
+
+        /// macOS の ACL は権限の数字と別に効くので、数字はそのまま
+        fn mode_for(&self, mode: u32) -> u32 {
+            mode
         }
     }
 
@@ -1228,6 +1286,10 @@ mod os {
 
         fn named(&self, _mode: u32) -> Vec<u8> {
             Vec::new()
+        }
+
+        fn mode_for(&self, mode: u32) -> u32 {
+            mode
         }
     }
 
@@ -2477,6 +2539,11 @@ mod os {
         result.map(|()| true)
     }
 
+    /// Windows は権限の数字を付けないので、そのまま
+    pub fn inherited_mode(_handle: Handle, mode: u32) -> io::Result<u32> {
+        Ok(mode)
+    }
+
     /// Windows の受け継ぎは [`read_access`] の DACL で比べるので、ここではいつも真
     pub fn access_like_new(_handle: Handle, _opened: isize) -> io::Result<bool> {
         Ok(true)
@@ -3288,6 +3355,19 @@ fn safe_io_place_inherited(
     .map_err(|error| os_error(error, &folder.join(&source)))
 }
 
+/// 権限の数字 `mode` の物を棚に今新しく置くと付く数字（Linux の棚の既定の ACL のマスクとの重なり
+/// 読めない棚では持ち主だけ ほかはそのまま） 置く所と使い回す控えの照らしで同じ数字を使うため
+#[pyfunction]
+fn safe_io_inherited_mode(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    mode: u32,
+) -> PyResult<u32> {
+    py.detach(|| os::inherited_mode(handle, mode))
+        .map_err(|error| os_error(error, &folder))
+}
+
 /// 開いたファイル（記述子）の許しが、棚に今新しく置くなら付く物と同じか（Linux と macOS
 /// Windows はいつも真） 使い回す控えが、棚の受け継がせる許しを持たないまま残らないようにするため
 #[pyfunction]
@@ -3425,6 +3505,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_default_access, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_has_acl, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_access_like_new, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_inherited_mode, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_create_private, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_remove_shelter, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_remove_empty_folder, module)?)?;

@@ -34,7 +34,7 @@ from sashimono.compat.aviutl.catalog import (
 )
 from sashimono.compat.aviutl.report import NO_RECORDS, ReportRecords, global_report
 from sashimono.compat.aviutl.snapshot import ScriptSnapshot
-from sashimono.core.i18n import fill_later
+from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import Project
 from sashimono.core.model_scope import ModelScope, scope_now, set_scope_source
 from sashimono.engine.encode import exporter
@@ -250,6 +250,59 @@ def _discard(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
+#: 書き出しの途中で外の AI に使わせる場所が狭まり、子の書き出しを止めた時の文
+SCOPE_NARROWED_MESSAGE = tr_later(
+    "書き出しの途中で外の AI に使わせる場所が狭まったので、書き出しを止めた"
+    " 狭めた後の場所で、もう一度書き出してください"
+)
+
+
+def _scope_watch(project: Project, started: ModelScope) -> Callable[[], bool]:
+    """書き出しの子が始めた時の範囲 ``started`` で、今の範囲なら読まない外の AI のモデルの素材を
+    読むようになったら真を返す物
+
+    子は別のプロセスで、範囲は始めた時の写しを持つ 走っている子へ範囲を送り直す道（子と親の
+    管）は進み具合と取り消しの印だけを運ぶ作りで、描いている途中の子が受け取れる所が無い 送り
+    直す道を足すより、狭まった時に止めて理由を出す方が、取り消した後のコマに素材が入らない事を
+    確かに守れる（#654 の CodeRabbit の講評） 外の AI のモデルを使わない作品は見ない 範囲が
+    変わった時だけ確かめる（取り消しの見張りは何度も呼ばれる） 広がっただけなら止めない
+    """
+    from sashimono.engine.package.plan import model_files_used
+    from sashimono.engine.shapes3d import authorize_model_file, model_dependencies
+
+    # 子が読む物（始めた範囲で断らない物）は始めた時に決めておく 狭まった後に始めた範囲で
+    # 確かめ直すと、親が取り消された場所を開く
+    before = {
+        path: frozenset(model_dependencies(path, started))
+        for path in (
+            Path(value) for value, origins in model_files_used(project).items() if True in origins
+        )
+        if authorize_model_file(path, "model", scope=started) is not None
+    }
+    if not before:
+        return lambda: False
+    seen = started
+    narrowed = False
+
+    def reads_less(path: Path, refused: frozenset[Path], now: ModelScope) -> bool:
+        if authorize_model_file(path, "model", scope=now) is None:
+            return True
+        return not set(model_dependencies(path, now)) <= refused
+
+    def watch() -> bool:
+        nonlocal seen, narrowed
+        if narrowed:
+            return True
+        now = scope_now()
+        if now == seen:
+            return False
+        seen = now
+        narrowed = any(reads_less(path, refused, now) for path, refused in before.items())
+        return narrowed
+
+    return watch
+
+
 def export_anywhere(
     project: Project,
     settings: ExportSettings,
@@ -297,17 +350,30 @@ def export_anywhere(
         # 後片付けが走らないので、直に書くと途中で切れた動画が利用者の選んだ場所に残る 親が
         # 仮の名前を決めて子に書かせ、終わったときだけ置き換える 子が落ちても親が消せる
         scratch = scratch_beside(target)
+        runtime = AviUtlRuntime.capture(scripts)
+        # 外の AI に使わせる場所が書き出しの途中で狭まったら子を止める（:func:`_scope_watch`）
+        # 同じプロセスで書く時は、描くたびに今の範囲を引くので要らない
+        watch = _scope_watch(project, runtime.model_scope)
+        narrowed = False
+
+        def stop() -> bool:
+            nonlocal narrowed
+            if watch():
+                narrowed = True
+                return True
+            return should_cancel is not None and should_cancel()
+
         try:
             outcome = run_in_process(
                 export_job,
                 {
                     "project": project,
                     "settings": dataclasses.replace(settings, path=scratch),
-                    "runtime": AviUtlRuntime.capture(scripts),
+                    "runtime": runtime,
                     "probes": probes,
                 },
                 progress=progress,
-                should_cancel=should_cancel,
+                should_cancel=stop,
                 name="sashimono-export",
             )
         except WorkerUnavailableError as exc:
@@ -331,6 +397,10 @@ def export_anywhere(
             if outcome is not None:
                 # 成否より先に足し込む 失敗した書き出しこそ、どの効果で躓いたかを見たい
                 global_report.merge(outcome.records)
+            if narrowed:
+                # 止めた後に書き終えて返ってきても置かない 狭まる前の範囲で描いたコマを含みうる
+                _discard(scratch)
+                raise ExportError(SCOPE_NARROWED_MESSAGE)
             if outcome is None or outcome.cancelled:
                 _discard(scratch)
                 # 取り消した 同じプロセスで書いたときと同じ文で返す（呼ぶ側は中止の印で見分ける）

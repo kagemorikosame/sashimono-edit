@@ -140,6 +140,26 @@ with folder_pin.folder_of(shelf, steady=True) as held:
 assert (shelf / final).read_bytes() == b"data"
 """
 
+#: /proc を覆った中で、棚の既定の ACL を読めない棚（0300）へ控えを置く 置く数字は棚の決まりを通す
+_PLACE_PRIVATELY = """
+import os
+import sys
+from pathlib import Path
+
+from sashimono.core.io import folder_pin
+
+assert not os.path.exists("/proc/self/fd"), "/proc が見えている"
+shelf = Path(sys.argv[1])
+temporary, final = ".控え.sme.copying", "控え.sme"
+with folder_pin.folder_of(shelf, steady=True) as held:
+    wanted = held.inherited_mode(0o644)
+    assert wanted == 0o600, oct(wanted)
+    with held.create_unshared(temporary, temporary + ".private") as writer:
+        writer.write(b"data")
+    found = held.stat(temporary)
+    held.place_inherited(temporary, final, (found.device, found.inode), 0o644)
+"""
+
 #: /proc を覆った中で、見た後に別のフォルダへ差し替えた仮のフォルダの権限を整えようとする
 _NARROW_A_SWAPPED_SHELTER = """
 import os
@@ -1045,11 +1065,79 @@ class TestTheBackups:
     def test_a_shelter_swapped_after_being_seen_is_left_alone_where_proc_cannot_be_seen(
         self, tmp_path: Path
     ) -> None:
-        # /proc が見えない時に開き直す道も、見た身元と違う実体なら当てずに断る 壊れると、見た後に
-        # 名前を自分の別のフォルダへ替えられた時、その権限を変えてしまう
+        # /proc が見えない所で、見た身元の仮のフォルダは開き直して整え、見た後に名前を自分の別の
+        # フォルダへ替えた物は断って権限を変えない 確かめているのは、始めの身元の照らしで断る事と
+        # 開き直す道が普通に通る事まで 照らしてから開き直すまでの間の差し替えは外からは決まった
+        # 順で作れないので、開き直した後の照らしはここでは見ていない（#654 の CodeRabbit）
         if not sys.platform.startswith("linux"):
             pytest.skip("Linux の /proc の話")
         _run_without_proc(tmp_path, _NARROW_A_SWAPPED_SHELTER, str(tmp_path / "置き場"))
+
+    def test_a_backup_on_a_shelf_whose_access_cannot_be_read_is_kept_private_on_linux(
+        self, tmp_path: Path
+    ) -> None:
+        # /proc が見えず、一覧を読めない棚（0300）では棚の既定の ACL を読めない 置くのは続けるが、
+        # 控えは持ち主だけ（0600）にする 元の作品の数字（0644 など）で置くと、棚の既定の ACL が
+        # 拒んだ人まで控えを読める（#654 の CodeRabbit の指摘）
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の /proc の話")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        _lending_to_nobody(shelf)
+        shelf.chmod(0o300)
+        try:
+            _run_without_proc(tmp_path, _PLACE_PRIVATELY, str(shelf))
+            assert (shelf / "控え.sme").read_bytes() == b"data"
+            assert stat.S_IMODE((shelf / "控え.sme").stat().st_mode) == 0o600
+        finally:
+            shelf.chmod(0o700)
+
+    def test_a_backup_does_not_pass_the_mask_of_the_shelf_on_linux(self, tmp_path: Path) -> None:
+        # 棚の既定の ACL のマスクで効いていない名前付きの許しは、控えでも効かせない 元の作品の
+        # グループの分をマスクへ置き換えで当てると、棚が r-- に絞った人が控えを書き換えられる
+        # （#654 の CodeRabbit の講評）
+        import struct
+
+        from sashimono.core.io import folder_pin
+
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Linux の ACL の話")
+        import pwd
+
+        try:
+            nobody = pwd.getpwnam("nobody").pw_uid
+        except KeyError:
+            pytest.skip("nobody の利用者が無い")
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        # 持ち主 rwx・nobody rw-・グループ r--・マスク r--・ほかの人 ---
+        undefined = 0xFFFFFFFF
+        entries = [(0x01, 7, undefined), (0x02, 6, nobody), (0x04, 4, undefined)]
+        entries += [(0x10, 4, undefined), (0x20, 0, undefined)]
+        value = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+        try:
+            os.setxattr(shelf, "system.posix_acl_default", value)
+        except OSError as exc:
+            pytest.skip(f"既定の ACL を付けられない: {exc}")
+        temporary, final = ".控え.sme.copying", "控え.sme"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            # 元の作品のグループは書ける（0664） 棚のマスクと重ねると r--
+            wanted = held.inherited_mode(0o664)
+            assert wanted == 0o644
+            with held.create_unshared(temporary, temporary + ".private") as writer:
+                writer.write(b"data")
+            found = held.stat(temporary)
+            assert held.place_inherited(temporary, final, (found.device, found.inode), 0o664)
+        placed = os.getxattr(shelf / final, "system.posix_acl_access")
+        items = [
+            struct.unpack_from("<HHI", placed, 4 + 8 * index)
+            for index in range((len(placed) - 4) // 8)
+        ]
+        mask = next(allowed for tag, allowed, _id in items if tag == 0x10)
+        named = next(allowed for tag, allowed, uid in items if tag == 0x02 and uid == nobody)
+        # nobody の効く許しは r-- を越えない
+        assert named & mask & 0o2 == 0
+        assert stat.S_IMODE((shelf / final).stat().st_mode) == 0o644
 
     def test_a_backup_is_placed_on_a_shelf_that_cannot_be_listed_on_linux(
         self, tmp_path: Path

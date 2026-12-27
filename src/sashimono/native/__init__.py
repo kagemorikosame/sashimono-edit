@@ -49,6 +49,7 @@ __all__ = [
     "safe_io_folder_real_path",
     "safe_io_has_acl",
     "safe_io_hold_problem",
+    "safe_io_inherited_mode",
     "safe_io_lends_files",
     "safe_io_list",
     "safe_io_lock_abandon",
@@ -419,6 +420,17 @@ def safe_io_place_inherited(
     return _ext.safe_io_place_inherited(
         handle, folder, source, target, expected, mode, stop_before_placing
     )
+
+
+def safe_io_inherited_mode(handle: int, folder: str, mode: int) -> int:
+    """権限の数字 ``mode`` の物を棚 ``handle`` に今新しく置くと付く数字
+
+    Linux の棚の既定の ACL にマスクがあれば、グループの分はそのマスクとの重なり 棚の既定の ACL を
+    読めなければ持ち主だけ 受け継がせる許しの無い棚とほかの OS は ``mode`` のまま
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_inherited_mode(handle, folder, mode)
 
 
 def safe_io_access_like_new(handle: int, descriptor: int) -> bool:
