@@ -210,6 +210,30 @@ def test_a_plain_number_is_clamped_before_it_is_judged() -> None:
     assert animated.to_dict()["version"] == PRESET_VERSION
 
 
+def test_a_plain_number_is_put_right_before_the_size_limit() -> None:
+    # 壊れると、素の ``amount: -2e30``（描く側は範囲の下の 0 に収める）や大きな整数の三角形の数
+    # （描く側は上限の 100 に収める）を、既定へ戻る大きさとして外して前の版で書き、0.2.9 が欄を
+    # 捨てた違う絵になる（#666 の CodeRabbit の 2 回目）
+    def written(name: str, value: Any) -> dict[str, Any]:
+        return effect_to_json(Effect(kind="mesh_deform", params={name: value}))
+
+    assert uses_newer(written("amount", -2 * 10**30))
+    assert uses_newer(written("triangles", 10**40))
+    # 壊れた数は描く側も既定へ戻す
+    assert not uses_newer(written("amount", float("nan")))
+
+
+def test_an_animated_value_in_a_whole_number_field_is_the_default() -> None:
+    # 壊れると、描く側（ValueSpec）が受け付けずに既定の 0 へ戻すアニメーションの値を、既定と違う
+    # 値として新しい版で書き、0.2.9 と同じ絵の作品を開けなくする 素の整数は今までどおり数える
+    # （#666 の CodeRabbit の 2 回目）
+    from sashimono.core.model import AnimatedValue
+
+    animated = effect_to_json(Effect(kind="mesh_deform", params={"triangles": AnimatedValue(1.0)}))
+    assert not uses_newer(animated)
+    assert uses_newer(effect_to_json(Effect(kind="mesh_deform", params={"triangles": 1})))
+
+
 def test_values_between_keys_are_judged() -> None:
     # 壊れると、``2e30`` から ``-2e30`` へ動くキーを、どちらも既定へ戻る大きさとして外し、間の
     # コマで 0 になる量を数え落として 0.2.9 へ違う絵を届ける（#666 の CodeRabbit）

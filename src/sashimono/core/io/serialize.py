@@ -1481,16 +1481,21 @@ def _differs_from(
 def _number_differs(raw: object, plain: float, limits: tuple[float, float, bool] | None) -> bool:
     """数の欄の書いた値 ``raw`` が、前の本体と同じ絵になる ``plain`` と違う絵を描くか
 
-    描く側が既定へ戻す値（無限・GPU の float に収まらない大きさ ``TrackSpec.scaled_at``）は
-    既定と同じ絵 版を上げると前の版で同じ絵を開けなくなる
-    素の数は描く側（``TrackSpec.coerce`` ``ValueSpec.coerce``）が欄の範囲へ収めるので、収めて
-    から比べる 収めずに比べると、``amount: 150``（描く側は 100 で前と同じ絵）を新しい版で書き、
-    前の版で開けなくする（#666 の CodeRabbit） アニメーションの値（``{"static"}``）は描く側が
-    収めないので、そのまま比べる
+    素の数は描く側（``TrackSpec.coerce`` ``ValueSpec.coerce``）と同じ順で直してから比べる
+    （:func:`_plain_number`） 直す前に既定へ戻る大きさで外すと、``amount: -2e30``（描く側は範囲の
+    下の 0 に収める）を既定と同じと見て前の版で書く（#666 の CodeRabbit の 2 回目）
+    アニメーションの値（``{"static"}``）は、整数の欄（``ValueSpec``）では描く側が受け付けずに既定へ
+    戻すので数えない 数の欄では描く側が範囲へ収めないので、既定へ戻す大きさ（無限・GPU の float に
+    収まらない ``TrackSpec.scaled_at``）だけを外して比べる
     キーの値が違えば、キーの間に既定と違う値が必ず出る（``2e30`` から ``-2e30`` へ動くと間で 0 を
-    通る） キーの値だけを見て、既定へ戻る大きさのキーを外すと、間の値を数え落とす
-    （#666 の CodeRabbit） 値が 1 つにそろったキーは、曲線によらず間もその値なので静止と同じに見る
+    通る） 既定へ戻る大きさのキーを外すと、間の値を数え落とす（#666 の CodeRabbit） 値が 1 つに
+    そろったキーは、曲線によらず間もその値なので静止と同じに見る
     """
+    if isinstance(raw, bool | int | float):
+        value = _plain_number(raw, limits)
+        return value is not None and value != plain
+    if limits is not None and limits[2]:
+        return False
     numbers = _json_number(raw)
     if not numbers:
         return False
@@ -1499,12 +1504,35 @@ def _number_differs(raw: object, plain: float, limits: tuple[float, float, bool]
     (value,) = set(numbers)
     if not math.isfinite(value) or abs(value) > _GPU_FLOAT_LIMIT:
         return False
-    if limits is not None and isinstance(raw, bool | int | float):
-        low, high, whole = limits
-        if whole:
-            value = float(int(value))
-        value = min(max(value, low), high)
     return value != plain
+
+
+def _plain_number(
+    raw: bool | int | float, limits: tuple[float, float, bool] | None
+) -> float | None:
+    """素の数 ``raw`` を描く側が使う数へ直す 既定へ戻る時は ``None``
+
+    整数の欄（``ValueSpec.coerce``）は整数へ切り捨ててから範囲へ収める 数の欄
+    （``TrackSpec.coerce`` と ``scaled_at``）は float へ直して範囲へ収め、壊れた数と GPU の float に
+    収まらない大きさを既定へ戻す 範囲の分からない欄は収めずに同じく見る
+    """
+    if limits is not None and limits[2]:
+        low, high, _whole = limits
+        try:
+            whole = int(raw)
+        except (OverflowError, ValueError):
+            return None
+        return float(min(max(whole, low), high))
+    try:
+        number = float(raw)
+    except OverflowError:
+        return None
+    if limits is not None:
+        low, high, _whole = limits
+        number = min(max(number, low), high)
+    if not math.isfinite(number) or abs(number) > _GPU_FLOAT_LIMIT:
+        return None
+    return number
 
 
 #: :data:`NEWER_PARAMS` の数の欄の範囲（下・上・整数へ切り捨てるか） 素の数は描く側が収めるので
