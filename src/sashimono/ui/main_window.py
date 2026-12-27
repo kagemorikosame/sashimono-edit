@@ -659,10 +659,9 @@ class MainWindow(QMainWindow):
         #: 画面が文書に追い付く頼みを積んだか（:meth:`_on_document_moved`）
         self._catch_up_queued = False
         #: 段の中で作品を差し替える前の作品と場所と保存の印（:meth:`_keep_before_replace`）
-        #: （段の番号, 段の始めの作品, 場所, 保存した作品, 退避した作品）
-        self._before_replace: (
-            tuple[int, Project | None, Path | None, Project | None, Project | None] | None
-        ) = None
+        #: （段の番号, 段の始めの作品, 場所, 保存した作品） 退避の印は覚えない（戻した後に書き直す
+        #: :meth:`_restore_before_replace`）
+        self._before_replace: tuple[int, Project | None, Path | None, Project | None] | None = None
         #: 再生ヘッドのフレームを数えているレート 変わったら数え直す（:meth:`_retime_playhead`）
         self._playhead_rate = self._document.project.rate
         #: 前に自動で決めた再生品質の分母 決め直した値が同じなら当てない（#487）
@@ -2351,7 +2350,6 @@ class MainWindow(QMainWindow):
             document.checkpoint_before,
             self._path,
             self._saved,
-            self._autosaved,
         )
 
     def _restore_before_replace(self, root: Project) -> None:
@@ -2359,7 +2357,7 @@ class MainWindow(QMainWindow):
         kept = self._before_replace
         if kept is None:
             return
-        _, start, path, saved, autosaved = kept
+        _, start, path, saved = kept
         if root is not start:
             if not self._document.in_checkpoint:
                 # 段を閉じた（差し替えたまま終えた） もう戻らない
@@ -2368,7 +2366,10 @@ class MainWindow(QMainWindow):
         self._before_replace = None
         self._path = path
         self._saved = saved
-        self._autosaved = autosaved
+        # 退避の印は戻さない 段の間に差し替え先の下書きを退避していると、印を戻すと次のタイマーが
+        # 「変わっていない」として書かず、取り消した下書きが落ちた後の復元に残る 外せば次の
+        # タイマーが戻した作品で書き直す（変更が無ければ退避を消す PR #649 の 44 回目のレビュー）
+        self._autosaved = None
         if path is None:
             self._release_lock()
         elif not self._claim(path, ask=False):

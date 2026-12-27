@@ -200,6 +200,33 @@ def test_a_rolled_back_open_brings_back_the_earlier_place(
     assert not window.is_modified
 
 
+def test_a_rolled_back_open_does_not_leave_the_replaced_draft_to_restore(
+    window: MainWindow, saved: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """段の中で開いて編集し退避した作品を段ごと戻したら、次の退避で差し替え先の下書きを消す
+    （PR #649 の 44 回目のレビュー）
+
+    退避の印を差し替える前の物へ戻すと、次のタイマーが「変わっていない」として書かず、落ちた後の
+    復元に、取り消した差し替え先の下書きが出る
+    """
+    earlier = tmp_path / "前の作品.sme"
+    save_project(Project.create(name="前"), earlier)
+    _person_opens(window, earlier, monkeypatch)
+    window.autosave()
+    document = window.document
+    with pytest.raises(RuntimeError, match="断る"), document.checkpoint("AI が開く"):
+        window.open_project_file(saved)
+        window.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="差し替え先")))
+        window.autosave()
+        assert window._recovery.path.is_file()
+        raise RuntimeError("断る")
+    QApplication.processEvents()
+    assert window._path == earlier
+    assert not window.is_modified
+    window.autosave()
+    assert not window._recovery.path.is_file()
+
+
 def test_a_lost_lock_on_rollback_leaves_the_project_without_a_place(
     window: MainWindow, saved: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
