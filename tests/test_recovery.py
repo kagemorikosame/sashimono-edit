@@ -132,6 +132,30 @@ class TestRecovery:
         [entry] = find_orphans(tmp_path)
         assert entry.field_lua_held
 
+    def test_a_body_put_back_without_its_note_does_not_take_the_other_name_and_place(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A から B へ差し替え、B を退避した後に A へ戻した直後（本文だけ書いてメモの前）に落ちた
+        # 壊れると、A の本文に B の名前と保存先が付き、復元で B の錠を取って、次の保存で A の
+        # 中身を B へ上書きする（#666 の CodeRabbit）
+        session = RecoverySession(tmp_path)
+        session.save(Project.create(name="A"), tmp_path / "A.sme")
+        session.save(Project.create(name="B"), tmp_path / "B.sme")
+
+        def crash_before_the_note(path: Path, text: str) -> None:
+            raise OSError("メモを書く前に落ちた")
+
+        monkeypatch.setattr(recovery, "write_atomic", crash_before_the_note)
+        with contextlib.suppress(OSError):
+            session.save(Project.create(name="A"), tmp_path / "A.sme")
+        crash(session)
+
+        [entry] = find_orphans(tmp_path)
+        assert load_project(entry.path).name == "A"
+        assert entry.source is None
+        assert entry.name != "B"
+        assert entry.field_lua_held
+
     def test_a_clean_exit_leaves_nothing(self, tmp_path: Path) -> None:
         # 普通に閉じた後に退避が残ると、次の起動で落ちていない作業まで復元を勧められる
         session = RecoverySession(tmp_path)

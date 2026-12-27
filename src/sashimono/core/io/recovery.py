@@ -288,15 +288,21 @@ def find_orphans(root: Path | None = None) -> list[RecoveryEntry]:
             saved_at = datetime.fromtimestamp(project_path.stat().st_mtime)
         source = meta.get("source")
         held = meta.get("field_lua_held")
-        if held is False and not _pairs_with(meta, project_path):
-            # 本文とメモが組でない（メモの確定の前に落ちた・前の版のメモ） 止める側に倒す
+        name = meta.get("name")
+        if meta and not _pairs_with(meta, project_path):
+            # 本文とメモが組でない（メモの確定の前に落ちた・前の版のメモ） 欄の Lua は止める側に
+            # 倒し、名前と保存先も採らない 採ると、A から B へ差し替えて戻した直後に落ちた時、
+            # A の本文に B の保存先が付き、復元で B の錠を取って、次の保存で A の中身を B へ
+            # 上書きする（#666 の CodeRabbit） 保存先の無い作品として開けば、保存の時に人が選ぶ
             held = True
+            source = None
+            name = None
         found.append(
             RecoveryEntry(
                 session=session,
                 path=project_path,
                 source=Path(source) if isinstance(source, str) else None,
-                name=str(meta.get("name") or "無題"),
+                name=str(name or "無題"),
                 saved_at=saved_at,
                 offered=(offered_at := _offered_at(folder, session)) is not None,
                 offered_at=offered_at,
@@ -307,8 +313,13 @@ def find_orphans(root: Path | None = None) -> list[RecoveryEntry]:
 
 
 def _body_digest(path: Path) -> str:
-    """退避の本文の要約 メモと本文が同じ回に書いた組かを見る（:func:`_pairs_with`）"""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """退避の本文の要約 メモと本文が同じ回に書いた組かを見る（:func:`_pairs_with`）
+
+    少しずつ読んで要約へ渡す 丸ごと読むと、保存の上限に近い退避では候補を並べるだけで作品の
+    大きさのメモリを使う（#666 の CodeRabbit）
+    """
+    with path.open("rb") as reader:
+        return _digest_from(reader).hex()
 
 
 def _pairs_with(meta: dict[str, object], body: Path) -> bool:
