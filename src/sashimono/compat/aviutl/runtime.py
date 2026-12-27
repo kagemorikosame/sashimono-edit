@@ -1681,7 +1681,7 @@ class LuaScriptRuntime:
             self._record(event)
             match event:
                 case ("unloadable", loaded_path, failed) if snapshot is not None and agrees:
-                    if snapshot.unloadable_in_preview(self._kind, Path(loaded_path)) != failed:
+                    if not snapshot.load_agrees(self._kind, Path(loaded_path), loaded=not failed):
                         name = Path(loaded_path).name
                         snapshot.refuse(
                             f"DLL のモジュール {name} を読めたかが、使い回したモジュール"
@@ -1901,7 +1901,7 @@ class LuaScriptRuntime:
         if not loaded and cache not in self._dll_failed:
             # Lua のソースの .mod2 か、読まない設定で読まなかった物
             return True
-        if snapshot.unloadable_in_preview(self._kind, path) != loaded:
+        if snapshot.load_agrees(self._kind, path, loaded=loaded):
             return True
         if loaded:
             snapshot.refuse(
@@ -2047,12 +2047,13 @@ class LuaScriptRuntime:
             self._record(("file", str(path), digest or file_digest(path), True))
             self._record(("unloadable", str(path), True))
             self._report.note_missing(f'モジュール "{name}" を読めない: {exc}')
-            # 書き出しで読めなかった DLL は、同じ台本がプレビューでも読めなかった物でなければ書き
-            # 出しを断る 値なしのまま描き続けると、代わりの描き方で描ける台本はプレビューと違う
-            # 絵を完成品として渡す（Windows は読み込みに写しの照らしの外の共有の条件が要る PR #646
-            # の CodeRabbit の講評） 台本を見ないと、別の台本が読めなかっただけで通す
-            if self._snapshot is not None and not self._snapshot.unloadable_in_preview(
-                self._kind, path
+            # 書き出しで読めなかった DLL は、同じ台本がプレビューで読めていた物なら書き出しを断る
+            # 値なしのまま描き続けると、代わりの描き方で描ける台本はプレビューと違う絵を完成品と
+            # して渡す（Windows は読み込みに写しの照らしの外の共有の条件が要る PR #646 の CodeRabbit
+            # の講評） 台本を見ないと、別の台本が読めなかっただけで通す プレビューで読もうとして
+            # いない時は断らない（:meth:`ScriptSnapshot.load_agrees`）
+            if self._snapshot is not None and not self._snapshot.load_agrees(
+                self._kind, path, loaded=False
             ):
                 self._snapshot.refuse(f"DLL のモジュール {path.name} を書き出しで読めない: {exc}")
             return None
@@ -2063,7 +2064,9 @@ class LuaScriptRuntime:
             return None
         # 同じ台本がプレビューで読めなかった DLL が書き出しで読めた時も断る プレビューは値なしで
         # 描いたので、DLL の値で描くと確かめた絵と違う（PR #646 の 787abf7f への CodeRabbit の指摘）
-        if self._snapshot is not None and self._snapshot.unloadable_in_preview(self._kind, path):
+        if self._snapshot is not None and not self._snapshot.load_agrees(
+            self._kind, path, loaded=True
+        ):
             self._snapshot.refuse(
                 f"DLL のモジュール {path.name} をプレビューで読めなかったのに書き出しで読めた"
             )

@@ -1429,8 +1429,19 @@ class TestADllThatCannotBeLoadedWhileExporting:
         """壊れると、プレビューで読めた DLL が書き出しで読めない時に値なしで描き続け、代わりの
         描き方で描ける台本はプレビューと違う絵を完成品として渡す"""
         snapshot = ScriptSnapshot({}, native_modules=True)
+        snapshot.loadable = {"台本": frozenset({str(tmp_path / "部品.mod2")})}
         assert self._load(tmp_path, monkeypatch, snapshot) is None
         assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
+
+    def test_a_dll_the_preview_never_tried_falls_back_while_exporting(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、プレビューせずに書き出す（CLI など）時に DLL を読めないだけで書き出しを断り、
+        Windows 専用の DLL を読めない macOS と Linux で、前は代わりの描き方で書き出せた作品が
+        書き出せない（PR #646 の講評）"""
+        snapshot = ScriptSnapshot({}, native_modules=True)
+        assert self._load(tmp_path, monkeypatch, snapshot) is None
+        assert snapshot.refused is None
 
     def test_a_dll_that_failed_in_the_preview_too_is_not_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1452,6 +1463,7 @@ class TestADllThatCannotBeLoadedWhileExporting:
         path = tmp_path / "部品.mod2"
         snapshot = ScriptSnapshot({}, native_modules=True)
         snapshot.unloadable = {"別の台本": frozenset({str(path)})}
+        snapshot.loadable = {"台本": frozenset({str(path)})}
         assert self._load(tmp_path, monkeypatch, snapshot, kind="台本") is None
         assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
 
@@ -1481,6 +1493,7 @@ class TestADllThatCannotBeLoadedWhileExporting:
         unloadable: dict[str, frozenset[str]],
         *,
         loads: bool,
+        loadable: dict[str, frozenset[str]] | None = None,
     ) -> tuple[ScriptSnapshot, Any, Any]:
         """台本 A が先に ``obj.module`` で読み（控えに残る）、続く台本 B が控えから受け取る"""
         path = tmp_path / "部品.mod2"
@@ -1499,6 +1512,7 @@ class TestADllThatCannotBeLoadedWhileExporting:
         monkeypatch.setattr(native, "enabled", lambda: True)
         snapshot = ScriptSnapshot({}, native_modules=True)
         snapshot.unloadable = unloadable
+        snapshot.loadable = loadable or {}
         runtime = LuaScriptRuntime(report=CompatibilityReport())
         runtime.use_snapshot(snapshot)
         runtime._folder = tmp_path
@@ -1517,10 +1531,22 @@ class TestADllThatCannotBeLoadedWhileExporting:
         """壊れると、プレビューで読めなかった台本 A が控えた値なしを、プレビューで読めた台本 B
         へも返し、B は書き出しだけ値なしの違う絵を完成品として渡す（PR #646 の 25f0c8f5 への
         CodeRabbit の指摘）"""
+        dll = frozenset({str((tmp_path / "部品.mod2").resolve())})
+        snapshot, first, second = self._through_cache(
+            tmp_path, monkeypatch, {"台本A": dll}, loads=False, loadable={"台本B": dll}
+        )
+        assert first is None and second is None
+        assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
+
+    def test_a_failure_kept_for_one_script_falls_back_for_one_the_preview_never_ran(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、プレビューで描いていない台本 B が控えから読めなかった DLL を受け取るだけで
+        書き出しを断り、DLL を読めない OS で代わりの描き方の書き出しが止まる（PR #646 の講評）"""
         failed = {"台本A": frozenset({str((tmp_path / "部品.mod2").resolve())})}
         snapshot, first, second = self._through_cache(tmp_path, monkeypatch, failed, loads=False)
         assert first is None and second is None
-        assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
+        assert snapshot.refused is None
 
     def test_a_table_kept_for_one_script_is_not_handed_to_one_that_failed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1548,10 +1574,21 @@ class TestADllThatCannotBeLoadedWhileExporting:
         """壊れると、プレビューで読めなかった DLL を台本を分けずにまとめ、別の台本の失敗で
         この台本の書き出しの失敗を通す"""
         failed = snapshot_module._Run(unloadable={"部品.mod2"})
-        snapshot = ScriptSnapshot({}, preview={"台本A": failed, "台本B": snapshot_module._Run()})
-        assert snapshot.unloadable_in_preview("台本A", Path("部品.mod2"))
-        assert not snapshot.unloadable_in_preview("台本B", Path("部品.mod2"))
-        assert pickle.loads(pickle.dumps(snapshot)).unloadable == snapshot.unloadable
+        loaded = snapshot_module._Run(loadable={"部品.mod2"})
+        snapshot = ScriptSnapshot(
+            {}, preview={"台本A": failed, "台本B": loaded, "台本C": snapshot_module._Run()}
+        )
+        dll = Path("部品.mod2")
+        assert snapshot.load_agrees("台本A", dll, loaded=False)
+        assert not snapshot.load_agrees("台本A", dll, loaded=True)
+        assert not snapshot.load_agrees("台本B", dll, loaded=False)
+        assert snapshot.load_agrees("台本B", dll, loaded=True)
+        # プレビューで読もうとしていない台本は、読めても読めなくても比べる相手が無い
+        assert snapshot.load_agrees("台本C", dll, loaded=False)
+        assert snapshot.load_agrees("台本C", dll, loaded=True)
+        copied = pickle.loads(pickle.dumps(snapshot))
+        assert copied.unloadable == snapshot.unloadable
+        assert copied.loadable == snapshot.loadable
 
 
 #: 中で DLL を読み、読めたかで値を変える Lua のモジュール（PR #646 の CodeRabbit の講評の例）
@@ -1577,6 +1614,7 @@ class TestADllInsideACachedLuaModule:
         name: str,
         source: str,
         unloadable: dict[str, frozenset[str]],
+        loadable: dict[str, frozenset[str]] | None = None,
     ) -> tuple[ScriptSnapshot, float, float | None]:
         """台本 A が先にモジュールを読み（控えに残る）、続く台本 B が控えから受け取る
 
@@ -1593,6 +1631,7 @@ class TestADllInsideACachedLuaModule:
         monkeypatch.setattr(native, "enabled", lambda: True)
         snapshot = ScriptSnapshot({}, native_modules=True)
         snapshot.unloadable = unloadable
+        snapshot.loadable = loadable or {}
         runtime = LuaScriptRuntime(report=CompatibilityReport())
         runtime.use_snapshot(snapshot)
         try:
@@ -1610,12 +1649,25 @@ class TestADllInsideACachedLuaModule:
     ) -> None:
         """壊れると、プレビューで DLL を読めなかった台本 A が控えたモジュールの値（0.9）を、
         プレビューでは DLL を読めて 0.5 で描いた台本 B へも返し、B は確かめていない絵を書き出す"""
-        dll = str((tmp_path / "部品.mod2").resolve())
+        dll = frozenset({str((tmp_path / "部品.mod2").resolve())})
         snapshot, first, second = self._two_scripts(
-            tmp_path, monkeypatch, name, source, {"台本A": frozenset({dll})}
+            tmp_path, monkeypatch, name, source, {"台本A": dll}, {"台本B": dll}
         )
         assert first == pytest.approx(0.9) and second is None
         assert snapshot.refused is not None and "部品.mod2" in snapshot.refused
+
+    @pytest.mark.parametrize(("name", "source"), _LUA_ROUTES)
+    def test_a_module_kept_for_one_script_falls_back_for_one_the_preview_never_ran(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, source: str
+    ) -> None:
+        """壊れると、プレビューで描いていない台本 B が、DLL を読めずに控えたモジュールを受け取る
+        だけで書き出しを断り、DLL を読めない OS で書き出しが止まる（PR #646 の講評）"""
+        dll = frozenset({str((tmp_path / "部品.mod2").resolve())})
+        snapshot, first, second = self._two_scripts(
+            tmp_path, monkeypatch, name, source, {"台本A": dll}
+        )
+        assert first == pytest.approx(0.9) and second == pytest.approx(0.9)
+        assert snapshot.refused is None
 
     @pytest.mark.parametrize(("name", "source"), _LUA_ROUTES)
     def test_scripts_that_agree_on_the_dll_share_the_module(
