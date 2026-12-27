@@ -709,9 +709,9 @@ class ScriptStage:
                     # 入れる（テキストに埋め込んだ Lua と同じ）
                     field_runtime = self._field_lua()
                     # 写しは走らせる度に付け直す 欄の Lua のランタイムは走り終えると大域と一緒に
-                    # 写しも外す（:meth:`LuaScriptRuntime.reset`） 作る時だけ付けると、同じ書き出しの
-                    # 次のコマから今のファイルのモジュールを読み、途中の書き換えが絵に混ざる
-                    # （#666 の CodeRabbit）
+                    # 写しも外す（:meth:`LuaScriptRuntime.reset`） 作る時だけ付けると、同じ
+                    # 書き出しの次のコマから今のファイルのモジュールを読み、途中の書き換えが
+                    # 絵に混ざる（#666 の CodeRabbit）
                     field_runtime.use_snapshot(self._snapshot)
                     result = field_runtime.run(
                         written,

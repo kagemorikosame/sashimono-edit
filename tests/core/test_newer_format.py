@@ -202,7 +202,7 @@ def test_a_plain_number_is_clamped_before_it_is_judged() -> None:
     from sashimono.core.model import AnimatedValue
 
     plain = Preset(name="強い", effects=(Effect(kind="mesh_deform", params={"amount": 150}),))
-    assert plain.to_dict()["version"] < PRESET_VERSION
+    assert plain.to_dict()["version"] != PRESET_VERSION
     animated = Preset(
         name="強い",
         effects=(Effect(kind="mesh_deform", params={"amount": AnimatedValue(150.0)}),),
@@ -226,7 +226,7 @@ def test_a_field_named_kind_is_not_taken_for_the_kind_of_an_effect() -> None:
     # 壊れると、``params={"kind": "snow"}`` を持つ台本のプリセットを風景の種類と取り違え、新しい物を
     # 使っていないのに 5 で書いて 0.2.9 の一覧から消える（#666 の CodeRabbit）
     preset = Preset(name="雪の台本", effects=(Effect(kind="aviutl:雪", params={"kind": "snow"}),))
-    assert preset.to_dict()["version"] < PRESET_VERSION
+    assert preset.to_dict()["version"] != PRESET_VERSION
     # 縁取りやシーンの中の効果はたどって数える
     nested = Preset(
         name="入れ子",

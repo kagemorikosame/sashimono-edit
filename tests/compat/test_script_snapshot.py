@@ -1099,7 +1099,8 @@ class TestTenthReview:
         self, tmp_path: Path, shared: Callable[..., ScriptCatalog]
     ) -> None:
         """壊れると、欄の Lua のランタイムが走り終えて写しを外した後、同じ描く係の次のコマから
-        今のファイルのモジュールを読み、書き出しの途中の書き換えが絵に混ざる（#666 の CodeRabbit）"""
+        今のファイルのモジュールを読み、書き出しの途中の書き換えが絵に混ざる
+        （#666 の CodeRabbit）"""
         from sashimono.compat.aviutl.snapshot import field_lua_kind
         from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
 
