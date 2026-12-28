@@ -503,17 +503,28 @@ def _probe_or_none(path: Path) -> MediaItem | None:
         return None
 
 
-def _removal_note(head: str, done: list[TrimItem], failed: list[TrimItem]) -> str:
+def _removal_note(
+    head: str, done: list[TrimItem], failed: list[TrimItem], left: list[Path] | None = None
+) -> str:
     """片付けの知らせ 消せた物と、消せなかった物の数 どちらも無ければ空
 
     消せなかった物があっても、消せた物を必ず書く 消せた物を書かずに失敗だけを伝えると、
-    本人は何も消えていないと思う
+    本人は何も消えていないと思う 照らした後に替わって元の名前へ戻せずに仮のフォルダへ残した
+    物（``left``）は場所まで書く 書かないと、元の名前から消えた物を本人が探せない
+    （#667 の CodeRabbit の指摘）
     """
     parts = []
     if done:
         parts.append(f"{head}: " + describe_trim(done).replace("\n", " "))
     if failed:
         parts.append(tr("{count} 件は消せなかったので残した", count=len(failed)))
+    if left:
+        parts.append(
+            tr(
+                "照らした後に替わって元の名前へ戻せなかった物を {places} に残した",
+                places="、".join(str(path) for path in left),
+            )
+        )
     return tr(" ／ ").join(parts)
 
 
@@ -1805,8 +1816,9 @@ class MainWindow(QMainWindow):
             # 中身が変わり、見せていない物まで消える 見せた数と消える数をそろえる
             # 上限に収まりきらない分は、次の上書き保存のときの片付け（消した物を知らせる）に任せる
             failed: list[TrimItem] = []
-            done = discard_items(approved_trim, failed=failed)
-            note = _removal_note(tr("確かめた物を片付けた"), done, failed)
+            left: list[Path] = []
+            done = discard_items(approved_trim, failed=failed, left=left)
+            note = _removal_note(tr("確かめた物を片付けた"), done, failed, left)
             if note:
                 self.statusBar().showMessage(note, 15000)
 
@@ -3925,14 +3937,26 @@ class MainWindow(QMainWindow):
                 # 親フォルダは作らない 確かめて押さえた既存のフォルダにだけ書く
                 save_project(self._document.project, path, expect=approved, make_parents=False)
             except OSError as exc:
+                left: list[Path] = []
                 if isinstance(exc, TargetChangedError):
                     # 許した後に書く先やフォルダが替わって断った 新しく作った写しを残すと、
                     # 替わった後の書く先の隣に前の版の中身が残る（#652 の CodeRabbit の講評）
-                    withdraw_copies(made)
+                    withdraw_copies(made, left)
                 # 保存は断られても、前の版で開ける写しは置いた 黙ると、人は写しがどこにあるかを
                 # 知らない（PR #638 の CodeRabbit の指摘） 知らせるのは今ある物だけ 写しが
                 # 無くなっていれば、残した前の作品（同じ中身）の場所を知らせる
-                if copy is not None and _exists_in(copy):
+                # 取り消す間に名前が替わって戻せなかった物は、残した場所を知らせ、元の名前の物を
+                # 写しとして案内しない（#667 の CodeRabbit の指摘）
+                if left:
+                    _add_to_message(
+                        exc,
+                        tr(
+                            "（前の版で開ける写しを取り消す間に名前が別の物へ替わり、"
+                            "元の名前へ戻せなかった物を {place} に残した）",
+                            place="、".join(str(path) for path in left),
+                        ),
+                    )
+                elif copy is not None and _exists_in(copy):
                     _add_to_message(
                         exc, tr("（前の版で開ける写しは {name} にある）", name=copy.name)
                     )
@@ -4742,17 +4766,22 @@ class MainWindow(QMainWindow):
             return ""
         items: list[TrimItem] = []
         failed: list[TrimItem] = []
+        left: list[Path] = []
         for root in state_roots(self._preferences):
             # 1 件消せなくても trim_state は続けて、消せた物を返す ここで包むのは、
             # 置き場そのものを読めない（消す前に止まり、何も消していない）ときだけ
             with contextlib.suppress(OSError):
                 items.extend(
                     trim_state(
-                        limit_mb * 1024 * 1024, root, failed=failed, spare=self._first_offered
+                        limit_mb * 1024 * 1024,
+                        root,
+                        failed=failed,
+                        spare=self._first_offered,
+                        left=left,
                     )
                 )
         return _removal_note(
-            tr("容量の上限 {limit}MB を超えたので片付けた", limit=limit_mb), items, failed
+            tr("容量の上限 {limit}MB を超えたので片付けた", limit=limit_mb), items, failed, left
         )
 
     def warn_on_start(self, text: str) -> None:

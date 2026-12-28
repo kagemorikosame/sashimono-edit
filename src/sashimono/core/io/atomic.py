@@ -657,10 +657,14 @@ def _fill(
     返すのは（書いた仮のファイルの身元, フォルダを書き切れなかった理由） ``durable`` なら
     名前を付けた直後にフォルダを書き切る 書き切れなくても名前は置いてあるので投げない
     （:func:`write_atomic`）
-    身元は書いた手から取る（名前で引き直さない 置いた後に同じ名前を替えられても、替えた物の
-    身元を自分の物と取り違えない #662） Linux と macOS は名前を付け終えた後の物（改名で属性を
-    変えた時刻が進むので、置いた後の印 :func:`~sashimono.core.io.folder_pin.mark_of` と合わせる）
-    Windows は開いたまま改名できないので閉じる前の物（印に使う作った時刻は改名で変わらない）
+    身元は置いた後の、書いた物その物から取る（置いた後に同じ名前を替えられても、替えた物の
+    身元を自分の物と取り違えない #662） Linux と macOS は名前を付け終えた後に書いた手の写し
+    から取る（改名で属性を変えた時刻が進むので、置いた後の印
+    :func:`~sashimono.core.io.folder_pin.mark_of` と合わせる） Windows は開いたまま改名
+    できないので、置いた後に名前で見て、ファイルの番号が書いた手の物と同じ時だけその身元を
+    使う 消したばかりの名前（15 秒以内）へ置くと、NTFS のトンネリングで作った時刻が前の物の
+    値へ替わり、閉じる前の身元とは印が合わない（#667 の CodeRabbit の指摘） 番号は 128 ビットで
+    使い回しの数を含むので、同じ番号なら書いた物 違えば閉じる前の身元のまま返す
 
     ``before_placing`` は閉じて同期した後、名前を付ける直前に呼ぶ（:func:`fill_atomic`）
 
@@ -718,6 +722,8 @@ def _fill(
                 expect.unsynced.append(unsynced)
             if view is not None:
                 written = os.fstat(view)
+            elif sys.platform == "win32":
+                written = _placed_status(path, written)
         except BaseException:
             # 後片付けの失敗で元の理由を隠さない
             with contextlib.suppress(OSError):
@@ -732,6 +738,21 @@ def _fill(
         folder.verify()
         _sweep_stale(path)
     return written, unsynced
+
+
+def _placed_status(path: Path, written: os.stat_result) -> os.stat_result:
+    """置いた ``path`` の身元を名前で見て、ファイルの番号が書いた手の物（``written``）と同じなら返す
+
+    Windows で、置いた後の作った時刻（トンネリングで替わりうる）を印に使うため（:func:`_fill`）
+    見られない・違う物なら ``written`` のまま返す（印が合わず消さない安全な側）
+    """
+    try:
+        found = path.stat(follow_symlinks=False)
+    except OSError:
+        return written
+    if (found.st_dev, found.st_ino) != (written.st_dev, written.st_ino):
+        return written
+    return found
 
 
 def _sync_name(folder: Folder) -> OSError | None:

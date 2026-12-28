@@ -1930,14 +1930,58 @@ mod os {
     /// 照らして消す物を移す、仮のフォルダの中の名前
     const WITHDRAWN: &CStr = c"x";
 
-    /// Linux は辿らずに名前その物を持つ（O_PATH） 読む権利が無い物でも持て、リンクならリンクを持つ
-    #[cfg(target_os = "linux")]
-    const IDENTIFY_FLAGS: libc::c_int = libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    /// macOS には O_PATH が無いので読む権利で開く 待たずに開くのは、名前付きパイプへ替えられて
-    /// いても止まらないため（[`open_read`] と同じ） リンクは辿らずに断られる（ELOOP）
-    #[cfg(not(target_os = "linux"))]
-    const IDENTIFY_FLAGS: libc::c_int =
-        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
+    /// 照らした物（[`remove_verified`] の 1） 移した後に同じ物かを [`Held::is`] で見分ける
+    struct Held {
+        /// Linux は辿らずに名前その物を記述子で持つ（O_PATH） 読む権利が無い物でも持て、持って
+        /// いる間は番号が使い回されない
+        #[cfg(target_os = "linux")]
+        _opened: Owned,
+        /// 照らした時の身元
+        seen: libc::stat,
+    }
+
+    impl Held {
+        /// 名前に今ある物をリンクを辿らずに持つ
+        #[cfg(target_os = "linux")]
+        fn take(folder: libc::c_int, text: &CString) -> io::Result<Held> {
+            let flags = libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            // SAFETY: text は NUL で終わる
+            let opened = Owned(check(unsafe {
+                libc::openat(folder, text.as_ptr(), flags)
+            })?);
+            let seen = status(opened.0)?;
+            Ok(Held {
+                _opened: opened,
+                seen,
+            })
+        }
+
+        /// macOS には O_PATH が無い 読む権利で開くと、読む権利を外した控え（0200 など）を名前で
+        /// 消せていたのに消せなくなる（#667 の CodeRabbit の指摘） そこで開かずにリンクを辿らず
+        /// 身元を見るだけにし、移した後は作った時刻（改名で変わらず、番号を使い回した別の物なら
+        /// 違う）まで比べて、持たずに同じ物かを見分ける
+        #[cfg(not(target_os = "linux"))]
+        fn take(folder: libc::c_int, text: &CString) -> io::Result<Held> {
+            let seen = status_at(folder, text, libc::AT_SYMLINK_NOFOLLOW)?;
+            Ok(Held { seen })
+        }
+
+        /// 移した物 `moved` が照らした物か 持っている間は番号が使い回されないので装置と番号で足りる
+        #[cfg(target_os = "linux")]
+        fn is(&self, moved: &libc::stat) -> bool {
+            same(moved, &self.seen)
+        }
+
+        /// 持っていないので、照らした後に消されて同じ番号が使い回された別の物と分けるため、
+        /// 大きさと作った時刻も比べる 属性を変えた時刻は改名で進むので比べられない
+        #[cfg(not(target_os = "linux"))]
+        fn is(&self, moved: &libc::stat) -> bool {
+            same(moved, &self.seen)
+                && moved.st_size == self.seen.st_size
+                && (moved.st_birthtime, moved.st_birthtime_nsec)
+                    == (self.seen.st_birthtime, self.seen.st_birthtime_nsec)
+        }
+    }
 
     /// `os.stat` と同じ物差しの印（装置・番号・大きさ・属性を変えた時刻のナノ秒）
     /// Python の `NameStatus.mark` と同じ値 違う作り方で比べると、同じ物でも違うと見て消せない
@@ -1971,9 +2015,9 @@ mod os {
     /// 名前で照らしてから名前で消すと、その間に同じ名前へ替えられた別の物を消す（#662）
     /// そこで次の順に行う
     ///
-    /// 1. 名前をリンクを辿らずに開いて持ち、持った物の印を照らす 違えば何もしない
-    ///    持っている間は番号が使い回されないので、後は装置と番号だけで同じ物かを見分けられる
-    ///    （属性を変えた時刻は移すだけで進むので、移した後の印は比べられない）
+    /// 1. 名前に今ある物をリンクを辿らずに見て、印を照らす 違えば何もしない（[`Held`] Linux は
+    ///    記述子で持ち、macOS は読む権利に頼らないよう開かずに作った時刻まで覚える 属性を変えた
+    ///    時刻は移すだけで進むので、移した後の印は比べられない）
     /// 2. 置き場の中に自分だけの仮のフォルダを作り（[`private_shelter`] 写しを作る所と同じ作り）、
     ///    名前に今ある物をその中へ 1 度に移す 移した後は、ほかの人は名前で触れない
     /// 3. 移した物が持った物と同じなら、仮のフォルダの中で消す 違えば（照らした後に替えられた）、
@@ -1991,39 +2035,30 @@ mod os {
     ) -> io::Result<super::Removal> {
         let folder = descriptor(handle)?;
         let text = c_text(name)?;
-        // SAFETY: text は NUL で終わる
-        let held = match check(unsafe { libc::openat(folder, text.as_ptr(), IDENTIFY_FLAGS) }) {
-            Ok(number) => Owned(number),
-            // リンクへ替わっている 覚えたのは普通のファイルなので別の物
-            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
-                return Ok(super::Removal::Kept);
-            }
-            Err(error) => return Err(error),
-        };
-        let seen = status(held.0)?;
-        if seen.st_mode & libc::S_IFMT != libc::S_IFREG || mark_of(&seen) != expected {
+        let held = Held::take(folder, &text)?;
+        // リンクやフォルダへ替わっていれば、覚えた普通のファイルとは別の物
+        if held.seen.st_mode & libc::S_IFMT != libc::S_IFREG || mark_of(&held.seen) != expected {
             return Ok(super::Removal::Kept);
         }
         between("checked");
         let shelter = c_text(OsStr::new(&format!(".sashimono-{}.withdrawing", unique())))?;
         // SAFETY: shelter は NUL で終わる
         check(unsafe { libc::mkdirat(folder, shelter.as_ptr(), 0o700) })?;
-        let outcome = withdraw_into(folder, &text, &shelter, &seen, between);
+        let outcome = withdraw_into(folder, &text, &shelter, &held, between);
         if !matches!(outcome, Ok(super::Removal::Stranded(_))) {
             // 中は空（消したか戻した）なので、フォルダごと消す 消せなければ古い書きかけの片付けに任せる
             // SAFETY: shelter は NUL で終わる
             unsafe { libc::unlinkat(folder, shelter.as_ptr(), libc::AT_REMOVEDIR) };
         }
-        drop(held);
         outcome
     }
 
-    /// [`remove_verified`] の 2 と 3 持った物の身元 `seen` と照らす
+    /// [`remove_verified`] の 2 と 3 照らした物 `held` と照らす
     fn withdraw_into(
         folder: libc::c_int,
         text: &CString,
         shelter: &CString,
-        seen: &libc::stat,
+        held: &Held,
         between: &mut dyn FnMut(&str),
     ) -> io::Result<super::Removal> {
         let inside = private_shelter(folder, shelter)?;
@@ -2033,7 +2068,7 @@ mod os {
         between("sheltered");
         let item = WITHDRAWN.to_owned();
         let matched = status_at(inside.0, &item, libc::AT_SYMLINK_NOFOLLOW)
-            .is_ok_and(|moved| same(&moved, seen));
+            .is_ok_and(|moved| held.is(&moved));
         if matched {
             // SAFETY: WITHDRAWN は NUL で終わる 自分だけが入れるフォルダの中の物を消す
             if unsafe { libc::unlinkat(inside.0, WITHDRAWN.as_ptr(), 0) } == 0 {
@@ -4313,6 +4348,23 @@ mod tests {
             .expect("並べられない")
             .collect();
         assert!(left.is_empty(), "仮のフォルダや元の名前が残った");
+    }
+
+    /// 読む権利を外した控えも、名前で消していた前と同じく消せる（#667 の CodeRabbit の指摘）
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_is_removed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = Scratch::new("unreadable");
+        let named = scratch.0.join("写し.sme");
+        std::fs::write(&named, b"before").expect("書けない");
+        std::fs::set_permissions(&named, std::fs::Permissions::from_mode(0o200))
+            .expect("権限を変えられない");
+        let expected = mark(&scratch.0, "写し.sme");
+        let outcome = remove(&scratch.0, "写し.sme", expected, &mut |_| {});
+        assert!(matches!(outcome, Ok(Removal::Removed)));
+        assert!(!named.exists());
     }
 
     /// 印が違えば消さない

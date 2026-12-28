@@ -1780,3 +1780,71 @@ class TestACheckedRemovalKeepsWhatWasSwappedIn:
         assert left.parent.parent == made[0].parent and left.read_bytes() == b"swapped"
         assert made[0].read_bytes() == b"third"
         assert any(str(left) in record.getMessage() for record in caplog.records)
+
+
+def _swap_then_fill(monkeypatch: pytest.MonkeyPatch, path: Path, nth: int = 1) -> None:
+    """``nth`` 回目の照らしの後に ``path`` を別の物へ替え、仮のフォルダへ移した後に元の名前へ
+    また別の物を置く（替わった物を元の名前へ戻せなくする）
+    """
+    checks: list[str] = []
+
+    def swap(stage: str) -> None:
+        if stage == "checked":
+            checks.append(stage)
+            if len(checks) == nth:
+                path.rename(path.with_name(path.name + ".退けた"))
+                path.write_bytes(b"swapped")
+        elif stage == "sheltered" and len(checks) == nth:
+            path.write_bytes(b"third")
+
+    monkeypatch.setattr(folder_pin, "BETWEEN_CHECK_AND_REMOVE", swap)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows は移さずに開いた手で消す")
+class TestWhatIsLeftInTheShelterIsReported:
+    """整理で元の名前へ戻せずに仮のフォルダへ残した物は、先頭でも付いているファイルでも場所を
+    結果へ渡す（#667 の CodeRabbit の指摘） 渡さないと、元の名前から消えた物の場所が記録にしか
+    残らず、付いているファイルなら「消した」とだけ知らせる
+    """
+
+    def test_a_head_left_in_the_shelter_is_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、中身の控えを仮のフォルダへ残した時に、消せなかった物としか知らせず場所を失う
+        state = tmp_path / "state"
+        target = tmp_path / "本編.sme"
+        made = []
+        for number in range(2):
+            target.write_bytes(bytes([number]) * 100)
+            copied = backup_before_save(target, state, keep=200)
+            assert copied is not None
+            made.append(copied)
+        (item,) = plan_prune(1, state)
+        _swap_then_fill(monkeypatch, made[0])
+        failed: list[TrimItem] = []
+        left: list[Path] = []
+        assert discard_items([item], failed=failed, left=left) == []
+        assert failed == [item]
+        [place] = left
+        assert place.parent.parent == made[0].parent and place.read_bytes() == b"swapped"
+
+    def test_a_companion_left_in_the_shelter_is_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、付いているファイルを仮のフォルダへ残した時に黙って「消した」とだけ知らせる
+        folder = tmp_path / "recovery"
+        folder.mkdir()
+        head, companion = folder / "本体.sme", folder / "本体.json"
+        head.write_bytes(b"head")
+        companion.write_bytes(b"note")
+        with folder_pin.folder_of(folder) as held:
+            place = held.identity()
+            marks = (held.stat(head.name).mark(), held.stat(companion.name).mark())
+        item = TrimItem("退避", (head, companion), 8, 0.0, folder=place, marks=marks)
+        _swap_then_fill(monkeypatch, companion, nth=2)
+        failed: list[TrimItem] = []
+        left: list[Path] = []
+        assert discard_items([item], failed=failed, left=left) == [item]
+        assert failed == [] and not head.exists()
+        [kept] = left
+        assert kept.read_bytes() == b"swapped" and companion.read_bytes() == b"third"

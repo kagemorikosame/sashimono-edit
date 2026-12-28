@@ -2245,6 +2245,22 @@ class TestWithdrawingCopies:
         assert not placed.exists()
         assert sorted(path.name for path in tmp_path.iterdir()) == ["作品.sme"]
 
+    def test_a_copy_placed_on_a_name_just_freed_is_withdrawn(self, tmp_path: Path) -> None:
+        # 壊れると、Windows で消したばかりの名前（15 秒以内）へ写しを置いた時、NTFS のトンネリングで
+        # 作った時刻が前の物の値へ替わり、置く前の手から取った印と合わず、自分の写しを残す
+        # （#667 の CodeRabbit の指摘） 置いた後の物の印を覚える
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        freed = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+        freed.write_text("前の写し", encoding="utf-8")
+        freed.unlink()
+        made: list[PlacedCopy] = []
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path), made=made)
+        assert placed == freed
+        assert withdraw_copies(made) == [placed]
+        assert not placed.exists()
+
     def test_a_copy_swapped_after_the_check_is_kept(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -2269,6 +2285,28 @@ class TestWithdrawingCopies:
         else:
             # 移して照らし、違ったので戻した 何も消していない
             assert gone == [] and moved.exists()
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows は移さずに開いた手で消す")
+    def test_a_swapped_copy_left_in_the_shelter_is_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、取り消す間に替わった物を元の名前へ戻せずに仮のフォルダへ残した時、その場所を
+        # 断りの文へ渡せず、元の名前の別の物を写しとして案内する（#667 の CodeRabbit の指摘）
+        placed, made = self._placed(tmp_path)
+
+        def swap(stage: str) -> None:
+            if stage == "checked":
+                placed.rename(placed.with_name(placed.name + ".退けた"))
+                placed.write_text("人の写し", encoding="utf-8")
+            elif stage == "sheltered":
+                placed.write_text("後から置いた物", encoding="utf-8")
+
+        monkeypatch.setattr(folder_pin, "BETWEEN_CHECK_AND_REMOVE", swap)
+        left: list[Path] = []
+        assert withdraw_copies(made, left) == []
+        [place] = left
+        assert place.read_text(encoding="utf-8") == "人の写し"
+        assert placed.read_text(encoding="utf-8") == "後から置いた物"
 
     def test_a_copy_swapped_right_after_placing_is_not_remembered(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

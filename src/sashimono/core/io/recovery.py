@@ -1765,10 +1765,17 @@ def backups_over(keep: int, root: Path | None = None) -> int:
 
 
 def discard_items(
-    items: Iterable[TrimItem], *, failed: list[TrimItem] | None = None
+    items: Iterable[TrimItem],
+    *,
+    failed: list[TrimItem] | None = None,
+    left: list[Path] | None = None,
 ) -> list[TrimItem]:
     """確かめた物を消す 消せた物を返す 消せなかった物（置き場が書けない）は飛ばして続け、
     ``failed`` へ足す 途中で上げると、それまでに消した物が知らされない
+
+    照らした後に替わった物を元の名前へ戻せずに仮のフォルダへ残した時は、先頭（中身）でも
+    付いているファイルでも、残した場所を ``left`` へ足す（:func:`_remove_counted`） 呼ぶ側が
+    知らせる 黙ると、元の名前から消えた物の場所が記録にしか残らない（#667 の CodeRabbit の指摘）
 
     同じファイルが 2 つの一覧（世代数と容量）に入っていても 1 度だけ数える
     """
@@ -1783,8 +1790,12 @@ def discard_items(
             if item.folder is None:
                 _remove_files(item.paths)
             else:
-                _remove_counted(item)
-        except OSError:
+                stranded = _remove_counted(item)
+                if left is not None:
+                    left.extend(stranded)
+        except OSError as exc:
+            if isinstance(exc, LeftInShelterError) and left is not None:
+                left.append(Path(exc.filename))
             if failed is not None:
                 failed.append(item)
             continue
@@ -1792,7 +1803,7 @@ def discard_items(
     return done
 
 
-def _remove_counted(item: TrimItem) -> None:
+def _remove_counted(item: TrimItem) -> list[Path]:
     """数えた時の身元を持つ ``item`` を、数えた時のフォルダの手から消す
 
     フォルダを開いて数えた時と同じ身元かを照らし、違えば何も消さずに ``OSError``（消せなかった
@@ -1804,7 +1815,10 @@ def _remove_counted(item: TrimItem) -> None:
     Windows は消し終えるまでフォルダと上のフォルダの改名を断る手で開く
     照らすのと消すのは 1 つの手で行う 照らしてから名前で消すと、その間に同じ名前へ替えられた
     別の物を消す（#662 :meth:`~sashimono.core.io.folder_pin.Folder.remove_verified`）
+    先頭の後のファイルで、替わった物を元の名前へ戻せずに仮のフォルダへ残した時は、その場所を
+    返す（先頭なら :class:`LeftInShelterError` のまま上げる 場所は ``filename``）
     """
+    stranded: list[Path] = []
     parent = item.paths[0].parent
     with folder_of(parent, steady=True) as held:
         if held.identity() != item.folder:
@@ -1814,12 +1828,15 @@ def _remove_counted(item: TrimItem) -> None:
                 removed = held.remove_verified(path.name, mark)
             except FileNotFoundError:
                 continue
-            except OSError:
+            except OSError as exc:
                 if index == 0:
                     raise
+                if isinstance(exc, LeftInShelterError):
+                    stranded.append(Path(exc.filename))
                 continue
             if not removed and index == 0:
                 raise OSError(f"数えた後に別の物へ替わったので消しません: {path}")
+    return stranded
 
 
 def _trim_item(label: str, counted: Sequence[_Counted], stamp: float | None = None) -> TrimItem:
@@ -1927,6 +1944,7 @@ def trim_state(
     allowed: Iterable[Path] | None = None,
     failed: list[TrimItem] | None = None,
     spare: Iterable[Path] = (),
+    left: list[Path] | None = None,
 ) -> list[TrimItem]:
     """容量を ``limit`` バイトに収めるよう古い物から片付ける 片付けた物を返す
 
@@ -1935,12 +1953,13 @@ def trim_state(
     何を消すかの決まりは :func:`plan_trim` ``allowed`` を渡すと、その中にある物だけを消す
     本人に見せて確かめた一覧を渡す 確かめた後に置き場の中身が変わっても（退避を移した、
     など）、確かめに出していない物は消さない 消せなかった物は飛ばして ``failed`` へ足す
+    仮のフォルダに残した物の場所は ``left`` へ足す（:func:`discard_items`）
     """
     items = plan_trim(limit, root, spare=spare)
     if allowed is not None:
         approved = {_root_key(path) for path in allowed}
         items = [item for item in items if all(_root_key(path) in approved for path in item.paths)]
-    return discard_items(items, failed=failed)
+    return discard_items(items, failed=failed, left=left)
 
 
 def _owned_files(base: Path) -> list[_Counted]:

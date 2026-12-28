@@ -47,7 +47,13 @@ from sashimono.core.io.atomic import (
     verify_folder,
 )
 from sashimono.core.io.bounded import read_bounded
-from sashimono.core.io.folder_pin import Folder, folder_of, mark_of, verify_pinned
+from sashimono.core.io.folder_pin import (
+    Folder,
+    LeftInShelterError,
+    folder_of,
+    mark_of,
+    verify_pinned,
+)
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     LINKED_COPY,
@@ -107,7 +113,7 @@ def _remember_placed(
     made.append(PlacedCopy(copy, folder, mark_of(written)))
 
 
-def withdraw_copies(made: list[PlacedCopy]) -> list[Path]:
+def withdraw_copies(made: list[PlacedCopy], left: list[Path] | None = None) -> list[Path]:
     """この保存で新しく作った写し（``made``）を取り消す 消した物を返す
 
     本体の確かめ（許した後に書く先やフォルダが替わった）で保存を断った時に呼ぶ 断った保存の写しを
@@ -115,6 +121,9 @@ def withdraw_copies(made: list[PlacedCopy]) -> list[Path]:
     CodeRabbit の講評 前は同じ断り方で写しを作らなかった） 置いたフォルダと写しの身元が覚えた
     ままの物だけを、そのフォルダの手から消す 替わっていれば人の物かもしれないので触らない
     消せなかった物は残す（呼ぶ側が今ある物を知らせる）
+    照らした後に名前が替わり、替わった物を元の名前へ戻せずに仮のフォルダへ残した時は、残した
+    場所を ``left`` へ足す 呼ぶ側は断りの文に添える 元の名前に今ある物は写しではないので、
+    写しとして案内しない（#667 の CodeRabbit の指摘）
     """
     gone: list[Path] = []
     for placed in made:
@@ -126,6 +135,10 @@ def withdraw_copies(made: list[PlacedCopy]) -> list[Path]:
                 # 替えられた別の物（人の写し）を消す（#662）
                 if not held.remove_verified(placed.path.name, placed.mark):
                     continue
+        except LeftInShelterError as exc:
+            if left is not None:
+                left.append(Path(exc.filename))
+            continue
         except OSError:
             continue
         gone.append(placed.path)
