@@ -2010,13 +2010,16 @@ mod os {
 
     /// `os.stat` と同じ物差しの印（装置・番号・大きさ・属性を変えた時刻のナノ秒）
     /// Python の `NameStatus.mark` と同じ値 違う作り方で比べると、同じ物でも違うと見て消せない
+    /// 時刻は i128 で持つ Python の整数は桁を選ばないので、i64 のナノ秒に収まらない遠い日時
+    /// （2262 年より先）の物を渡すと変換で落ち、整理の全体が止まる
     #[allow(clippy::unnecessary_cast)] // 型の幅は OS ごとに違う
-    fn mark_of(found: &libc::stat) -> (u64, u128, u64, i64) {
+    fn mark_of(found: &libc::stat) -> (u64, u128, u64, i128) {
         (
             found.st_dev as u64,
             u128::from(found.st_ino as u64),
             found.st_size as u64,
-            (found.st_ctime as i64) * 1_000_000_000 + found.st_ctime_nsec as i64,
+            i128::from(found.st_ctime as i64) * 1_000_000_000
+                + i128::from(found.st_ctime_nsec as i64),
         )
     }
 
@@ -2026,7 +2029,7 @@ mod os {
         handle: Handle,
         _folder: &Path,
         name: &OsStr,
-    ) -> io::Result<(u64, u128, u64, i64)> {
+    ) -> io::Result<(u64, u128, u64, i128)> {
         let text = c_text(name)?;
         Ok(mark_of(&status_at(
             descriptor(handle)?,
@@ -2061,7 +2064,7 @@ mod os {
         handle: Handle,
         _folder: &Path,
         name: &OsStr,
-        expected: (u64, u128, u64, i64),
+        expected: (u64, u128, u64, i128),
         between: &mut dyn FnMut(&str),
     ) -> io::Result<super::Removal> {
         let folder = descriptor(handle)?;
@@ -3543,7 +3546,7 @@ mod os {
         _handle: Handle,
         folder: &Path,
         name: &OsStr,
-    ) -> io::Result<(u64, u128, u64, i64)> {
+    ) -> io::Result<(u64, u128, u64, i128)> {
         let handle = open(
             &folder.join(name),
             FILE_READ_ATTRIBUTES,
@@ -3568,7 +3571,7 @@ mod os {
         _handle: Handle,
         folder: &Path,
         name: &OsStr,
-        expected: (u64, u128, u64, i64),
+        expected: (u64, u128, u64, i128),
         between: &mut dyn FnMut(&str),
     ) -> io::Result<super::Removal> {
         // フォルダへ替わっていても開けるよう BACKUP_SEMANTICS を付ける 付けないと断られ、別の物に
@@ -3670,20 +3673,24 @@ mod os {
     /// ナノ秒） 違う作り方で比べると、同じ物でも違うと見て消せない
     fn identity_of(handle: RawHandle) -> io::Result<(u64, u128, u64, i64)> {
         let (device, inode, size, held) = file_identity(handle)?;
-        Ok((device, inode, size, nanoseconds(&held.written)))
+        // 身元の更新時刻は前からの i64 のまま（ほかの照らし方と同じ値に保つ 前の換算と同じく
+        // 収まらない値は折り返す）
+        Ok((device, inode, size, nanoseconds(&held.written) as i64))
     }
 
     /// 開いた普通のファイルの印 Python の `NameStatus.mark` と同じ値（装置・番号・大きさ・
     /// 作った時刻のナノ秒 `os.stat` の `st_birthtime_ns`） 更新時刻は写しで合わせられるので
     /// 入れない（[`identity_of`] と分ける）
-    fn mark_of(handle: RawHandle) -> io::Result<(u64, u128, u64, i64)> {
+    fn mark_of(handle: RawHandle) -> io::Result<(u64, u128, u64, i128)> {
         let (device, inode, size, held) = file_identity(handle)?;
         Ok((device, inode, size, nanoseconds(&held.created)))
     }
 
     /// 1601 年からの 100 ナノ秒を 1970 年からのナノ秒へ（Python と同じ換算）
-    fn nanoseconds(time: &FileTime) -> i64 {
-        let ticks = (i64::from(time.high) << 32) | i64::from(time.low);
+    /// i128 で計算する i64 だと 2262 年より先の時刻で掛け算が溢れ、Python の `os.stat` と違う
+    /// 値になって照らしても合わない（作った時刻はアプリの外から好きに付けられる）
+    fn nanoseconds(time: &FileTime) -> i128 {
+        let ticks = (i128::from(time.high) << 32) | i128::from(time.low);
         (ticks - 116_444_736_000_000_000) * 100
     }
 
@@ -4155,7 +4162,7 @@ fn safe_io_remove_verified(
     handle: Handle,
     folder: PathBuf,
     name: OsString,
-    expected: (u64, u128, u64, i64),
+    expected: (u64, u128, u64, i128),
     between: Option<Py<PyAny>>,
 ) -> PyResult<(bool, Option<OsString>)> {
     checked(&name)?;
@@ -4376,7 +4383,7 @@ mod tests {
     fn remove(
         folder: &Path,
         name: &str,
-        expected: (u64, u128, u64, i64),
+        expected: (u64, u128, u64, i128),
         between: &mut dyn FnMut(&str),
     ) -> io::Result<Removal> {
         let handle = os::open_folder(folder, false).expect("フォルダを開けない");
@@ -4385,7 +4392,7 @@ mod tests {
         outcome
     }
 
-    fn mark(folder: &Path, name: &str) -> (u64, u128, u64, i64) {
+    fn mark(folder: &Path, name: &str) -> (u64, u128, u64, i128) {
         let handle = os::open_folder(folder, false).expect("フォルダを開けない");
         let found = os::mark_at(handle, folder, OsStr::new(name));
         os::close_folder(handle).expect("フォルダを閉じられない");

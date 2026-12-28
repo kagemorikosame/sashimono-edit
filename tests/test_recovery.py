@@ -1985,6 +1985,47 @@ class TestLeftoverShelters:
         assert failed == [full] and (full / "x").read_bytes() == b"kept"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="作った時刻を替えられるのは Windows だけ")
+class TestFarFutureTimes:
+    """作った時刻が i64 のナノ秒に収まらない控え（2262 年より先）も、照らして消せる（#667）
+
+    作った時刻はアプリの外から好きに付けられる 収まらない値で落ちると、整理の全体が止まり、
+    残りの控えも消せない（名前で消していた前は消せた）
+    """
+
+    #: 2500-01-01 の 1970 年からのナノ秒（i64 の上限を越える）
+    FAR = 16_725_225_600_000_000_000
+
+    def _backups(self, state: Path, count: int) -> list[Path]:
+        from tests.core.test_pre_upgrade_copy import _set_created
+
+        target = state.parent / "本編.sme"
+        made = []
+        for number in range(count):
+            target.write_bytes(bytes([number]) * 100)
+            copied = backup_before_save(target, state, keep=200)
+            assert copied is not None
+            made.append(copied)
+        _set_created(made[0], self.FAR)
+        assert folder_pin.mark_of(made[0].stat())[3] == self.FAR
+        return made
+
+    def test_turning_generations_removes_it_and_goes_on(self, tmp_path: Path) -> None:
+        # 壊れると、遠い日時の控えの変換で落ち、世代の入れ替えが止まって残りも消せない
+        state = tmp_path / "state"
+        made = self._backups(state, 3)
+        failed: list[Path] = []
+        recovery.trim_backups(state.parent / "本編.sme", state, keep=1, failed=failed)
+        assert [path.exists() for path in made] == [False, False, True] and failed == []
+
+    def test_discarding_removes_it_and_goes_on(self, tmp_path: Path) -> None:
+        # 壊れると、容量と世代数の整理が遠い日時の控えで止まり、後の項目を消さない
+        state = tmp_path / "state"
+        made = self._backups(state, 3)
+        assert len(discard_items(plan_prune(1, state))) == 2
+        assert [path.exists() for path in made] == [False, False, True]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows は移さずに開いた手で消す")
 class TestMovingOnlyWhatWasChecked:
     """Linux と macOS は、移す前に名前の物が照らした普通のファイルのままかをもう 1 度見る（#667）
@@ -2022,7 +2063,10 @@ class TestMovingOnlyWhatWasChecked:
         assert [path.name for path in tmp_path.iterdir()] == ["写し.sme"]
 
     def test_a_folder_swapped_in_just_before_moving_goes_back(self, tmp_path: Path) -> None:
-        # 壊れると、移す直前にフォルダへ替えられた物を、仮のフォルダに置いたままにする
+        # 壊れると、移す直前にフォルダへ替えられた物を、置き換えない改名が使える置き場でも
+        # 仮のフォルダに置いたままにするか、使えない置き場で中身を失うか場所を知らせない
+        # フォルダはハードリンクを張れないので、戻せるかは置き場が置き換えない改名を持つかで決まる
+        # 使えない置き場（NFS など）では、残して場所を知らせるのが正しい動き
         named = tmp_path / "写し.sme"
         named.write_bytes(b"ours")
         moved = tmp_path / "退けた.sme"
@@ -2033,7 +2077,14 @@ class TestMovingOnlyWhatWasChecked:
                 named.mkdir()
                 (named / "人の物").write_bytes(b"theirs")
 
-        assert not self._remove(tmp_path, swap)
+        try:
+            assert not self._remove(tmp_path, swap)
+        except folder_pin.LeftInShelterError as exc:
+            left = Path(str(exc.filename))
+            assert folder_pin.in_shelter(left) and left.parent.parent == tmp_path
+            assert (left / "人の物").read_bytes() == b"theirs"
+            assert moved.read_bytes() == b"ours" and not named.exists()
+            return
         assert (named / "人の物").read_bytes() == b"theirs"
         assert moved.read_bytes() == b"ours"
         assert sorted(path.name for path in tmp_path.iterdir()) == ["写し.sme", "退けた.sme"]

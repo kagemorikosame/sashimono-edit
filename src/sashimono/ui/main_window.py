@@ -713,6 +713,9 @@ class MainWindow(QMainWindow):
         #: AI が書いた場所と、置き換える前のファイルを残した場所（#327） 作品を開き直した後も
         #: 書き出しの様子や保存の知らせに残るので、:meth:`remembered_names` から返して伏せる
         self._ai_written: set[str] = set()
+        # 知らせに出した、照らして消す途中で残した場所（:meth:`_noted`） 知らせは AI への結果にも
+        # 入る 覚えずに渡すと、伏せる所が空白の入ったユーザー名の途中で止まり、残りが漏れる
+        self._noted_places: set[str] = set()
         if path is not None and not self._claim(path):
             # 別の窓で開いていて、開くのをやめると選ばれた 中身だけ見せて保存先を
             # 持たないと、錠を持たないまま同じファイルへ保存できてしまう 空で始める
@@ -1818,6 +1821,7 @@ class MainWindow(QMainWindow):
             failed: list[TrimItem] = []
             left: list[Path] = []
             done = discard_items(approved_trim, failed=failed, left=left)
+            self._noted(left)
             note = _removal_note(tr("確かめた物を片付けた"), done, failed, left)
             if note:
                 self.statusBar().showMessage(note, 15000)
@@ -3961,7 +3965,7 @@ class MainWindow(QMainWindow):
                         tr(
                             "（前の版で開ける写しを取り消す間に名前が別の物へ替わり、"
                             "元の名前へ戻せなかった物を {place} に残した）",
-                            place="、".join(str(path) for path in left),
+                            place=self._noted(left),
                         ),
                     )
                 elif copy is not None and copy in occupied:
@@ -3996,7 +4000,7 @@ class MainWindow(QMainWindow):
                         exc,
                         tr(
                             "（前に取り消す途中で残った物が {place} にある）",
-                            place="、".join(str(path) for path in leftovers),
+                            place=self._noted(leftovers),
                         ),
                     )
                 raise
@@ -4372,7 +4376,7 @@ class MainWindow(QMainWindow):
             if shelters:
                 note += tr(
                     "（照らして消す途中で残った物を {places} に残した）",
-                    places="、".join(str(path) for path in shelters),
+                    places=self._noted(shelters),
                 )
         if private:
             return note
@@ -4820,6 +4824,7 @@ class MainWindow(QMainWindow):
                         left=left,
                     )
                 )
+        self._noted(left)
         return _removal_note(
             tr("容量の上限 {limit}MB を超えたので片付けた", limit=limit_mb), items, failed, left
         )
@@ -6819,6 +6824,15 @@ class MainWindow(QMainWindow):
         folder = self._preferences.export_folder
         return Path(folder) if folder else None
 
+    def _noted(self, paths: list[Path]) -> str:
+        """知らせに出す場所を並べ、AI へ渡す時に伏せるよう全体を覚える（:meth:`remembered_names`）
+
+        画面には本当の場所を出す 覚えないと、AI へは場所の形で見分けて伏せる所に任され、空白の
+        入ったユーザー名（``C:\\Users\\Review User\\...``）では空白の前までしか伏せられない
+        """
+        self._noted_places.update(str(path) for path in paths)
+        return "、".join(str(path) for path in paths)
+
     def remembered_names(self) -> tuple[str, ...]:
         """アプリが作品の外で覚えている名前と場所（#342 :class:`EditorHost` を参照）
 
@@ -6826,6 +6840,7 @@ class MainWindow(QMainWindow):
         前に開いていた作品の場所、設定に入った置き場（退避・バックアップと書き出しのフォルダ）
         """
         names = set(self._subtitles.remembered_names()) | self._left_paths | self._ai_written
+        names |= self._noted_places
         names.update(self._assistant_export.remembered_names())
         # パッケージの書き出し先と開いたパッケージ（#423） 様子（package_status）に残る
         names.update(self._package.remembered_names())
