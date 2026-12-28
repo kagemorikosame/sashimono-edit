@@ -415,24 +415,77 @@ class TestColourShiftOverOne:
         # 下の絵を写す重ね方は遅いので、1 を越える色を出す物だけが通る
         from sashimono.engine.render.renderer import _blend_of
 
-        effect, _ = _mapped("色ずれ", SHIFT)
-        effect = Effect(kind=effect.kind, params={**effect.params, "pair": pair, "manner": manner})
-        clip = Clip(
-            timeline_start=0,
-            duration=10,
-            source=_square(10),
-            effects=(effect,),
-            blend_mode=blend,
+        effect = self._shift(pair, manner)
+        clip = Clip(timeline_start=0, duration=10, source=_square(10), blend_mode=blend)
+        assert _blend_of(clip, (effect,)) == expected
+        hidden = Effect(kind=effect.kind, params=effect.params, enabled=False)
+        assert _blend_of(clip, (hidden,)) == blend
+
+    @staticmethod
+    def _shift(pair: str = "rg_b", manner: str = "aviutl") -> Effect:
+        effect, _ = _mapped("色ずれ", SHIFT, ずれ幅="20.0")
+        return Effect(kind=effect.kind, params={**effect.params, "pair": pair, "manner": manner})
+
+    def test_the_way_follows_the_effects_actually_drawn(self) -> None:
+        # 決めるのは描画ごとに GPU へ渡す効果 台本が obj.effect で頼んだ B はクリップに無いが
+        # 掛かる クリップに残っていても掛けない効果（置いてから掛ける道の後ろ）では替えない
+        from sashimono.engine.render.renderer import _blend_of
+
+        bare = Clip(timeline_start=0, duration=10, source=_square(10))
+        assert _blend_of(bare, (self._shift(),)) == "over_unit"
+        holding = Clip(timeline_start=0, duration=10, source=_square(10), effects=(self._shift(),))
+        assert _blend_of(holding, ()) == "normal"
+        # 空の一時の画面へ置くときは止めずに置く
+        assert _blend_of(bare, (self._shift(),), staging=True) == "over_unit_keep"
+        assert _blend_of(bare, (), staging=True) == "normal"
+
+    @pytest.fixture
+    def scripts(self, monkeypatch: pytest.MonkeyPatch) -> Any:
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        monkeypatch.setattr(catalog_module, "_catalog", catalog)
+        return catalog
+
+    def _script(self, scripts: Any, name: str, source: str) -> Effect:
+        entry = scripts.add_text(f"aviutl:試験/{name}.anm:0", source)
+        return Effect(kind=entry.identifier, params={})
+
+    def test_a_turned_draw_keeps_the_excess_until_it_meets_the_grey(
+        self, draw: Callable[..., np.ndarray], scripts: Any
+    ) -> None:
+        # 台本で回し、オフスクリーン描画の前に B を掛けた描画は、空の一時の画面へ置いてから
+        # 灰へ重ねる 置くときに止めると、灰へ足す分が残らず縁が (85, 170, 85) に沈む
+        from sashimono.effects.retouch import OFFSCREEN_KIND
+
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        plain = draw(
+            _square(200),
+            (self._script(scripts, "そのまま", "obj.ox = 0"), self._shift(), offscreen),
+            below=GREY_PLATE,
         )
-        assert _blend_of(clip) == expected
-        hidden = Clip(
-            timeline_start=0,
-            duration=10,
-            source=_square(10),
-            effects=(Effect(kind=effect.kind, params=effect.params, enabled=False),),
-            blend_mode=blend,
+        turned = draw(
+            _square(200),
+            (self._script(scripts, "回す", "obj.rz = 180"), self._shift(), offscreen),
+            below=GREY_PLATE,
         )
-        assert _blend_of(hidden) == blend
+        assert tuple(plain[CENTRE, self.LEFT - 10]) == pytest.approx((85, 255, 85), abs=3)
+        # 180 度回すと、左の縁の外の緑だけの所は右の縁の外へ来る
+        assert tuple(turned[CENTRE, CENTRE + 109]) == pytest.approx((85, 255, 85), abs=3)
+
+    def test_a_shift_asked_by_a_script_lights_up_over_grey(
+        self, draw: Callable[..., np.ndarray]
+    ) -> None:
+        # スクリプト制御の obj.effect で頼んだ B（AviUtl2 の効き方）は、クリップの並びに無くても
+        # クリップに置いた B と同じ絵になる
+        from sashimono.effects.script_control import SCRIPT_CONTROL_KIND
+
+        asked = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.effect("色ずれ", "ずれ幅", 20, "角度", 90, "色ずれの種類", "赤緑B")'
+        )
+        image = draw(_square(200), (asked,), below=GREY_PLATE)
+        assert tuple(image[CENTRE, self.LEFT - 10]) == pytest.approx((85, 255, 85), abs=3)
 
 
 class TestHiddenAndOutOfRange:
