@@ -241,6 +241,29 @@ class TestSpinAndTurn:
         assert float(x.at(23)) == pytest.approx(209.0, abs=1.5)
         assert float(y.at(23)) == pytest.approx(-25.0, abs=1.5)
 
+    @pytest.mark.parametrize(
+        ("line", "sign"),
+        [
+            # AviUtl2 に描かせた符号（#664 の r10 カメラを 回転 で目標の所へ置き、どの面が写るかで
+            # 読んだ） 負は -X の向きにずれた所 0 はちょうど始めの値
+            ("X=0,100,回転,0|0", -1),
+            ("X=0,-100,回転,0|0", 1),
+            ("X=0,1,回転,0|0", -1),
+            ("X=0,1024,回転,0|0", -1),
+            ("X=0,3,回転,0|0", 0),
+            ("X=0,99,回転,0|0", 0),
+            ("X=0,10000,回転,0|0", 0),
+            ("X=0,12.34,回転,0|0", 0),
+        ],
+    )
+    def test_spin_keeps_the_rounding_of_aviutl2_at_the_start(self, line: str, sign: int) -> None:
+        # 壊れると、回転 で目標の所へ戻るカメラの向きが AviUtl2 と食い違い、別の面を写すか何も
+        # 写さない（#664 の f11 r04 の 0 コマ目） cos と sin の形ではどれもちょうど 0 になる
+        params, _ = _transform(line)
+        value = float(_animated(params["pos_x"]).at(0))
+        assert (value > 0) - (value < 0) == sign
+        assert abs(value) < 1e-9
+
     def test_turned_positions_go_the_short_way_round(self) -> None:
         # 直線移動(回転) は X Y Z を角度の組と見て短い向きで回す X は -120 から ±180 をまたいで 120
         params, _ = _transform(

@@ -275,7 +275,8 @@ class CameraStage:
         ahead = float(rows[2] @ (np.asarray(centre, dtype=np.float64) - eye))
         focal = view.focal
         # カメラの後ろや近すぎる所は画面の面の距離に置く（写り方は同じ 前後だけが変わる）
-        distance = ahead if ahead > 1.0 else focal
+        # 近い側の限り（AviUtl2 と同じ効き方は画面までの距離の 1/20）より手前に置くと切れる
+        distance = ahead if ahead > view.near else focal
         scale = distance / focal
         # 画面の画素（中央が原点）からカメラの右・下・前の向きへ そこから空間へ
         flat = ((x0, y1), (x1, y1), (x0, y0), (x1, y0))

@@ -568,3 +568,34 @@ def test_a_camera_spun_through_the_vertical_shows_nothing(tmp_path: Path) -> Non
         .replace("目標Z=30.00", "目標Z=0.00")
     )
     assert all(_read_view(tmp_path, camera, frame).blind for frame in range(1, 30))
+
+
+@pytest.mark.parametrize(
+    ("written", "read"),
+    [
+        # AviUtl2 は位置を小数 2 桁へ四捨五入して読んだ（#664 の r12 偶数へ丸めると 0.025 が 0.02）
+        ("0.004", 0.0),
+        ("0.005", 0.01),
+        ("0.0149", 0.01),
+        ("0.015", 0.02),
+        ("0.025", 0.03),
+        ("-0.005", -0.01),
+        # 位置は ±100000 の端へ寄せて読んだ（r15 r16）
+        ("150000.00", 100000.0),
+        ("-250000.00", -100000.0),
+    ],
+)
+def test_positions_are_read_like_aviutl2(tmp_path: Path, written: str, read: float) -> None:
+    # 壊れると、手で書いた細かい値や大きな値で、AviUtl2 と違う所から撮る（Y 1000000 のカメラが
+    # AviUtl2 では 100000 の所から箱を写したのに、何も写さなかった g02）
+    text = (
+        HEAD
+        + _camera_object(0).replace("X=100.00", f"X={written}")
+        + _text_object(1, layer=1, z=0.0).replace("Z=0.00", f"Z={written}")
+    )
+    project = place(text, project_with(LayerMode.MIXED), tmp_path)
+    camera = next(clip for clip in _clips(project) if clip.is_camera)
+    assert camera.source is not None
+    assert _number(camera.source.params["pos_x"]) == read
+    shot = next(clip for clip in _clips(project) if not clip.is_camera)
+    assert _number(_transform(shot)["pos_z"]) == read

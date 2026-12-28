@@ -44,6 +44,11 @@ __all__ = [
 #: 近い側は、カメラのすぐ前の点で拡大率が発散しないための下限（projection の _NEAREST と同じ）
 NEAR = 1.0
 FAR = 1_000_000.0
+#: AviUtl2 の近い側の限りは、画面までの距離（:attr:`CameraView.focal`）のこの割合 手前の物は
+#: 描かない（#664 の r13 r14 視野角 0 で 51.15 は消え 51.25 は写り、60 度で 15.55 と 15.6、
+#: 90 度で 8.9 と 9.0 どれも距離の 1/20 の前後） 遠い側は ±10 万の端から端の斜め（約 35 万）
+#: でも写ったので、:data:`FAR` のままでよい
+_AVIUTL_NEAR = 1.0 / 20.0
 
 #: 目標サイズ固定視野角で狭められる下限（度） 0 にすると距離が無限になる
 _NARROWEST = 0.1
@@ -95,8 +100,31 @@ class CameraView:
         """
         if self.manner != "aviutl" or self.shaken:
             return False
-        dx, dy, dz = (t - e for t, e in zip(self.target, self.eye, strict=True))
+        dx, dy, dz = (float(value) for value in self._aim())
         return dx == 0.0 and dz == 0.0 and dy != 0.0
+
+    def _aim(self) -> np.ndarray:
+        """カメラから目標への向き（長さはそのまま）
+
+        AviUtl2 と同じ効き方は、位置を単精度へ丸めてから引く 回転 の端数（1e-14 ほど）は、
+        0 の周りでは残って向きを決めるのに、10 から 110 の 回転 で 10 に重ねた目標はちょうど
+        重なったときと同じ奥を写した（#664 の r10 sx_10_110 など 7 本） 単精度の 10 の刻みは
+        1e-6 ほどで、端数は丸めで消える
+        """
+        if self.manner == "aviutl":
+            eye = np.asarray(self.eye, dtype=np.float32).astype(np.float64)
+            target = np.asarray(self.target, dtype=np.float32).astype(np.float64)
+            return target - eye
+        return np.asarray(self.target, dtype=np.float64) - np.asarray(self.eye, dtype=np.float64)
+
+    @property
+    def near(self) -> float:
+        """これより手前は写さない距離（画素） AviUtl2 と同じ効き方だけ画面までの距離で決まる"""
+        if self.manner == "aviutl":
+            # 丸めの分だけ手前へ寄せる 視野角 90 は tan の端数で限りが 9 の 2e-15 先になり、
+            # AviUtl2 が写したちょうど 9 の物を消す
+            return max(NEAR, self.focal * _AVIUTL_NEAR * (1.0 - 1e-9))
+        return NEAR
 
     @property
     def focal(self) -> float:
@@ -108,10 +136,12 @@ class CameraView:
 
     def basis(self) -> np.ndarray:
         """カメラの右・下・前の 3 本（行） 真上や真下を見ても崩れないように上を選び直す"""
-        eye = np.asarray(self.eye, dtype=np.float64)
-        forward = np.asarray(self.target, dtype=np.float64) - eye
+        forward = self._aim()
         length = float(np.linalg.norm(forward))
-        forward = np.array([0.0, 0.0, 1.0]) if length < 1e-9 else forward / length
+        # AviUtl2 と同じ効き方は、ちょうど重なった時だけ奥を向く 回転 の端数（1e-14 ほど）だけ
+        # ずれた所でも、ずれた向きを見た（#664 の r10 X を 0 から 100 へ 0 度 回転 は +X の面）
+        coincide = length == 0.0 if self.manner == "aviutl" else length < 1e-9
+        forward = np.array([0.0, 0.0, 1.0]) if coincide else forward / length
         # 画面の上は Y が負の向き 真上・真下を見るときは奥を上の代わりにする
         up = np.array([0.0, -1.0, 0.0])
         right = np.cross(forward, up)
@@ -148,21 +178,23 @@ class CameraView:
     def clip_matrix(self) -> np.ndarray:
         """カメラの向きの点を GL のクリップ空間へ 4x4 Y は GL の上向きへ返す
 
-        奥行き（z）は NEAR..FAR を -1..1 へ 描く側は前後の比べに、別に求めた線形の奥行きを使う
+        奥行き（z）は近い側の限り（:attr:`near`）..FAR を -1..1 へ 描く側は前後の比べに、
+        別に求めた線形の奥行きを使う
         """
         focal = self.focal
         matrix = np.zeros((4, 4))
         matrix[0, 0] = 2.0 * focal / self.width
         matrix[1, 1] = -2.0 * focal / self.height
-        matrix[2, 2] = (FAR + NEAR) / (FAR - NEAR)
-        matrix[2, 3] = -2.0 * FAR * NEAR / (FAR - NEAR)
+        near = self.near
+        matrix[2, 2] = (FAR + near) / (FAR - near)
+        matrix[2, 3] = -2.0 * FAR * near / (FAR - near)
         matrix[3, 2] = 1.0
         return matrix
 
     def project(self, point: Sequence[float]) -> tuple[float, float] | None:
         """空間の点を画面の画素へ（左上が原点 Y 下向き） カメラの後ろは ``None``"""
         x, y, z = (self.view_matrix() @ np.array([*point, 1.0]))[:3]
-        if z < NEAR:
+        if z < self.near:
             return None
         focal = self.focal
         return self.width / 2.0 + focal * x / z, self.height / 2.0 + focal * y / z

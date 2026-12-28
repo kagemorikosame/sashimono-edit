@@ -273,3 +273,41 @@ def test_turning_a_camera_above_the_target_sideways_keeps_it_above() -> None:
     view = camera_view(params, 0, _SIZE, (orbit,))
     assert view.eye == (0.0, 150.0, 0.0)
     assert view.blind
+
+
+@pytest.mark.parametrize(
+    ("fov", "hidden", "shown"),
+    [
+        # AviUtl2 が写さなかった距離と写した距離（#664 の r13 r14 画面までの距離の 1/20 の前後）
+        (0.0, 51.15, 51.25),
+        (60.0, 15.55, 15.6),
+        (90.0, 8.9, 9.0),
+    ],
+)
+def test_aviutl2_does_not_show_what_is_too_close(fov: float, hidden: float, shown: float) -> None:
+    # 壊れると、.aup2 の作品でカメラのすぐ前を通る物が、AviUtl2 では消えるのに大きく写る
+    def seen(distance: float) -> bool:
+        return _aviutl((0.0, 0.0, -distance), fov=fov).project((0.0, 0.0, 0.0)) is not None
+
+    assert not seen(hidden)
+    assert seen(shown)
+    # 標準の効き方は今までどおり 1 画素の所まで写す
+    native = replace(_aviutl((0.0, 0.0, -hidden), fov=fov), manner="native")
+    assert native.project((0.0, 0.0, 0.0)) is not None
+
+
+@pytest.mark.parametrize(
+    ("eye_x", "target_x", "ahead"),
+    [
+        # 0 の周りの端数は残り、端数の向きを見る（#664 の r10 sx_0_100 は +X の面）
+        (-1.4210854715202004e-14, 0.0, False),
+        # 10 の周りの端数は単精度で消え、重なったときと同じ奥を見る（sx_10_110 など 7 本）
+        (10.0 - 1.4210854715202004e-14, 10.0, True),
+        (100.0 + 1.4210854715202004e-14, 100.0, True),
+    ],
+)
+def test_aviutl2_aims_with_single_precision(eye_x: float, target_x: float, ahead: bool) -> None:
+    # 壊れると、.aup2 の 回転 でカメラが目標に戻るコマで、AviUtl2 と違う面を写す
+    view = replace(_aviutl((eye_x, 0.0, 0.0)), target=(target_x, 0.0, 0.0))
+    forward = view.basis()[2]
+    assert bool(abs(forward[2] - 1.0) < 1e-12) is ahead
