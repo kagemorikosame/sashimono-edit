@@ -40,7 +40,11 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import cache
 from typing import Literal
+
+import numpy as np
+from numpy.polynomial import Polynomial
 
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.model import AnimatedValue, Interpolation, Keyframe
@@ -665,45 +669,79 @@ def _hokan(
 #: 1 フレームの区切りをベジェへ寄せるときに比べる時刻の数（:meth:`_HokanTrack._closest`）
 _CLOSEST_SAMPLES = 24
 
+#: 1 フレームの区切りで選ぶ横の制御点の升目の細かさ（0..1 をこの数で割る）
+_CLOSEST_GRID = 50
 
-def _bezier_fit(
-    times: Sequence[float], shares: Sequence[float], x1: float, x2: float
-) -> tuple[float, tuple[float, float, float, float]] | None:
-    """横の制御点を ``x1`` ``x2`` に決めたベジェで、``times`` の時刻に ``shares`` を通る縦の制御点
+#: 1 フレームの区切りで、選んだベジェが式から外れるかを見る媒介変数の数
+#: ベジェの時刻は媒介変数の 3 次式なので、媒介変数を細かく刻めば時刻の側も隙間なく見られる
+_CLOSEST_CHECK = 1024
 
-    縦の位置は最小二乗で決め、いちばん大きい外れと制御点を返す 決まらなければ ``None``
+
+@cache
+def _closest_grid() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """横の制御点の升目（候補ごとの ``x1`` ``x2``）と、比べる時刻での縦の制御点の重み
+
+    返すのは候補の ``(x1, x2)`` と、比べる時刻ごとの ``y1`` の重み・``y2`` の重み・
+    終わりの値 1 の重み 比べる時刻は決まっているので、媒介変数を時刻から戻す二分法は 1 回だけ
+    解いて使い回す 区切りごとに解くと、中間点を 1 フレームごとに打った行で 1 区切り 28 ミリ秒
+    かかり、600 フレームで 18 秒止まった（PR #669 の CodeRabbit の指摘）
     """
-    rows: list[tuple[float, float, float]] = []
-    for time, share in zip(times, shares, strict=True):
-        low, high = 0.0, 1.0
-        # 横の制御点が 0..1 なら、媒介変数に対して時刻は増えるだけなので二分法で戻せる
-        for _ in range(40):
-            middle = (low + high) / 2.0
-            if _bezier_part(middle, x1, x2) < time:
-                low = middle
-            else:
-                high = middle
-        at = (low + high) / 2.0
-        rest = 1.0 - at
-        rows.append((3.0 * rest * rest * at, 3.0 * rest * at * at, share - at * at * at))
-    aa = sum(a * a for a, _, _ in rows)
-    ab = sum(a * b for a, b, _ in rows)
-    bb = sum(b * b for _, b, _ in rows)
-    ar = sum(a * r for a, _, r in rows)
-    br = sum(b * r for _, b, r in rows)
-    determinant = aa * bb - ab * ab
-    if abs(determinant) < 1e-15:
-        return None
-    y1 = (ar * bb - br * ab) / determinant
-    y2 = (aa * br - ab * ar) / determinant
-    worst = max(abs(a * y1 + b * y2 - r) for a, b, r in rows)
-    return worst, (x1, y1, x2, y2)
+    steps = np.arange(_CLOSEST_GRID + 1) / _CLOSEST_GRID
+    first, second = (part.ravel() for part in np.meshgrid(steps, steps, indexing="ij"))
+    times = np.arange(1, _CLOSEST_SAMPLES) / _CLOSEST_SAMPLES
+    low = np.zeros((first.size, times.size))
+    high = np.ones_like(low)
+    # 横の制御点が 0..1 なら、媒介変数に対して時刻は増えるだけなので二分法で戻せる
+    for _ in range(40):
+        middle = (low + high) / 2.0
+        below = _bezier_part(middle, first[:, None], second[:, None]) < times[None, :]
+        low = np.where(below, middle, low)
+        high = np.where(below, high, middle)
+    at = (low + high) / 2.0
+    rest = 1.0 - at
+    return (
+        np.stack([first, second], axis=1),
+        3.0 * rest * rest * at,
+        3.0 * rest * at * at,
+        at * at * at,
+    )
 
 
-def _bezier_part(at: float, first: float, second: float) -> float:
+def _bezier_part(
+    at: np.ndarray, first: np.ndarray | float, second: np.ndarray | float
+) -> np.ndarray:
     """(0, first, second, 1) を制御点とする 3 次ベジェの媒介変数 ``at`` での値"""
     rest = 1.0 - at
-    return 3.0 * rest * rest * at * first + 3.0 * rest * at * at * second + at * at * at
+    found: np.ndarray = 3.0 * rest * rest * at * first + 3.0 * rest * at * at * second + at**3
+    return found
+
+
+def _hermite_polynomial(start: float, out: float, end: float, into: float) -> Polynomial:
+    """:func:`_hermite` の値を ``at`` の多項式にした物"""
+    return Polynomial(
+        [
+            start,
+            out,
+            3.0 * (end - start) - 2.0 * out - into,
+            2.0 * (start - end) + out + into,
+        ]
+    )
+
+
+def _largest(polynomial: Polynomial) -> float:
+    """``polynomial`` の 0..1 でのいちばん大きい絶対値 数でなければ無限
+
+    両端と、傾きが 0 になる所（多項式の導関数の実の根）を比べる 根を求める誤差に備えて、
+    虚部の小さい根と 0..1 を 32 に割った時刻も見る
+    """
+    turning = polynomial.deriv().roots() if polynomial.degree() > 1 else np.array([])
+    candidates = [
+        np.linspace(0.0, 1.0, 33),
+        np.real(turning[np.abs(np.imag(turning)) < 1e-6]),
+    ]
+    times = np.clip(np.concatenate(candidates), 0.0, 1.0)
+    found = float(np.max(np.abs(polynomial(times))))
+    return found if math.isfinite(found) else math.inf
 
 
 def _hokan_slope(before: Sequence[float], after: Sequence[float]) -> list[float]:
@@ -881,25 +919,58 @@ class _HokanTrack:
                 yield start, self.at(start)[0], control, rough
         yield self.frames[-1], self.values[-1], None, False
 
+    def _shape(self, start: int, end: int) -> tuple[Polynomial, float]:
+        """``start`` から ``end`` の式を、区切りの中の進み具合（0..1）の多項式にした物と、割った数
+
+        区切りは中間点をまたがないので、時間の 3 次式に値の 3 次式を重ねた 9 次の多項式になる
+        大きい値は 2 乗で溢れるので、両端の値と傾きのいちばん大きい物で割って作る
+        """
+        index = max(0, min(bisect.bisect_right(self.frames, start) - 1, len(self.frames) - 2))
+        left, right = self.frames[index], self.frames[index + 1]
+        span = right - left
+        scale = max(
+            1.0,
+            *(abs(number) for number in self.values[index : index + 2]),
+            *(abs(number) for number in self.slopes[index : index + 2]),
+        )
+        moved = _hermite_polynomial(
+            0.0, self.paces[index] * span, 1.0, self.paces[index + 1] * span
+        )
+        value = _hermite_polynomial(
+            self.values[index] / scale,
+            self.slopes[index] / scale,
+            self.values[index + 1] / scale,
+            self.slopes[index + 1] / scale,
+        )
+        local = Polynomial([(start - left) / span, (end - start) / span])
+        shape: Polynomial = value(moved(local))
+        return shape, scale
+
     def _piece(
         self, start: int, end: int, tolerance: float
     ) -> tuple[float, float, float, float] | Literal[False] | None:
         """``start`` から ``end`` を 1 本のベジェで表した制御点 表せなければ ``False``
 
-        両端の値と傾きで作った 3 次の曲線を、区切りの中の 7 つの時刻で式と比べる フレームの間も
-        比べるのは、モーションブラーがフレームの間の時刻でも位置を読むため
+        両端の値と傾きで作った 3 次の曲線と式の差を、区切りの中のすべての時刻で上限と比べる
+        フレームの間も比べるのは、モーションブラーがフレームの間の時刻でも位置を読むため
+        いくつかの時刻だけで比べると、その間で越えても気付かない（PR #669 の CodeRabbit の指摘
+        314,-341,-169 の 74 から 77 は 7 つの時刻では収まり、75.65 フレームの辺りで 0.051 ずれた）
+        式も 3 次の曲線も多項式なので、差のいちばん大きい所は差の導関数の根から求まる
         """
         first, out = self.at(start)
         last, into = self.at(end)
         span = end - start
         rise = last - first
-        for step in range(1, 8):
-            at = step / 8.0
-            exact = self.at(start + at * span)[0]
+        shape, scale = self._shape(start, end)
+        if rise == 0.0:
             # 値の戻ってくる区切りは、止まったままと比べる（下の ``None``）
-            guess = first if rise == 0.0 else _hermite(first, out * span, last, into * span, at)[0]
-            if not abs(exact - guess) <= tolerance:
-                return False
+            guess = Polynomial([first / scale])
+        else:
+            guess = _hermite_polynomial(
+                first / scale, out * span / scale, last / scale, into * span / scale
+            )
+        if not _largest(shape - guess) <= tolerance / scale:
+            return False
         if rise == 0.0:
             # 値が戻ってくる区切り（組の相手のせいで、止まる軸が行き過ぎて戻る所） ベジェは差を
             # 掛けて動くので表せない 両端の傾きが 0 で、中の差も上限の内なら止まったまま
@@ -913,36 +984,43 @@ class _HokanTrack:
 
         整数のフレームにしかキーを打てないので、これ以上は区切れない 両端の傾きで作る形だと
         0,600,0 を 1 フレームずつ動かす物は 11 ずれるが、制御点の横の位置も動かすと 0.6 まで寄る
-        横の位置を升目で選び、縦の位置は最小二乗で決める 値が行って戻る区切り（両端が同じ値）は
-        ベジェで表せないので止めたままにする
+        横の位置を升目（:func:`_closest_grid`）から選び、縦の位置は最小二乗で決める 値が行って
+        戻る区切り（両端が同じ値）はベジェで表せないので止めたままにする 外れるかは、選んだ
+        ベジェの媒介変数を細かく刻んで、その時刻の式と比べて決める
         """
-        first = self.at(start)[0]
-        rise = self.at(start + 1)[0] - first
-        times = [step / _CLOSEST_SAMPLES for step in range(1, _CLOSEST_SAMPLES)]
-        targets = [self.at(start + time)[0] for time in times]
+        shape, scale = self._shape(start, start + 1)
+        first = self.at(start)[0] / scale
+        rise = self.at(start + 1)[0] / scale - first
+        bound = tolerance / scale
         if rise == 0.0:
-            return None, any(abs(target - first) > tolerance for target in targets)
-        shares = [(target - first) / rise for target in targets]
-        best: tuple[float, tuple[float, float, float, float]] | None = None
-        # 粗い升目で当たりを付けてから、その周りを細かく見る
-        candidates = [(index / 10.0, other / 10.0) for index in range(11) for other in range(11)]
-        for refine in (False, True):
-            if refine and best is not None:
-                near_first, near_second = best[1][0], best[1][2]
-                candidates = [
-                    (near_first + index / 50.0, near_second + other / 50.0)
-                    for index in range(-5, 6)
-                    for other in range(-5, 6)
-                ]
-            for x1, x2 in candidates:
-                if not (0.0 <= x1 <= 1.0 and 0.0 <= x2 <= 1.0):
-                    continue
-                fitted = _bezier_fit(times, shares, x1, x2)
-                if fitted is not None and (best is None or fitted[0] < best[0]):
-                    best = fitted
-        if best is None:
+            return None, not _largest(shape - first) <= bound
+        corners, near, far, end = _closest_grid()
+        times = np.arange(1, _CLOSEST_SAMPLES) / _CLOSEST_SAMPLES
+        rest = (shape(times) - first) / rise - end
+        aa = np.sum(near * near, axis=1)
+        ab = np.sum(near * far, axis=1)
+        bb = np.sum(far * far, axis=1)
+        ar = np.sum(near * rest, axis=1)
+        br = np.sum(far * rest, axis=1)
+        determinant = aa * bb - ab * ab
+        usable = np.abs(determinant) >= 1e-15
+        if not np.any(usable) or not math.isfinite(rise):
             return None, True
-        return best[1], best[0] * abs(rise) > tolerance
+        safe = np.where(usable, determinant, 1.0)
+        first_height = (ar * bb - br * ab) / safe
+        second_height = (aa * br - ab * ar) / safe
+        misses = np.abs(near * first_height[:, None] + far * second_height[:, None] - rest)
+        worst = np.where(usable, np.max(misses, axis=1), np.inf)
+        if not np.any(np.isfinite(worst)):
+            return None, True
+        best = int(np.argmin(worst))
+        x1, x2 = (float(part) for part in corners[best])
+        y1, y2 = float(first_height[best]), float(second_height[best])
+        sweep = np.linspace(0.0, 1.0, _CLOSEST_CHECK + 1)
+        along = _bezier_part(sweep, x1, x2)
+        height = _bezier_part(sweep, y1, y2)
+        missed = float(np.max(np.abs(shape(along) - (first + rise * height))))
+        return (x1, y1, x2, y2), not missed <= bound
 
 
 # --- 回転 と (回転)（#606） ---------------------------------------------------------------
@@ -1661,16 +1739,21 @@ def _turned(
     if plan is None or isinstance(plan, str):
         return None
     ends, own = plan
-    if not _fits((left, right, _between(a, b)) for left, right, a, b in ends):
-        # 区間の両端の向きから打つ点の数を数え、値を出す前に止める 折り返しで足す点は値を出す
-        # まで分からないので、越えたかどうかの最後は :func:`_baked` が実際の数で決める
-        _too_many(log, label)
-        return []
     nodes = _continuous([ends[0][2], *(b for _, _, _, b in ends)])
     inner = _rotated_inner(nodes) if motion.method.startswith("補間移動") else None
+    spans = [
+        (left, right, _turn_amount(nodes[index], nodes[index + 1], inner, index))
+        for index, (left, right, _, _) in enumerate(ends)
+    ]
+    if not _fits(spans):
+        # 打つ点の数を値を出す前に数えて止める 数え方は下で打つ物と同じ :func:`_turn_amount`
+        # 折り返しで足す点は値を出すまで分からないので、越えたかどうかの最後は
+        # :func:`_baked` が実際の数で決める
+        _too_many(log, label)
+        return []
     origin = points[0]
     samples: list[tuple[int, float]] = []
-    for index, (left, right, _, _) in enumerate(ends):
+    for index, (left, right, amount) in enumerate(spans):
         a, b = nodes[index], nodes[index + 1]
         near = None if inner is None else (inner[index], inner[index + 1])
 
@@ -1695,7 +1778,7 @@ def _turned(
         # 区間の頭も入れて折り返しを調べてから、前の区間の終わりと重なる頭を除く 頭を先に除くと、
         # 前の区間の終わりから次の点までの飛びを調べず、直線でつないでしまう
         # （PR #647 の CodeRabbit の指摘 170 180 190 の X は 180 の中間点の直後で -180 へ飛ぶ）
-        part = _segment(left, right, _between(a, b), turn_at, True)
+        part = _segment(left, right, amount, turn_at, True)
         part = _split_jumps(part, turn_at, wraps=angular)
         if index > 0:
             part = part[1:]
@@ -1743,6 +1826,25 @@ def _turn_plan(
         for left, right in itertools.pairwise(frames)
     ]
     return ends, axis
+
+
+def _turn_amount(
+    a: Quaternion, b: Quaternion, inner: Sequence[Quaternion] | None, index: int
+) -> float:
+    """区間 ``index``（向き ``a`` から ``b``）で打つ点の数を決める回る量
+
+    単位は :func:`_between` と同じ（度の 4 倍）
+
+    補間移動(回転) は内側の点へ寄って曲がるので、両端の向きが同じでも途中が動く 両端の差だけで
+    数えると 0,0,90 の始めの区間に頭と終わりしか打たず、フレーム 19 が 4.8 ずれた
+    （PR #669 の CodeRabbit の指摘） 曲線は両端の回転と内側の点どうしの回転の間を動くので、
+    両端と内側の点を結ぶ折れ線の長さを回る量と見る
+    """
+    if inner is None:
+        return _between(a, b)
+    near, far = inner[index], inner[index + 1]
+    bent = _between(a, near) + _between(near, far) + _between(far, b)
+    return max(_between(a, b), bent)
 
 
 def _between(a: Quaternion, b: Quaternion) -> float:

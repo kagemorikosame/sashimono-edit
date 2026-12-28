@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from sashimono.compat.aviutl import motion as motion_module
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import _spec_value, map_object
 from sashimono.compat.aviutl.motion import (
@@ -229,6 +230,21 @@ class TestInterpolatedMove:
         assert max(gaps) <= 0.05
         assert not any("1 フレームの区間" in line for line in report.lines())
 
+    def test_the_whole_piece_is_within_the_limit(self) -> None:
+        # 区切りの中の 7 つの時刻だけで比べると、その間で上限を越えても気付かない
+        # （PR #669 の CodeRabbit の指摘 74 から 77 の区切りが 75.65 フレームの辺りで 0.051 ずれた）
+        line, frames = "314,-341,-169,補間移動,0", (0, 67, 77)
+        report = CompatibilityReport()
+        value = animated_value(line, points=frames, log=report, label="X")
+        track = _HokanTrack.build((314.0, -341.0, -169.0), frames)
+        assert track is not None
+        worst = max(
+            abs(float(value.at(step / 200.0)) - track.at(step / 200.0)[0])
+            for step in range(77 * 200 + 1)
+        )
+        assert worst <= 0.05
+        assert not any("1 フレームの区間" in text for text in report.lines())
+
     @pytest.mark.parametrize(
         ("line", "frames"),
         [("0,600,0,補間移動,0", (0, 1, 2)), ("0,100,300,0,補間移動,0", (0, 1, 2, 3))],
@@ -407,6 +423,26 @@ class TestInterpolatedTurn:
         for frame, across, down in ((10, -31.0, 6.0), (30, 29.0, -25.0)):
             assert float(x.at(frame)) == pytest.approx(across, abs=1.0)
             assert float(y.at(frame)) == pytest.approx(down, abs=1.0)
+
+    def test_a_still_segment_that_bends_is_sampled(self) -> None:
+        # 0,0,90 の始めの区間は両端の向きが同じでも、内側の点のせいで途中が動く
+        # 両端の差だけで点の数を決めると頭と終わりしか打たず、フレーム 19 が 4.8 ずれる
+        # （PR #669 の CodeRabbit の指摘）
+        group = ("0,0,90,補間移動(回転),0", "0", "0")
+        x, _ = self._turn(group, 0, (0, 30, 59))
+        nodes = motion_module._continuous(
+            [motion_module._quaternion(angle, 0.0, 0.0) for angle in (0.0, 0.0, 90.0)]
+        )
+        inner = motion_module._rotated_inner(nodes)
+        for frame in range(31):
+            amount = frame / 30.0
+            turned = motion_module._slerp(nodes[0], nodes[1], amount)
+            bent = motion_module._slerp(inner[0], inner[1], amount)
+            exact = motion_module._angles(
+                motion_module._slerp(turned, bent, 4.0 * amount * (1.0 - amount))
+            )[0]
+            # 点は回る量ごとに打ち、間のフレームは直線で結ぶ ほかの回転と同じく 0.1 度の内に収める
+            assert float(x.at(frame)) == pytest.approx(exact, abs=0.1), frame
 
 
 class TestTurnedEdges:
