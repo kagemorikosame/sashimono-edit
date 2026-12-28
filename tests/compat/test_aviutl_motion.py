@@ -333,6 +333,47 @@ class TestDrawingGroups:
         assert float(depth.at(29)) == pytest.approx(162.4, abs=1.0)
 
 
+class TestInterpolatedTurn:
+    """補間移動(回転) の中間点 AviUtl2 v2.1.6a に描かせた位置と比べる（#661 の m6lr m9lr）"""
+
+    @staticmethod
+    def _turn(
+        group: tuple[str, str, str], axis: int, frames: tuple[int, ...]
+    ) -> tuple[AnimatedValue, CompatibilityReport]:
+        report = CompatibilityReport()
+        value = animated_value(
+            group[axis], points=frames, log=report, label="", group=group, axis=axis
+        )
+        return value, report
+
+    def test_a_turn_does_not_stop(self) -> None:
+        # 補間移動 と違い、折り返す中間点でも止まらずに向きを変える（m6lr05）
+        # 前は区間ごとに値が 2 つの形で回し、8 画素ずれて近似の記録を出していた
+        group = ("-300,300,-300,補間移動(回転),0", "0", "0")
+        x, report = self._turn(group, 0, (0, 20, 59))
+        for frame, expected in ((5, 32.0), (10, -6.0), (15, -42.0), (25, -54.0), (40, -4.0)):
+            assert float(x.at(frame)) == pytest.approx(expected, abs=1.0)
+        assert not any("補間移動(回転)" in line for line in report.lines())
+
+    def test_a_wide_step_goes_the_long_way(self) -> None:
+        # 0 から 170 は短い向き（+170）ではなく -190 回った 内側の点どうしが 180 度より離れ、
+        # 短い向きで結ぶため（m9lr14） 短い向きで回すと 180 度ずれる
+        group = ("0,170,補間移動(回転),0", "0", "0")
+        x, _ = self._turn(group, 0, (0, 59))
+        for frame, expected in ((10, -12.0), (30, -96.0), (50, 179.0)):
+            assert float(x.at(frame)) == pytest.approx(expected, abs=1.0)
+
+    def test_a_pair_turns_on_the_sphere(self) -> None:
+        # X と Y が両方 補間移動(回転) なら、向きのまま曲げて回す 軸ごとに曲げると 4 画素ずれる
+        # （m9lr13）
+        group = ("-60,20,60,補間移動(回転),0", "30,-30,40,補間移動(回転),0", "0")
+        x, _ = self._turn(group, 0, (0, 25, 59))
+        y, _ = self._turn(group, 1, (0, 25, 59))
+        for frame, across, down in ((10, -31.0, 6.0), (30, 29.0, -25.0)):
+            assert float(x.at(frame)) == pytest.approx(across, abs=1.0)
+            assert float(y.at(frame)) == pytest.approx(down, abs=1.0)
+
+
 class TestTurnedEdges:
     """(回転) と 回転 の端の扱い（PR #647 のレビュー）"""
 

@@ -22,10 +22,9 @@ AviUtl は動きの付いた数値項目を 1 行で書く 値を並べ、最後
 
 **ここで写せるのは、値の並びと中間点までの補間と、AviUtl2 に描かせて決まりを測った
 動き（反復移動・ランダム移動・移動量指定 #460、補間移動・回転・(回転) の付く物 #605 #606）**
-中間点のある補間移動は #661 で突き止めた AviUtl2 と同じ式で写す（:class:`_HokanTrack`）
-参照式は再現できないので、先頭の値で写して未対応として記録する 組の 補間移動(回転) の
-中間点は式を突き止めきれていないので、測った形に寄せた近似で写して記録する 黙って直線で
-動かすと、実物と違う動きが出たまま気付けない
+中間点のある補間移動と 補間移動(回転) は #661 で突き止めた AviUtl2 と同じ式で写す
+（:class:`_HokanTrack` と :func:`_rotated_inner`） 参照式は再現できないので、先頭の値で
+写して未対応として記録する 黙って直線で動かすと、実物と違う動きが出たまま気付けない
 """
 
 from __future__ import annotations
@@ -132,8 +131,11 @@ _HOKAN_TWO: dict[int, tuple[float, float, float, float]] = {
     FLAG_ACCELERATE | FLAG_DECELERATE: (0.291, 0.0, 0.709, 1.0),
 }
 
-#: 補間移動(回転) の値が 2 つのときの、回す割合の形（#606 の m6lr06 0.6 画素以内）
-_HOKAN_ROTATED_TWO = (0.324, 0.181, 0.671, 0.81)
+#: 補間移動(回転) の内側の点の寄せ方（#661） 中間点の向きから、前後の区間の回転の差のこの数倍だけ
+#: 戻した所に内側の点を置く 1 軸の物では、区間の端の速さが「その区間の回転の 1/√3 と、隣の区間の
+#: 回転の 1 - 1/√3 を足した物」になる数 AviUtl2 v2.1.6a に描かせた 31 本（m6lr05 m6lr06
+#: m9lr01〜m9lr29）のどれも 0.6 画素の内に重なった
+_ROTATED_INNER = (1.0 - 1.0 / math.sqrt(3.0)) / 4.0
 
 #: 中間点のある補間移動の時間の進み（#661） 区間ごとに進み具合を 3 次の式で曲げる強さ
 #: 中間点では前後の点の間のフレーム数の半分、両端では端の区間のフレーム数で 1 つ進む速さを、
@@ -344,11 +346,6 @@ def animated_value(
             if not turned:
                 # 焼く枠に入らずに断った 記録は済んでいる
                 return AnimatedValue(scale(motion.first))
-            if motion.method == "補間移動(回転)" and len(motion.values) > 2:
-                # 組の 補間移動(回転) の中間点は、補間移動 の式（:class:`_HokanTrack`）では寄らない
-                # 折り返しでも止まらず、区間ごとに速さが変わった（#661 の m9lr06 で 16 画素）
-                # 区間ごとに値が 2 つの形で回す近似なので記録に残す（m6lr05 で 8 画素）
-                log.note_missing("AviUtl の補間移動(回転)の中間点（測った形に寄せた近似）")
             return _baked(turned, scale, log, label, motion.first)
     if not motion.moves or not usable:
         return AnimatedValue(scale(motion.first))
@@ -1383,6 +1380,74 @@ def _slerp(a: Quaternion, b: Quaternion, amount: float) -> Quaternion:
     return (mixed[0] / norm, mixed[1] / norm, mixed[2] / norm, mixed[3] / norm)
 
 
+def _multiply(a: Quaternion, b: Quaternion) -> Quaternion:
+    """4 元数の積 ``a`` の後に ``b`` を回す（体に付いた軸で ``b`` を回す）"""
+    w1, x1, y1, z1 = a
+    w2, x2, y2, z2 = b
+    return (
+        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+        w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+        w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+    )
+
+
+def _logarithm(q: Quaternion) -> tuple[float, float, float]:
+    """単位 4 元数の回転の軸に、回す角度の半分（ラジアン）を掛けた物"""
+    w, x, y, z = q
+    size = math.sqrt(x * x + y * y + z * z)
+    if size < 1e-12:
+        return 0.0, 0.0, 0.0
+    angle = math.atan2(size, w)
+    return x / size * angle, y / size * angle, z / size * angle
+
+
+def _exponent(vector: Sequence[float]) -> Quaternion:
+    """:func:`_logarithm` の逆"""
+    x, y, z = vector
+    size = math.sqrt(x * x + y * y + z * z)
+    if size < 1e-12:
+        return 1.0, 0.0, 0.0, 0.0
+    scale = math.sin(size) / size
+    return math.cos(size), x * scale, y * scale, z * scale
+
+
+def _continuous(nodes: Sequence[Quaternion]) -> list[Quaternion]:
+    """隣と内積が負にならないよう裏返した向きの並び
+
+    同じ向きでも符号で内側の点（:func:`_rotated_inner`）の置き場所が変わる 裏返さないと、
+    区間の回転を 180 度より大きい向きで数え、AviUtl2 の回らない遠回りをする
+    """
+    found = [nodes[0]]
+    for node in nodes[1:]:
+        if sum(left * right for left, right in zip(found[-1], node, strict=True)) < 0.0:
+            node = (-node[0], -node[1], -node[2], -node[3])
+        found.append(node)
+    return found
+
+
+def _rotated_inner(nodes: Sequence[Quaternion]) -> list[Quaternion]:
+    """補間移動(回転) の中間点ごとの内側の点（#661）
+
+    AviUtl2 v2.1.6a に描かせた 31 本（1 軸の折り返し・比・遠回り・旗・X と Y の組）から突き止めた
+    区間 k の回転（体に付いた軸）を ``v_k`` として、中間点 i の内側の点は向き ``q_i`` から
+    ``v_i - v_(i-1)`` の :data:`_ROTATED_INNER` 倍だけ戻した所 両端の外は回転 0 と見る
+    区間の中は :func:`_turned` が両端の回転と内側の点どうしの回転を 4t(1-t) で寄せる
+    1 軸だけなら角度の 3 次の曲線になり、端の速さは区間の回転の 1/√3 と隣の 1 - 1/√3 の和
+    """
+    turns = [(0.0, 0.0, 0.0)]
+    for left, right in itertools.pairwise(nodes):
+        conjugate = (left[0], -left[1], -left[2], -left[3])
+        turns.append(_logarithm(_multiply(conjugate, right)))
+    turns.append((0.0, 0.0, 0.0))
+    found: list[Quaternion] = []
+    for index, node in enumerate(nodes):
+        before, after = turns[index], turns[index + 1]
+        step = [-_ROTATED_INNER * (late - early) for early, late in zip(before, after, strict=True)]
+        found.append(_multiply(node, _exponent(step)))
+    return found
+
+
 def _still(frame: int) -> float:
     """組の相手の行が無いときの値 書かれていない項目は 0 と見る（既定の位置と角度が 0 なので）"""
     del frame
@@ -1475,7 +1540,7 @@ def _turned(
     測った（#606 の m6lr m7lr X が -300 から 300 へ動く行は 60 から -60 へ 0 を通って動き、
     Y も (回転) で -150 から 150 なら X は -120 から ±180 をまたいで 120 へ動いた）
     組の相手が (回転) でなければ、その行の区切りの値を角度に使い、相手の行はそのまま動く
-    補間移動(回転) は回す割合を測った形（:data:`_HOKAN_ROTATED_TWO`）で進める
+    補間移動(回転) は中間点の前後の向きも使って曲げて回す（:func:`_rotated_inner`）
 
     戻した角度は ±180 で折り返す ``angular`` の項目（角度として描く）は、隣の点と同じ周へ
     そろえて逆向きに 1 周しないようにする 位置の項目は折り返しの前後が別の位置なので、
@@ -1509,10 +1574,13 @@ def _turned(
         # まで分からないので、越えたかどうかの最後は :func:`_baked` が実際の数で決める
         _too_many(log, label)
         return []
-    curve = _HOKAN_ROTATED_TWO if motion.method.startswith("補間移動") else None
+    nodes = _continuous([ends[0][2], *(b for _, _, _, b in ends)])
+    inner = _rotated_inner(nodes) if motion.method.startswith("補間移動") else None
     origin = points[0]
     samples: list[tuple[int, float]] = []
-    for index, (left, right, a, b) in enumerate(ends):
+    for index, (left, right, _, _) in enumerate(ends):
+        a, b = nodes[index], nodes[index + 1]
+        near = None if inner is None else (inner[index], inner[index + 1])
 
         def turn_at(
             frame: int,
@@ -1520,11 +1588,17 @@ def _turned(
             right: int = right,
             a: Quaternion = a,
             b: Quaternion = b,
+            near: tuple[Quaternion, Quaternion] | None = near,
         ) -> float:
             amount = (frame - left) / (right - left)
-            if curve is not None:
-                amount = _ease_curve(amount, curve)
-            return _angles(_slerp(a, b, amount))[own]
+            turned = _slerp(a, b, amount)
+            if near is not None:
+                # 区間の両端を結ぶ回転と、内側の点どうしを結ぶ回転の間を 4t(1-t) で寄せる
+                # 内側の点どうしが 180 度より離れると短い向きで結ぶので、AviUtl2 と同じく遠回りする
+                # （m9lr14 の 0 から 170 は -190 回った）
+                bent = _slerp(near[0], near[1], amount)
+                turned = _slerp(turned, bent, 4.0 * amount * (1.0 - amount))
+            return _angles(turned)[own]
 
         # 区間の頭も入れて折り返しを調べてから、前の区間の終わりと重なる頭を除く 頭を先に除くと、
         # 前の区間の終わりから次の点までの飛びを調べず、直線でつないでしまう
@@ -1648,20 +1722,3 @@ def _line_of(motion: Motion) -> str:
         return text
     tail = f"|{motion.extra}" if motion.extra else ""
     return f"{text},{motion.method},{motion.flags}{tail}"
-
-
-def _ease_curve(amount: float, curve: tuple[float, float, float, float]) -> float:
-    """``cubic-bezier`` の形で進み具合を曲げる キーフレームの補間と同じ計算を使う"""
-    probe = AnimatedValue(
-        0.0,
-        (
-            Keyframe(
-                frame=0,
-                value=0.0,
-                interpolation=Interpolation.BEZIER,
-                control_points=curve,
-            ),
-            Keyframe(frame=1_000_000, value=1.0),
-        ),
-    )
-    return probe.at(amount * 1_000_000)
