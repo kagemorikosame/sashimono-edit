@@ -154,6 +154,17 @@ _HOKAN_TOLERANCE = 0.05
 #: 振れ幅の大きい物の差の上限は、振れ幅に対する割合で決める 絶対の差だけで区切ると、
 #: 振れ幅が桁違いの物（1e300 など）は 1 フレームずつまで区切り、長いオブジェクトで点が溢れる
 _HOKAN_RELATIVE = 1e-6
+#: 補間移動の値の大きさの上限 これより大きい値の行は、曲線を求める入口で 2 の冪で割って
+#: 1 より小さくしてから求める（:func:`_hokan`） 2 の冪で割っても仮数は変わらないので、ずれ・傾き・
+#: 制御点の計算がどれも溢れずに同じ形になる 普通の大きさの値は割らないので、結果のビットも変わらない
+#: 値の大きさごとに演算の順を変えて溢れを避けると、別の式で溢れが残る（PR #669 の CodeRabbit の
+#: 3 回の指摘 振れ幅・傾き・制御点）
+_HOKAN_SAFE = 2.0**500
+#: 区切りを 1 つ確かめる手間を、焼く点いくつぶんと数えるか（焼いてみる枠 :data:`_SCRATCH_BUDGET`）
+#: 回る動きの 1 点は 2 マイクロ秒ほど、区切りを確かめる :meth:`_HokanTrack._piece` は 330 マイクロ
+#: 秒ほど、1 フレームの区切りを寄せる :meth:`_HokanTrack._closest` は 1.3 ミリ秒ほどかかった
+_PIECE_WORK = 200
+_CLOSEST_WORK = 800
 
 
 #: AviUtl1 のトラックバーの行 ``始点,終点,移動方法の番号``
@@ -611,10 +622,20 @@ def _hokan(
             ),
             Keyframe(frame=frames[1], value=scale(values[1])),
         )
+    if _straight.get():
+        # 焼いた点と合わせると枠に入らなかったオブジェクトの写し直し（:func:`baked_object`）
+        # 区切って足す点をやめて、回る動きや反復移動を先頭の値で止めずに済ませる
+        if log is not None:
+            log.note_missing(
+                f"AviUtl の補間移動の区切りが焼く枠に入らない（中間点を直線で結んだ）: {label}"
+            )
+        return _lined(values, frames, scale)
+    size = max((abs(value) for line in (values, *partners) for value in line), default=0.0)
+    shift = math.frexp(size)[1] if size > _HOKAN_SAFE else 0
     track = _HokanTrack.build(
-        values,
+        tuple(math.ldexp(value, -shift) for value in values),
         frames,
-        partners,
+        [tuple(math.ldexp(value, -shift) for value in line) for line in partners],
         still_start=bool(flags & FLAG_ACCELERATE),
         still_end=bool(flags & FLAG_DECELERATE),
     )
@@ -627,7 +648,8 @@ def _hokan(
             Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
             for frame, value in zip(frames, values, strict=True)
         )
-    pieces = track.pieces(_curve_room())
+    pieces, used = track.pieces(shift, _work_room(), _point_room())
+    _worked(used)
     if pieces is None:
         # 区切って足す点が焼く枠に入らない 区切らずに中間点を直線で結ぶ（区切る前の写し方）
         # 区切る手間も作品の大きさも、読み込みの枠の内に収める（PR #669 の CodeRabbit の指摘）
@@ -639,6 +661,9 @@ def _hokan(
             Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
             for frame, value in zip(frames, values, strict=True)
         )
+    pieces = [
+        (frame, math.ldexp(value, shift), control, rough) for frame, value, control, rough in pieces
+    ]
     if not all(math.isfinite(value) for _, value, _, _ in pieces):
         # 値の端（1e308 ほど）では、曲線の途中の値が溢れる 区切りの値が無限だと作品を開けない
         if log is not None:
@@ -674,7 +699,19 @@ def _hokan(
             )
     if lined and log is not None:
         log.note_missing(f"AviUtl の補間移動の曲線を作れない区間を直線にした: {label}")
+    # 中間点のキーは区切らなくても打つ 区切って足した分だけを作品に残る点として数える
+    _added(len(keyframes) - len(frames))
     return tuple(keyframes)
+
+
+def _lined(
+    values: tuple[float, ...], frames: tuple[int, ...], scale: Callable[[float], float]
+) -> tuple[Keyframe, ...]:
+    """中間点を直線で結ぶキーフレーム 補間移動の曲線を作れないか、区切りが枠に入らないとき"""
+    return tuple(
+        Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
+        for frame, value in zip(frames, values, strict=True)
+    )
 
 
 #: 1 フレームの区切りをベジェへ寄せるときに比べる時刻の数（:meth:`_HokanTrack._closest`）
@@ -899,8 +936,8 @@ class _HokanTrack:
         return value, slope * (speed / span)
 
     def pieces(
-        self, limit: int | None
-    ) -> list[tuple[int, float, tuple[float, float, float, float] | None, bool]] | None:
+        self, shift: int, work: int | None, points: int | None
+    ) -> tuple[list[tuple[int, float, tuple[float, float, float, float] | None, bool]] | None, int]:
         """キーフレームにする点（フレーム・値・次の点までのベジェの制御点・式から外れるか）
 
         区間ごとに、両端の値と傾きで作った 3 次の曲線が式と :data:`_HOKAN_TOLERANCE` の内で重なる
@@ -908,13 +945,18 @@ class _HokanTrack:
         1 画素も動かなかった） 最後の点は制御点を持たない 1 フレームの区切りで上限に収まらない物は
         いちばん近いベジェにして、外れると印を付ける（:meth:`_closest`）
 
-        区切りが ``limit`` を越えたら、そこで止めて ``None`` 区切りを確かめる手間は区切りの数の
-        2 倍ほどなので、区切りの数を抑えれば手間も抑えられる ``None`` の ``limit`` は抑えない
+        値は :func:`_hokan` が 2 の冪（``2 ** shift``）で割った物 上限の 0.05 も同じ数で割って比べる
+        確かめた手間（:data:`_PIECE_WORK` :data:`_CLOSEST_WORK`）が ``work`` を、区切って足す点
+        （中間点のほかのキー）が ``points`` を越えると分かったら止めて ``None``
+        どちらも ``None`` なら抑えない 止めたときも、それまでの手間を 2 つ目に返す
+        捨てた区切りの手間も枠から引かないと、次の行やオブジェクトで同じ計算を何度も繰り返せる
+        （PR #669 の CodeRabbit の指摘）
         """
+        used = 0
         found: list[tuple[int, float, tuple[float, float, float, float] | None, bool]] = []
         spread = max(self.values) - min(self.values)
         reach = max(abs(slope) for slope in self.slopes)
-        tolerance = max(_HOKAN_TOLERANCE, _HOKAN_RELATIVE * max(spread, reach))
+        tolerance = max(math.ldexp(_HOKAN_TOLERANCE, -shift), _HOKAN_RELATIVE * max(spread, reach))
         for index in range(len(self.frames) - 1):
             left, right = self.frames[index], self.frames[index + 1]
             if (
@@ -926,10 +968,14 @@ class _HokanTrack:
                 continue
             waiting = [(left, right)]
             while waiting:
-                if limit is not None and len(found) + len(waiting) > limit:
-                    # 待っている区切りも 1 つ以上の点になる 越えると分かった所で止める
-                    return None
+                # 待っている区切りも 1 つ以上のキーになる 中間点のキー（ここまでの区間と、この
+                # 区間の頭）を除いた数が、区切って足す点
+                if points is not None and len(found) + len(waiting) - index - 1 > points:
+                    return None, used
+                if work is not None and used + _PIECE_WORK > work:
+                    return None, used
                 start, end = waiting.pop()
+                used += _PIECE_WORK
                 control = self._piece(start, end, tolerance)
                 rough = False
                 if control is False:
@@ -938,12 +984,13 @@ class _HokanTrack:
                         waiting.append((middle, end))
                         waiting.append((start, middle))
                         continue
+                    if work is not None and used + _CLOSEST_WORK > work:
+                        return None, used
+                    used += _CLOSEST_WORK
                     control, rough = self._closest(start, tolerance)
                 found.append((start, self.at(start)[0], control, rough))
-                if limit is not None and len(found) > limit:
-                    return None
         found.append((self.frames[-1], self.values[-1], None, False))
-        return found
+        return found, used
 
     def _shape(self, start: int, end: int) -> tuple[Polynomial, float]:
         """``start`` から ``end`` の式を、区切りの中の進み具合（0..1）の多項式にした物と、割った数
@@ -1105,9 +1152,12 @@ class _Trial:
 
     #: 焼いてみるのに使える残り
     room: int
-    #: 出力に残る点（組の相手の軸を除く）
+    #: 出力に残る焼いた点（組の相手の軸を除く）
     out: int = 0
-    #: 補間移動で足したベジェの点
+    #: 出力に残る、補間移動を区切って足したキー（中間点のキーは入らない） 焼いた点と同じく
+    #: 作品に残るので、採るかどうかは ``out`` と合わせて決める
+    added: int = 0
+    #: 補間移動のベジェのキー 保存の大きさを確かめるきっかけ（``BakeTally.grew``）だけに使う
     curves: int = 0
     #: 焼いてみる枠が尽きた
     failed: bool = False
@@ -1127,6 +1177,8 @@ _trial: ContextVar[_Trial | None] = ContextVar("aviutl_bake_trial", default=None
 _holding: ContextVar[bool] = ContextVar("aviutl_bake_holding", default=False)
 #: 先頭の値だけを使い、作品に残さない値を出している間は真（:func:`unkept`）
 _unkept: ContextVar[Unkept | None] = ContextVar("aviutl_bake_unkept", default=None)
+#: 補間移動を区切らずに中間点を直線で結んで写し直している間は真（:func:`baked_object`）
+_straight: ContextVar[bool] = ContextVar("aviutl_bake_straight", default=False)
 #: 組の相手の値を出している間は真（:func:`_member_values`）
 _partnering: ContextVar[bool] = ContextVar("aviutl_bake_partnering", default=False)
 
@@ -1166,21 +1218,31 @@ def baked_object[T](build: Callable[[CompatibilityReport], T], log: Compatibilit
     tally = _budget.get()
     if tally is None or _trial.get() is not None or _holding.get():
         return build(log)
-    if tally.scratch > 0:
+    for straight in (False, True):
+        # 区切って足す点と焼いた点を合わせて枠を越えたら、まず補間移動を直線へ戻して数え直す
+        # 焼いた点だけなら入る物を、曲線のせいで回る動きや反復移動ごと先頭の値で止めない
+        # （PR #669 の CodeRabbit の指摘 main で動いていた物を失わない）
+        if tally.scratch <= 0:
+            break
         trial = _Trial(tally.scratch)
         notes = CompatibilityReport()
         token = _trial.set(trial)
+        lined = _straight.set(straight)
         try:
             result = build(notes)
         finally:
+            _straight.reset(lined)
             _trial.reset(token)
         tally.scratch = trial.room
-        if not trial.failed and trial.out + trial.curves <= tally.left:
-            tally.left -= trial.out + trial.curves
+        if not trial.failed and trial.out + trial.added <= tally.left:
+            tally.left -= trial.out + trial.added
             tally.baked += trial.out
             tally.curves += trial.curves
             log.merge(notes.records())
             return result
+        if trial.failed or not trial.added or trial.out > tally.left:
+            # 直線へ戻しても入らない（焼いた点だけで越えるか、焼いてみる枠が尽きた）
+            break
     held = _holding.set(True)
     try:
         return build(log)
@@ -1276,34 +1338,66 @@ def _scrap(count: int) -> None:
     trial.room -= count
 
 
-def _curve_room() -> int | None:
-    """補間移動で区切って足せるベジェの点の数 枠の外なら ``None``（抑えない）
+def _work_room() -> int | None:
+    """補間移動の区切りを確かめるのに使える手間 枠の外なら ``None``（抑えない）
 
-    焼いてみている間は焼いてみる枠の残り、そうでなければ出力の枠の残り 区切る前に渡して、
-    入らないと分かった所で区切るのを止める（:meth:`_HokanTrack.pieces`）
+    焼いてみている間は焼いてみる枠の残り、写し直している間（:func:`baked_object` が止めた後や、
+    :func:`bake_budget` の中で直に呼ばれたとき）は読み込みの焼いてみる枠の残り
     """
     trial = _trial.get()
     if trial is not None:
         return trial.room
     tally = _budget.get()
-    return None if tally is None else tally.left
+    return None if tally is None else tally.scratch
 
 
-def _curved(count: int) -> None:
-    """補間移動で足したベジェの点を枠から取って数える 保存の大きさを確かめるきっかけにもする
-
-    焼いた点と同じく作品に残るので、同じ枠から取る 区切る前に :func:`_curve_room` で
-    入ると確かめているので、ここでは足りなくならない 焼いた点の数（``baked``）には入れない
-    """
+def _worked(count: int) -> None:
+    """補間移動の区切りを確かめた手間を :func:`_work_room` と同じ枠から引く 捨てた物の分も引く"""
     trial = _trial.get()
     if trial is not None:
         trial.room -= min(count, trial.room)
+        return
+    tally = _budget.get()
+    if tally is not None:
+        tally.scratch -= min(count, tally.scratch)
+
+
+def _point_room() -> int | None:
+    """補間移動を区切って足せるキーの数 焼いてみている間と枠の外は ``None``（ここでは抑えない）
+
+    焼いてみている間は、焼いた点と合わせて :func:`baked_object` が決める
+    """
+    if _trial.get() is not None:
+        return None
+    tally = _budget.get()
+    return None if tally is None else tally.left
+
+
+def _added(count: int) -> None:
+    """補間移動を区切って足したキーを、作品に残る点として数える
+
+    焼いてみている間は数えるだけで、採るかどうかは :func:`baked_object` が焼いた点と合わせて決める
+    そうでなければ出力の枠から取る（区切る前に :func:`_point_room` で入ると確かめている）
+    """
+    trial = _trial.get()
+    if trial is not None:
+        if trial.counting:
+            trial.added += count
+        return
+    tally = _budget.get()
+    if tally is not None:
+        tally.left -= min(count, tally.left)
+
+
+def _curved(count: int) -> None:
+    """補間移動のベジェのキーを数える 保存の大きさを確かめるきっかけにする（枠からは取らない）"""
+    trial = _trial.get()
+    if trial is not None:
         if trial.counting:
             trial.curves += count
         return
     tally = _budget.get()
     if tally is not None:
-        tally.left -= min(count, tally.left)
         tally.curves += count
 
 

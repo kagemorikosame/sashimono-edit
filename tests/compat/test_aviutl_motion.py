@@ -22,6 +22,7 @@ from sashimono.compat.aviutl.motion import (
     _HokanTrack,
     animated_value,
     bake_budget,
+    baked_object,
     parse_motion,
     retimed_line,
 )
@@ -67,6 +68,11 @@ def _transform(draw: str, *, frame: str = "0,59") -> tuple[dict[str, object], Co
 def _animated(value: object) -> AnimatedValue:
     assert isinstance(value, AnimatedValue)
     return value
+
+
+def _plain(value: float) -> str:
+    """AviUtl の値の書き方（指数を使わない十進）"""
+    return format(value, "f")
 
 
 class TestParsing:
@@ -948,9 +954,10 @@ class TestObjectBaking:
         assert counts == [60, 60, 2]
         assert tally.stopped == 0
 
-    def test_an_endless_curve_handle_becomes_a_line(self) -> None:
+    def test_an_endless_curve_handle_stays_finite(self) -> None:
         # 値がすべて有限でも、1e308 ほどの両側を行き来すると差が溢れて曲線が無限になる
         # 作品を開くときは無限の値を断るので、そのまま置くと保存できた作品を開き直せない
+        # 曲線を求める入口で 2 の冪で割るので、溢れずに曲線のまま写せる
         huge = "17" + "0" * 307
         report = CompatibilityReport()
         value = animated_value(
@@ -960,7 +967,6 @@ class TestObjectBaking:
             assert math.isfinite(keyframe.value)
             if keyframe.control_points is not None:
                 assert all(math.isfinite(part) for part in keyframe.control_points)
-        assert any("直線にした" in line for line in report.lines())
 
     def test_an_overflowing_slope_does_not_raise(self) -> None:
         # 値も差も有限でも、傾きに速さを掛ける途中で溢れると、差の多項式の根を求める所で落ちた
@@ -979,11 +985,12 @@ class TestObjectBaking:
     def test_curve_pieces_come_out_of_the_budget(self) -> None:
         # 中間点の区間を区切って足すベジェの点も、読み込みの焼く枠から取る 枠に入らなければ
         # 区切らずに中間点を直線で結び、記録に残す（PR #669 の CodeRabbit の指摘）
-        line = ",".join("600" if index % 2 else "0" for index in range(61)) + ",補間移動,0"
         report = CompatibilityReport()
         with bake_budget(5) as tally:
-            value = animated_value(line, points=tuple(range(61)), log=report, label="X")
-        assert len(value.keyframes) == 61
+            value = animated_value(
+                "-300,300,-300,補間移動,0", points=(0, 20, 59), log=report, label="X"
+            )
+        assert len(value.keyframes) == 3
         assert all(keyframe.control_points is None for keyframe in value.keyframes)
         assert any("補間移動の区切りが焼く枠に入らない" in text for text in report.lines())
         assert tally.left == 5
@@ -995,10 +1002,92 @@ class TestObjectBaking:
             value = animated_value(
                 "-300,300,-300,補間移動,0", points=(0, 20, 59), log=report, label="X"
             )
-        curves = sum(keyframe.control_points is not None for keyframe in value.keyframes)
-        assert curves > 2
-        assert tally.left == 1000 - curves
-        assert tally.curves == curves
+        # 数えるのは中間点のほかに足したキーだけ 中間点のキーは区切らなくても打つ
+        added = len(value.keyframes) - 3
+        assert added > 2
+        assert tally.left == 1000 - added
+        assert tally.curves == sum(
+            keyframe.control_points is not None for keyframe in value.keyframes
+        )
+
+    def test_still_segments_are_not_counted_as_added_points(self) -> None:
+        # 0,0,1 は始めの区間が止まったまま、次の区間が 1 本のベジェで、足すキーは無い 止まった
+        # 区間のキーまで数えると、枠が残り 1 で直線になり、フレーム 40 が 0.193 から 0.333 へ
+        # 変わった（PR #669 の CodeRabbit の指摘）
+        report = CompatibilityReport()
+        with bake_budget(0) as tally:
+            value = animated_value("0,0,1,補間移動,0", points=(0, 30, 60), log=report, label="X")
+        assert any(keyframe.control_points is not None for keyframe in value.keyframes)
+        assert float(value.at(40)) == pytest.approx(0.193, abs=0.01)
+        assert not report.missing
+        assert tally.left == 0
+
+    def test_dropped_pieces_still_spend_the_trial_room(self) -> None:
+        # 枠に入らずに捨てた区切りも、確かめた手間は焼いてみる枠から引く 引かないと、次の行や
+        # オブジェクトで同じ計算を何度でも繰り返せる（PR #669 の CodeRabbit の指摘）
+        line = ",".join("600" if index % 2 else "0" for index in range(61)) + ",補間移動,0"
+        report = CompatibilityReport()
+        with bake_budget() as tally:
+            tally.scratch = 3000
+            value = baked_object(
+                lambda log: animated_value(line, points=tuple(range(61)), log=log, label="X"),
+                report,
+            )
+        # 枠に入らずに区切りを捨て、中間点を直線で結んだ それでも確かめた手間は引いている
+        assert all(keyframe.control_points is None for keyframe in value.keyframes)
+        assert any("補間移動の区切りが焼く枠に入らない" in text for text in report.lines())
+        assert tally.scratch < 3000
+
+    @staticmethod
+    def _formula(values: tuple[float, ...], frames: tuple[int, ...], frame: float) -> float:
+        """大きい値の式の値 2 の冪で割って求めてから戻す（割っても形は変わらない）"""
+        track = _HokanTrack.build(tuple(math.ldexp(value, -1024) for value in values), frames)
+        assert track is not None
+        return math.ldexp(track.at(frame)[0], 1024)
+
+    @pytest.mark.parametrize(
+        ("values", "frames"),
+        [
+            # 振れ幅（2e308）が溢れて上限が無限になり、4.73e305 ずれた曲線を記録なしで返した
+            ((-1e308, -5e307, 0.0, 5e307, 1e308), (0, 60, 120, 180, 240)),
+            # 3 x 差が溢れて縦の制御点が (0, 1) になり、フレーム 90 が 1.25e307（式は 1.417e307）
+            ((-1e307, 0.0, 8e307, 9e307), (0, 75, 135, 210)),
+        ],
+    )
+    def test_huge_values_follow_the_formula(
+        self, values: tuple[float, ...], frames: tuple[int, ...]
+    ) -> None:
+        # 値の大きさごとに演算の順を変えても、別の式で溢れが残る 入口で 2 の冪で割ってまとめて
+        # 閉じる（PR #669 の CodeRabbit の指摘）
+        line = ",".join(_plain(value) for value in values) + ",補間移動,0"
+        report = CompatibilityReport()
+        value = animated_value(line, points=frames, log=report, label="X")
+        # 上限は振れ幅（2e308 は無限になるので 1e308 の 2 倍）の 100 万分の 1
+        limit = 1e-6 * 1e308 * 2.0
+        for step in range(frames[-1] * 4 + 1):
+            at = step / 4.0
+            assert abs(float(value.at(at)) - self._formula(values, frames, at)) <= limit
+        assert not report.missing
+
+    def test_curves_go_straight_before_spins_stop(self) -> None:
+        # 焼いた点（回転 フィルタの 122 点）だけなら枠に入るのに、補間移動を区切って足す点と
+        # 合わせると越える物は、まず補間移動を直線へ戻す 回る動きを先頭の値で止めると、
+        # main で動いていた物を失う（PR #669 の CodeRabbit の指摘）
+        body = _object("X=-300,300,-300,補間移動,0", frame="0,20,59") + (
+            "[Object.2]\neffect.name=回転\nX=0,100,回転,0|360\nY=0,100,回転,0|360\n"
+            "Z=0,100,回転,0|360\n"
+        )
+        item, report, tally = _in_budget(None, body)
+        spun = len(_param(item, "rotation_x").keyframes)
+        item, report, tally = _in_budget(spun * 2 + 4, body)
+        assert tally.stopped == 0
+        assert len(_param(item, "rotation_x").keyframes) == spun
+        # 回転 フィルタも pos_x を持つ変形なので、標準描画の変形（最後の物）を見る
+        moving = _animated(
+            [effect.params["pos_x"] for effect in item.clip.effects if "pos_x" in effect.params][-1]
+        )
+        assert len(moving.keyframes) == 3
+        assert any("補間移動の区切りが焼く枠に入らない" in text for text in report.lines())
 
     def test_a_tiny_step_keeps_finite_handles(self) -> None:
         # ごく小さい差（5e-324）で割る所があっても、制御点は有限のまま（PR #647 の指摘）
