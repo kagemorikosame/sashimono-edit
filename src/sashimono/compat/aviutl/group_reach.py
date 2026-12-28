@@ -22,6 +22,7 @@ YMM4 の GroupItem を中身へ移すのと同じ形） どの処理も標本ご
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
@@ -307,7 +308,9 @@ def _windowed(
     """``control`` のエフェクトを ``whole`` に置いた物の時刻へ直す ``part`` の外では何もしない"""
     (low, high), (start, end) = part, whole
     if effect.kind == _FADE:
-        if (control.start, control.end) == (start, end):
+        if (control.start, control.end) == (start, end) == (low, high):
+            # 端がそろっていても、途中に別のグループが挟まると受け持つ区間は前後に分かれる
+            # 区間ごとにそのまま積むと、フェードが 2 回掛かり、間の音まで小さくなる
             return effect
         effect = _fade_as_volume(effect, control.end - control.start, fps)
     definition = registry.require(effect.kind)
@@ -345,12 +348,7 @@ def _window(
             return value
         inside: tuple[Keyframe, ...] = (Keyframe(0, value.static),)
     else:
-        part = value.split_at(source)[1] if source > 0 else value
-        part = part.split_at(length)[0] if part.keyframes[-1].frame >= length else part
-        inside = part.keyframes
-        if any(abs(part.at(f) - value.at(source + f)) > 1e-6 for f in range(length)):
-            # 名前の付いた曲線は途中で切ると形が変わる フレームごとの値で持つ
-            inside = tuple(Keyframe(f, value.at(source + f)) for f in range(length))
+        inside = _cut(value, source, length)
     keys = [replace(key, frame=key.frame + at) for key in inside]
     if keys[0].frame > at:
         keys.insert(0, Keyframe(at, keys[0].value, Interpolation.HOLD))
@@ -358,9 +356,53 @@ def _window(
         keys.insert(0, Keyframe(0, rest, Interpolation.HOLD))
     if at + length < duration:
         # 最後の点から受け持ちの終わりまでは、その値のまま止めておく
-        keys[-1] = replace(keys[-1], interpolation=Interpolation.HOLD)
+        keys[-1] = Keyframe(keys[-1].frame, keys[-1].value, Interpolation.HOLD)
         keys.append(Keyframe(at + length, rest))
     return AnimatedValue(static=keys[0].value, keyframes=tuple(keys))
+
+
+def _cut(value: AnimatedValue, source: int, length: int) -> tuple[Keyframe, ...]:
+    """動く ``value`` の ``source`` から ``length`` フレームの点 頭を 0 から数え直す
+
+    見るのは区間に掛かる点だけ 長い音のグループは点もフレームも多く、全部を引き比べると
+    読み込みが止まって見える（1 時間の反復移動で 10 秒を越えた）
+    """
+    keys, last = value.keyframes, source + length - 1
+    first = max(bisect_right(keys, source, key=_frame_of) - 1, 0)
+    stop = min(bisect_left(keys, last, key=_frame_of), len(keys) - 1)
+    near = keys[first : max(stop, first) + 1]
+    part = AnimatedValue(keyframes=near)
+    if source > 0:
+        part = part.split_at(source)[1]
+    if part.keyframes and part.keyframes[-1].frame >= length:
+        part = part.split_at(length)[0]
+    if not part.keyframes:
+        return (Keyframe(0, part.static),)
+    inside = part.keyframes
+    # 切った区間だけを元と比べる 名前の付いた曲線は途中で切ると形が変わる フレームごとの値で持つ
+    # 後ろから直すのは、前を直すと点の数が変わり、後ろの区間の番号がずれるから
+    for index in sorted({len(near) - 2, 0}, reverse=True):
+        if index < 0 or len(near) < 2:
+            continue
+        left, right = near[index], near[index + 1]
+        if left.interpolation in (Interpolation.LINEAR, Interpolation.HOLD) or (
+            source <= left.frame and right.frame <= last
+        ):
+            continue
+        whole = AnimatedValue(keyframes=(left, right))
+        low, high = max(left.frame, source) - source, min(right.frame, last) - source
+        at = bisect_left(inside, low, key=_frame_of)
+        piece = AnimatedValue(keyframes=inside[at : at + 2])
+        if any(abs(piece.at(f) - whole.at(source + f)) > 1e-6 for f in range(low, high + 1)):
+            made = tuple(Keyframe(f, whole.at(source + f)) for f in range(low, high))
+            # 終わりで切った点も元から読み直す 頭と終わりを続けて切ると、頭で変わった形から値を取る
+            rest = inside[at + 1 :] if right.frame <= last else (Keyframe(high, whole.at(last)),)
+            inside = (*inside[:at], *made, *rest)
+    return inside
+
+
+def _frame_of(key: Keyframe) -> int:
+    return key.frame
 
 
 def _fade_as_volume(effect: Effect, duration: int, fps: float) -> Effect:

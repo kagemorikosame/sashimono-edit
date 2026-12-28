@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import bisect
 import functools
 import itertools
 import math
@@ -261,12 +262,15 @@ class AnimatedValue:
 
     def _surrounding(self, frame: float) -> tuple[Keyframe, Keyframe]:
         """``frame`` を挟む 2 つのキーフレームを返す"""
-        # キーフレーム数は多くても数十なので線形探索で十分 ここが重くなったら
-        # bisect に置き換える
-        for left, right in zip(self.keyframes, self.keyframes[1:], strict=False):
-            if left.frame <= frame < right.frame:
-                return left, right
-        raise AssertionError("端の判定を先に済ませているのでここには来ない")
+        # 二分探索で引く 読み込みで焼いた動きは 1 時間で数千点を越え、頭から探すと
+        # フレームごとに読む所（部分フィルタの範囲など）が点の数だけ遅くなる
+        # 端の判定は呼ぶ側が先に済ませているので、必ず両隣がある
+        index = bisect.bisect_right(self.keyframes, frame, key=_frame_of)
+        return self.keyframes[index - 1], self.keyframes[index]
+
+
+def _frame_of(key: Keyframe) -> int:
+    return key.frame
 
 
 #: イージング 3 種と、名前付きの曲線の向き

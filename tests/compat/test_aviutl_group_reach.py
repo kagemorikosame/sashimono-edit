@@ -15,6 +15,7 @@ import pytest
 
 from sashimono.compat.aviutl.aup2 import Aup2Project, parse_aup2
 from sashimono.compat.aviutl.exo import parse_exo
+from sashimono.compat.aviutl.group_reach import _window
 from sashimono.compat.aviutl.mapping import map_object, map_objects
 from sashimono.compat.aviutl.motion import bake_budget
 from sashimono.compat.aviutl.report import CompatibilityReport
@@ -26,6 +27,8 @@ from sashimono.core.model import (
     AnimatedValue,
     AudioStreamInfo,
     Clip,
+    Interpolation,
+    Keyframe,
     LayerMode,
     MediaItem,
     Project,
@@ -215,6 +218,98 @@ class TestSoundGroup:
         )
         assert points <= 100
         assert any("多すぎる" in line for line in report.lines())
+
+    @staticmethod
+    def _moving_group(limit: int) -> tuple[np.ndarray, list[str]]:
+        """30 フレームの間 0 と 100 を行き来するグループを、焼ける点 ``limit`` までで読む"""
+        text = _text((0, FULL, (_group("0,100,反復移動,0|3"),)), (1, FULL, (SOUND, _play())))
+        report = CompatibilityReport()
+        with bake_budget(limit):
+            (item,) = map_objects(parse_aup2(text).root.as_exo(), RATE, report=report)
+        return _levels(item.clip), sorted(report.missing)
+
+    def test_the_motion_of_the_group_is_paid_for_once(self) -> None:
+        """2 度読むと枠が 2 重に減り、2 度目だけ止まって、音が消えたのに記録が残らない"""
+        whole, missing = self._moving_group(1000)
+        assert not missing
+        assert whole[:, 0].max() > 0.5
+        text = _text((0, FULL, (_group("0,100,反復移動,0|3"),)), (1, FULL, (SOUND, _play())))
+        (item,), _ = _items(parse_aup2(text))
+        kept = sum(
+            len(value.keyframes)
+            for effect in item.clip.effects
+            for value in effect.params.values()
+            if isinstance(value, AnimatedValue)
+        )
+        # 作品に残る点とちょうど同じ枠で足りる
+        tight, missing = self._moving_group(kept)
+        assert not missing
+        assert tight.tolist() == whole.tolist()
+
+    def test_a_group_stopped_by_the_budget_is_counted(self) -> None:
+        # 先頭の値（0）で止まると音が消える 記録が無いと、理由の分からない無音になる
+        heard, missing = self._moving_group(3)
+        assert heard[:, 0].max() == 0.0
+        assert missing
+
+    def test_a_fade_split_by_an_inner_group_runs_once(self) -> None:
+        """両端がそろうだけでそのまま積むと、フェードが 2 回掛かり、外れた区間まで下がる"""
+        fade = "音量フェード\nイン=0.50\nアウト=0.00"
+        text = _text(
+            (0, FULL, (_group(), fade)),
+            (1, (5, 9), (_group(),)),
+            (2, FULL, (SOUND, _play())),
+            off=(1,),
+        )
+        items, missing = _items(parse_aup2(text))
+        assert not missing
+        expected = [1.0 if 5 <= frame <= 9 else min((frame + 0.5) / 15, 1.0) for frame in range(30)]
+        assert _levels(items[-1].clip)[:, 0] == pytest.approx(expected, abs=1e-3)
+
+    @pytest.mark.parametrize("span", [(0, 107_999), (15, 107_980)])
+    def test_a_long_group_is_not_read_frame_by_frame(
+        self, span: tuple[int, int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """1 時間の反復移動を全フレーム引き比べると、読み込みが 10 秒を越えて止まって見える"""
+        moving = _group("0,100,反復移動,0|30")
+        document = parse_aup2(_text((0, (0, 107_999), (moving,)), (1, span, (SOUND, _play()))))
+        reads = 0
+        original = AnimatedValue.at
+
+        def counted(value: AnimatedValue, frame: float) -> float:
+            nonlocal reads
+            reads += 1
+            return original(value, frame)
+
+        monkeypatch.setattr(AnimatedValue, "at", counted)
+        (item,) = _items(document)[0]
+        assert any(effect.kind == "audio_volume" for effect in item.clip.effects)
+        assert reads < 1000
+
+    def test_a_curve_cut_at_both_ends_keeps_its_values(self) -> None:
+        # 頭を切って変わった形から終わりの値を取ると、最後のフレームだけ音が跳ぶ
+        ease = Keyframe(0, 0.0, Interpolation.EASE_IN, curve="quint")
+        value = AnimatedValue(keyframes=(ease, Keyframe(8, 300.0)))
+        window = _window(value, 100.0, 2, 5, 3, 11)
+        inside = [window.at(5 + f) for f in range(3)]
+        assert inside == pytest.approx([value.at(2 + f) for f in range(3)])
+
+    def test_only_the_cut_curve_is_held_by_frames(self) -> None:
+        """切っていない区間までフレームごとに持つと、点が増えて枠を使い切り、動きが止まる"""
+        back = Interpolation.EASE_IN_OUT
+        value = AnimatedValue(
+            keyframes=(
+                Keyframe(0, 0.0, back, curve="back"),
+                Keyframe(20, 100.0, back, curve="back"),
+                Keyframe(1000, 50.0, back, curve="back"),
+                Keyframe(1020, 200.0),
+            )
+        )
+        window = _window(value, 100.0, 10, 0, 1000, 1000)
+        assert [window.at(f) for f in range(1000)] == pytest.approx(
+            [value.at(10 + f) for f in range(1000)]
+        )
+        assert len(window.keyframes) < 30
 
 
 class TestMonaural:

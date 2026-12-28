@@ -50,6 +50,7 @@ __all__ = [
     "animated_value",
     "bake_budget",
     "baked_object",
+    "borrowed_object",
     "from_aviutl1",
     "parse_motion",
     "unkept",
@@ -808,6 +809,23 @@ def baked_object[T](build: Callable[[CompatibilityReport], T], log: Compatibilit
         return build(log)
     finally:
         _holding.reset(held)
+
+
+def borrowed_object[T](build: Callable[[CompatibilityReport], T], log: CompatibilityReport) -> T:
+    """作品にそのまま残らない物を読む 枠に入るかは :func:`baked_object` と同じに決め、取った分は返す
+
+    音のグループの動きは、受け持つ音へ写した時の点だけが作品に残る（:func:`take_keyframes` が
+    その時に数える） 読んだ分も引いたままだと、同じ動きが枠を 2 回使い、入るはずの動きが止まる
+    焼いてみる枠（手間の上限）は返さない
+    """
+    tally = _budget.get()
+    if tally is None or _trial.get() is not None or _holding.get():
+        return build(log)
+    left, baked = tally.left, tally.baked
+    try:
+        return baked_object(build, log)
+    finally:
+        tally.left, tally.baked = left, baked
 
 
 @dataclass

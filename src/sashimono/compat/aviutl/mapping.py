@@ -39,6 +39,7 @@ from sashimono.compat.aviutl.motion import (
     animated_value,
     bake_budget,
     baked_object,
+    borrowed_object,
     parse_motion,
     take_keyframes,
     unkept,
@@ -1450,18 +1451,22 @@ def map_objects(
         alone = [map_object(obj, rate, report=log) for obj in exo.objects]
         return [item for item in alone if item is not None]
     objects = widened_groups(exo.objects, log, hidden)
-    mapped = [map_object(obj, rate, report=log) for obj in objects]
+    mapped: list[MappedObject] = []
     controls: list[SoundControl] = []
-    # 写せない所は上で 1 度数えてある 読み直しで 2 度数えない
-    again = CompatibilityReport()
     for obj in objects:
-        if obj.content is None or obj.content.name not in _SOUND_CONTROLS or obj.layer in hidden:
+        if obj.content is None or obj.content.name not in _SOUND_CONTROLS:
+            item = map_object(obj, rate, report=log)
+            if item is not None and item.kind != _TIME_CONTROL:
+                mapped.append(item)
             continue
-        control = baked_object(partial(_sound_control, obj), again)
-        if control is not None:
+        # 読むのは 1 度だけ :func:`map_object` にも通して 2 度読むと、焼く枠を 2 重に使い、
+        # 2 度目だけ枠に入らずに止まった動きが、記録に残らないまま先頭の値になる
+        control = borrowed_object(partial(_sound_control, obj), log)
+        # 非表示のレイヤーの物は効かない 写せない所は、表示へ戻す時のために数えておく
+        if control is not None and obj.layer not in hidden:
             controls.append(control)
     return with_sound_controls(
-        [item for item in mapped if item is not None and item.kind != _TIME_CONTROL],
+        mapped,
         controls,
         log,
         fps=float(rate.fps),

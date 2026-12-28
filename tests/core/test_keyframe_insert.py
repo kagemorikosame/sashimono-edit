@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from sashimono.core.model import AnimatedValue, Interpolation, Keyframe
+from sashimono.core.model import effect as effect_module
 
 
 def _fade(first: Keyframe) -> AnimatedValue:
@@ -55,3 +56,22 @@ def test_a_frame_that_already_has_a_point_is_left_alone() -> None:
 def test_a_static_value_gets_one_point_at_the_same_value() -> None:
     # 別の値で点を打つと、動かしていない線へ点を足しただけで、クリップ全体の値が変わる
     assert AnimatedValue(0.4).with_keyframe_at(12).keyframes == (Keyframe(12, 0.4),)
+
+
+def test_a_value_with_many_points_is_not_searched_from_the_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """頭から探すと、1 時間の焼いた動きをフレームごとに読む読み込みが 20 秒を越えて止まって見える"""
+    value = AnimatedValue(keyframes=tuple(Keyframe(at * 2, float(at)) for at in range(4096)))
+    reads = 0
+    original = effect_module._frame_of
+
+    def counted(key: Keyframe) -> int:
+        nonlocal reads
+        reads += 1
+        return original(key)
+
+    monkeypatch.setattr(effect_module, "_frame_of", counted)
+    assert value.at(8001) == 4000.5
+    # 4096 点は 12 回ほどの比べで見つかる 1 回も通らないのは、別の探し方に戻った印
+    assert 0 < reads < 20
