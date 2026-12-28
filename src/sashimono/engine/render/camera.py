@@ -349,6 +349,9 @@ class CameraStage:
         """板（``planes``）と立体（``meshes``）を ``target`` へ描き、光・深度ぼけ・ブルームの
         仕上げを当てる
         """
+        if view.blind:
+            # AviUtl2 は真上か真下をちょうど向いたカメラで、受け持つ物を何も描かなかった（#664）
+            return
         if self._scene is None:
             self._scene = DepthScene()
         shadow_size, shadow_reach, samples = QUALITY.get(quality, QUALITY["high"])

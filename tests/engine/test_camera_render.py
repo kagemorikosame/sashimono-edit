@@ -1003,3 +1003,21 @@ def test_buffers_shot_through_add_and_finish_stay_however_often_the_cameras_shoo
             stage.release()
             layer.release()
             target.release()
+
+
+@pytest.mark.parametrize(("manner", "shown"), [("aviutl", False), ("native", True)])
+def test_a_camera_straight_above_shows_nothing_only_for_aviutl2(
+    gl_context: OffscreenGLContext,
+    red: MediaItem,
+    green: MediaItem,
+    manner: str,
+    shown: bool,
+) -> None:
+    # 壊れると、.aup2 の作品で真上をちょうど向いたコマに AviUtl2 が描かない絵が出る（#664 の
+    # r04 箱の見本 c04 c10）か、作った作品の真上のカメラで絵が消える 範囲の外の緑はどちらも
+    # いつもどおり描く（h01）
+    camera = _camera(layers=1, manner=manner, pos_y=300.0, pos_z=0.0)
+    lying = _object(red, scale=300.0, rotation_x=90.0)
+    seen = _render(gl_context, (red, green), camera, lying, _object(green, pos_x=120.0))
+    assert (_at(seen, 160, 90)[0] > 200) is shown
+    assert _at(seen, 280, 90)[1] > 200

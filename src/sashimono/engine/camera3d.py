@@ -76,6 +76,27 @@ class CameraView:
     fov: float
     width: float
     height: float
+    #: 真上・真下の扱い（カメラ制御の効き方の欄） ``aviutl`` は .aup2 から読んだ物だけ
+    #: 真上か真下をちょうど向いたコマは何も写さず、少しでも外れていれば上を選び直さない（#664）
+    manner: str = "native"
+    #: 手ぶれが位置を揺らしているか AviUtl2 は真上を向いていても、手ぶれの振幅が 0 でなければ
+    #: 写した（#664 の k01 角度だけの k02 は写さなかった） 揺らし方そのものは合わせていない
+    shaken: bool = False
+
+    @property
+    def blind(self) -> bool:
+        """何も写さないコマか AviUtl2 と同じ効き方で、真上か真下をちょうど向いた時だけ
+
+        AviUtl2 v2.1.6a は、カメラから目標への向きの横の成分（X と Z）がどちらもちょうど 0 だと
+        受け持つ物を何も描かなかった（#664 の見本 c04 c05 c10 c12 t08 t09 d01 d04 f03 傾きと
+        視野角を変えても同じ） 0.01 でもずれていれば描き（t01 t05 t12 と、Y 1000000 に X 0.01 の
+        g02）、カメラと目標がちょうど重なれば奥を向いて描いた（c00 c01 f01 f05） 立体も描かず
+        （h05）、受け持つ範囲の外の物はいつもどおり描いた（h01）
+        """
+        if self.manner != "aviutl" or self.shaken:
+            return False
+        dx, dy, dz = (t - e for t, e in zip(self.target, self.eye, strict=True))
+        return dx == 0.0 and dz == 0.0 and dy != 0.0
 
     @property
     def focal(self) -> float:
@@ -93,9 +114,18 @@ class CameraView:
         forward = np.array([0.0, 0.0, 1.0]) if length < 1e-9 else forward / length
         # 画面の上は Y が負の向き 真上・真下を見るときは奥を上の代わりにする
         up = np.array([0.0, -1.0, 0.0])
-        if abs(float(np.dot(forward, up))) > 0.999999:
-            up = np.array([0.0, 0.0, 1.0])
         right = np.cross(forward, up)
+        # AviUtl2 と同じ効き方は、横へ少しでもずれていれば上を選び直さない 真上から X へ 0.01
+        # ずらすと、印がずらした向きに合わせて回った（#664 の o01〜o06 o09） 選び直すと、
+        # 真上の近くで向きが 90 度ずれる 標準は今までどおり真上の手前から選び直す
+        near = (
+            float(np.linalg.norm(right)) == 0.0
+            if self.manner == "aviutl"
+            else abs(float(np.dot(forward, up))) > 0.999999
+        )
+        if near:
+            up = np.array([0.0, 0.0, 1.0])
+            right = np.cross(forward, up)
         right /= float(np.linalg.norm(right))
         down = np.cross(forward, right)
         if self.roll:
@@ -160,6 +190,7 @@ def camera_view(
         fov=max(0.0, read("fov", 0.0)),
         width=float(resolution[0]),
         height=float(resolution[1]),
+        manner="aviutl" if params.get("manner") == "aviutl" else "native",
     )
     for effect in effects:
         if not effect.enabled:
@@ -186,6 +217,12 @@ def _orbit(view: CameraView, params: Mapping[str, ParamValue], frame: int) -> Ca
     length = float(np.linalg.norm(offset))
     if length < 1e-9:
         return view
+    if offset[0] == 0.0 and offset[2] == 0.0 and vertical == 0.0:
+        # 真上か真下から横にだけ回すときは、縦の軸の上から動かさない 経度と緯度を通すと
+        # cos(90 度) の端数で横へずれ、AviUtl2 が何も描かない真上のコマ（#664 の k06 k07）を描く
+        length = max(1.0, length + _number(params, "distance", frame, 0.0))
+        eye = target + offset * (length / float(np.linalg.norm(offset)))
+        return replace(view, eye=(float(eye[0]), float(eye[1]), float(eye[2])))
     # 目標から見たカメラの向きを経度と緯度にして回す Y は下向き
     longitude = math.atan2(offset[0], -offset[2]) + horizontal
     # 極で止めずに角度のまま進める 垂直は ±3600 度まで選べるので、止めると 90 度を越えた値が
@@ -243,6 +280,7 @@ def _shake(view: CameraView, params: Mapping[str, ParamValue], frame: int) -> Ca
         eye=(float(eye[0]), float(eye[1]), float(eye[2])),
         target=(float(target[0]), float(target[1]), float(target[2])),
         roll=view.roll + roll,
+        shaken=view.shaken or amplitude != 0.0,
     )
 
 

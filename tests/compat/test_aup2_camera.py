@@ -25,6 +25,7 @@ from sashimono.core.model import (
     TrackKind,
     controlling_camera,
 )
+from sashimono.engine.camera3d import CameraView, camera_view
 from tests.compat.test_aup2 import HEAD, TEXT, apply, place, project_with
 
 CAMERA = """effect.name=カメラ制御
@@ -518,3 +519,52 @@ def test_props_and_model_become_sources(tmp_path: Path) -> None:
     assert sources["props_3d"]["random_color"] is True
     assert sources["model_3d"]["file"] == "C:\\m\\a.obj"
     assert sources["model_3d"]["adjust"] is True
+
+
+def _read_view(tmp_path: Path, camera: str, frame: int = 0) -> CameraView:
+    text = HEAD + f"[0]\nlayer=0\nframe=0,29\n[0.0]\n{camera}" + _text_object(1, layer=1)
+    project = place(text, project_with(LayerMode.MIXED), tmp_path)
+    clip = next(clip for clip in _clips(project) if clip.is_camera)
+    assert clip.source is not None
+    return camera_view(clip.source.params, frame, (640, 360))
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "blind"),
+    [
+        # AviUtl2 v2.1.6a に描かせた箱の見本（#664） 真上か真下をちょうど向けば何も描かない
+        ("0.00", "0.01", True),  # c04
+        ("0.00", "-1.00", True),
+        ("0.01", "100.00", False),  # t01
+        ("0.00", "0.00", False),  # c00 ちょうど重なれば奥を向いて描く
+    ],
+)
+def test_a_read_camera_looking_straight_up_or_down_shows_nothing(
+    tmp_path: Path, x: str, y: str, blind: bool
+) -> None:
+    # 壊れると、.aup2 から読んだ真上のカメラのコマに、AviUtl2 が描かない絵が出る
+    camera = (
+        CAMERA.replace("X=100.00", f"X={x}")
+        .replace("Y=50.00", f"Y={y}")
+        .replace("Z=-800.00", "Z=0.00")
+        .replace("目標X=10.00", "目標X=0.00")
+        .replace("目標Y=20.00", "目標Y=0.00")
+        .replace("目標Z=30.00", "目標Z=0.00")
+    )
+    assert _read_view(tmp_path, camera).blind is blind
+
+
+def test_a_camera_spun_through_the_vertical_shows_nothing(tmp_path: Path) -> None:
+    # #592 の probe11 r04（カメラの Y と Z を 回転） AviUtl2 は 30 コマとも描かなかった Z は 回転 の
+    # 組の 3 番目で 0 になり、カメラは目標の真上か真下を回る 29 コマ目は Y が 1 周して端数だけ
+    # 残る所（前は目標と重なったと見て奥を描き、差 42.5） 0 コマ目は AviUtl2 の 回転 の端数の
+    # 決まりが分からず合わない（docs/development.md の「カメラ制御」）
+    camera = (
+        CAMERA.replace("X=100.00", "X=0.00")
+        .replace("Y=50.00", "Y=0.00,100.00,回転,0|360")
+        .replace("Z=-800.00", "Z=-900.00,-400.00,回転,0|360")
+        .replace("目標X=10.00", "目標X=0.00")
+        .replace("目標Y=20.00", "目標Y=0.00")
+        .replace("目標Z=30.00", "目標Z=0.00")
+    )
+    assert all(_read_view(tmp_path, camera, frame).blind for frame in range(1, 30))

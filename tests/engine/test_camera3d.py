@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -167,3 +168,108 @@ def test_an_upright_plane_faces_a_camera_right_above_or_below(height: float) -> 
     forward = -np.asarray(view.eye) / abs(height)
     assert turn[:, 2] == pytest.approx(forward)
     assert turn.T @ turn == pytest.approx(np.eye(3), abs=1e-9)
+
+
+def _aviutl(eye: tuple[float, float, float], **values: float) -> CameraView:
+    """.aup2 から読んだカメラ（効き方が AviUtl2） ``eye`` は AviUtl2 の座標（Y は下が正）"""
+    params = dict(CAMERA.create().params)
+    params.update({"manner": "aviutl", "pos_x": AnimatedValue(eye[0])})
+    params["pos_y"] = AnimatedValue(-eye[1])
+    params["pos_z"] = AnimatedValue(eye[2])
+    params.update({name: AnimatedValue(value) for name, value in values.items()})
+    return camera_view(params, 0, _SIZE)
+
+
+@pytest.mark.parametrize(
+    "eye",
+    [
+        (0.0, 0.01, 0.0),  # c04
+        (0.0, -0.01, 0.0),  # c05
+        (0.0, 1.0, 0.0),  # c10
+        (0.0, 10000.0, 0.0),  # g03
+    ],
+)
+def test_aviutl2_shows_nothing_when_looking_straight_up_or_down(
+    eye: tuple[float, float, float],
+) -> None:
+    # 壊れると、.aup2 の作品で真上か真下をちょうど向いたコマに、AviUtl2 が描かない絵が出る
+    # （#664 の見本 r04 は 30 コマのうち 29 コマがそう 箱の見本では面が 1 色で画面を埋めた）
+    assert _aviutl(eye).blind
+    # 標準の効き方は今までどおり描く（作った作品の見た目を変えない）
+    native = replace(_aviutl(eye), manner="native")
+    assert not native.blind
+
+
+@pytest.mark.parametrize(
+    "eye",
+    [
+        (0.01, 100.0, 0.0),  # t01 横へ 0.01 ずれれば描く
+        (0.0, 100.0, 0.01),  # t05
+        (0.01, 1_000_000.0, 0.0),  # g02 割合で 1e-8 でも描く
+        (0.0, 0.0, 0.0),  # c00 ちょうど重なれば奥を向いて描く
+        (0.0, 0.0, -100.0),  # c03
+    ],
+)
+def test_aviutl2_shows_the_picture_when_off_the_vertical(eye: tuple[float, float, float]) -> None:
+    # 壊れると、真上の近くや目標と重なるコマまで消える
+    assert not _aviutl(eye).blind
+
+
+def test_a_shaking_camera_still_shows_the_picture() -> None:
+    # AviUtl2 は真上を向いても手ぶれの振幅があれば描き（#664 の k01）、
+    # 角度だけでは描かなかった（k02）
+    from sashimono.effects.space import SHAKE
+
+    def shaken(amplitude: float, angle: float) -> CameraView:
+        params = dict(CAMERA.create().params)
+        params.update(manner="aviutl", pos_y=AnimatedValue(-100.0), pos_z=AnimatedValue(0.0))
+        definition = registry.get(SHAKE)
+        assert definition is not None
+        shake = definition.create(amplitude=amplitude, angle=angle)
+        return camera_view(params, 0, _SIZE, (shake,))
+
+    assert not shaken(5.0, 0.0).blind
+    assert shaken(0.0, 1.0).blind
+
+
+@pytest.mark.parametrize(
+    ("eye", "mark", "seen"),
+    [
+        # AviUtl2 の座標の カメラ・面の印・AviUtl2 が描いた印の中心（視野角 60 #664 の o01〜o07）
+        # o08 は描いた印の画素の中心が印の真ん中から 50 画素ほど離れていて、
+        # 点で比べられないので外した
+        ((0.01, 100.0, 0.0), (150.0, -290.0, 150.0), (439.0, 60.0)),
+        ((-0.01, 100.0, 0.0), (150.0, -290.0, 150.0), (200.0, 299.0)),
+        ((0.0, 100.0, 0.01), (150.0, -290.0, 150.0), (200.0, 60.0)),
+        ((0.0, 100.0, -0.01), (150.0, -290.0, 150.0), (439.0, 299.0)),
+        ((0.01, -100.0, 0.0), (150.0, 290.0, 150.0), (439.0, 299.0)),
+        ((0.0, -100.0, -0.01), (150.0, 290.0, 150.0), (439.0, 60.0)),
+        ((10.0, 100.0, 0.0), (150.0, -290.0, 150.0), (445.0, 31.0)),
+    ],
+)
+def test_near_the_vertical_aviutl2_keeps_the_up_side(
+    eye: tuple[float, float, float],
+    mark: tuple[float, float, float],
+    seen: tuple[float, float],
+) -> None:
+    # 壊れると、真上の少し手前で画面が 90 度か 180 度回る（上を選び直すと o01 の印が
+    # 右上ではなく左上に出た） AviUtl2 は横へ 0.01 しかずれなくても、ずれた向きを上に合わせた
+    point = _aviutl(eye, fov=60.0).project(mark)
+    assert point is not None
+    # 印は 1 辺 60 の四角で、描いた画素の中心は遠近で中心の点から少しずれる
+    assert point == pytest.approx(seen, abs=4.0)
+
+
+def test_turning_a_camera_above_the_target_sideways_keeps_it_above() -> None:
+    # 壊れると、真上のカメラを目標中心回転で横に回しただけで cos(90 度) の端数だけ横へずれ、
+    # AviUtl2 が何も描かないコマ（#664 の k06 k07）に絵が出る
+    from sashimono.effects.space import ORBIT
+
+    definition = registry.get(ORBIT)
+    assert definition is not None
+    params = dict(CAMERA.create().params)
+    params.update(manner="aviutl", pos_y=AnimatedValue(-100.0), pos_z=AnimatedValue(0.0))
+    orbit = definition.create(horizontal=30.0, vertical=0.0, distance=50.0)
+    view = camera_view(params, 0, _SIZE, (orbit,))
+    assert view.eye == (0.0, 150.0, 0.0)
+    assert view.blind
