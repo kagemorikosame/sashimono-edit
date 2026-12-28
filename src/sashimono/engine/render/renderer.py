@@ -851,17 +851,43 @@ def _keeps_shape(effects: tuple[Effect, ...]) -> bool:
     return True
 
 
-#: 通常以外の合成のクリップを、中間の画面へ通常で描くために置き換えた印（#648）
-#: :func:`_blend_of` は越える色を見ずにふつうの通常で描く 合成をそのまま通常へ置き換えると、
-#: 元が加算などのクリップでも 1 を越える色を受け取る重ね方を選び、中間の画面の値が前の版から
-#: 変わる 作品には書かれない（レンダラの中で置き換えたクリップだけが持つ）
-_PLAIN_NORMAL = "normal_plain"
+class _PlainNormal(str):
+    """通常以外の合成のクリップを、中間の画面へ通常で描くために置き換えた印（#648）
+
+    値は ``"normal"`` そのもので、比べる所や書き出す所からはふつうの通常に見える
+    :func:`_blend_of` は型でこの印を見分け、越える色を見ずにふつうの通常で描く 合成をただの
+    通常へ置き換えると、元が加算などのクリップでも 1 を越える色を受け取る重ね方を選び、中間の
+    画面の値が前の版から変わる 印を文字列の値で持つと、作品やプリセットにその名前を書いて選べて
+    しまう 読み込んだ値はいつもただの ``str`` なので、型で持てばレンダラの中でしか作れない
+    """
+
+    __slots__ = ()
+
+
+_PLAIN_NORMAL = _PlainNormal(BlendMode.NORMAL)
+
+#: レンダラが決める合成（作品の値としては選べない） 作品やプリセットの値がこの名前でも、
+#: 前の版と同じく通常として描く 内部の重ね方へ入ると、効果が無くても下の絵を写し、一時の画面
+#: 向けの止めない重ね方まで最後の重ね方に使われる
+_INTERNAL_BLENDS = frozenset({BlendMode.OVER_UNIT, BlendMode.OVER_UNIT_KEEP})
+
+
+def _is_plain(blend: str) -> bool:
+    """:data:`_PLAIN_NORMAL` の印か"""
+    return isinstance(blend, _PlainNormal)
 
 
 def _as_normal(clip: Clip, **changes: Any) -> Clip:
-    """中間の画面へ描くため合成を通常にしたクリップ 元が通常以外なら :data:`_PLAIN_NORMAL` にする"""
-    blend = BlendMode.NORMAL if clip.blend_mode == BlendMode.NORMAL else _PLAIN_NORMAL
-    return replace(clip, blend_mode=blend, **changes)
+    """中間の画面へ描くため合成を通常にしたクリップ 元が通常以外か、もう印が付いていれば
+    :data:`_PLAIN_NORMAL` にする
+    """
+    plain = _is_plain(clip.blend_mode) or _selected(clip.blend_mode) != BlendMode.NORMAL
+    return replace(clip, blend_mode=_PLAIN_NORMAL if plain else BlendMode.NORMAL, **changes)
+
+
+def _selected(blend: str) -> str:
+    """作品の合成の値 レンダラが決める合成の名前は通常として読む"""
+    return BlendMode.NORMAL if blend in _INTERNAL_BLENDS else blend
 
 
 def _blend_of(clip: Clip, effects: tuple[Effect, ...], *, staging: str | None = None) -> str:
@@ -881,16 +907,16 @@ def _blend_of(clip: Clip, effects: tuple[Effect, ...], *, staging: str | None = 
     前の版から変えない）
     """
     if staging is not None:
-        # 置き換えの印の付いたクリップは、元が通常以外なので越える色を見ない
-        plain = clip.blend_mode == _PLAIN_NORMAL
-        if staging == BlendMode.NORMAL and not plain and _exceeds_unit(effects):
+        plain = _is_plain(clip.blend_mode) or _is_plain(staging)
+        if _selected(staging) == BlendMode.NORMAL and not plain and _exceeds_unit(effects):
             return BlendMode.OVER_UNIT_KEEP
         return BlendMode.NORMAL
-    if clip.blend_mode == _PLAIN_NORMAL:
+    if _is_plain(clip.blend_mode):
         return BlendMode.NORMAL
-    if clip.blend_mode == BlendMode.NORMAL and _exceeds_unit(effects):
+    blend = _selected(clip.blend_mode)
+    if blend == BlendMode.NORMAL and _exceeds_unit(effects):
         return BlendMode.OVER_UNIT
-    return clip.blend_mode
+    return blend
 
 
 def _exceeds_unit(effects: tuple[Effect, ...]) -> bool:
@@ -2721,6 +2747,13 @@ class FrameRenderer:
             timeline_start=solid.timeline_start,
             duration=solid.duration,
         )
+        if _is_plain(camera.blend_mode) or (
+            _selected(camera.blend_mode) == BlendMode.NORMAL
+            and _selected(solid.blend_mode) != BlendMode.NORMAL
+        ):
+            # 撮った絵へ掛ける効果は立体の絵の物 カメラが通常でも立体が加算などなら、越える色を
+            # 見ずに前と同じ通常で描く（カメラの合成は変えない 板へ描くのは中間の画面）
+            shown = replace(shown, blend_mode=_PLAIN_NORMAL)
         self._draw_nested(track, shown, nested, frame - solid.timeline_start, rate)
 
     def _draw_standing(

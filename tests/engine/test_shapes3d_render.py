@@ -643,3 +643,44 @@ def test_a_shot_on_a_plane_at_the_same_depth_is_blurred_only_once(
     alone = edge()
     below = _object(red, scale=800.0, pos_z=600.0)
     assert abs(edge(below) - alone) <= 4
+
+
+def test_an_added_model_in_a_normal_camera_is_cut_as_before(
+    gl_context: OffscreenGLContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 通常のカメラの中の加算のモデルは、撮った絵へ掛ける効果の越えた分を前と同じく切る（#648）
+    # 撮った絵はカメラの合成（通常）で板へ描くので、モデルの合成を見ないと越える色を受け取る
+    # 重ね方を選び、回す台本の一時の画面で越えた分が残って後ろの露出 5% の後も明るく残る
+    # 赤と黒だけの絵では、1 で切った B は A と同じ絵になる
+    from sashimono.compat.aviutl import catalog as catalog_module
+    from sashimono.compat.aviutl.catalog import ScriptCatalog
+    from sashimono.effects.retouch import OFFSCREEN_KIND
+
+    catalog = ScriptCatalog(roots=())
+    monkeypatch.setattr(catalog_module, "_catalog", catalog)
+    turn = catalog.add_text("aviutl:試験/回す.anm:0", "obj.rz = 180")
+    path = _obj(tmp_path)
+
+    def shot(pair: str) -> np.ndarray:
+        shift = Effect(
+            kind="color_shift",
+            params={
+                **registry.require("color_shift").default_params(),
+                "shift": AnimatedValue(10.0),
+                "angle": AnimatedValue(90.0),
+                "manner": "aviutl",
+                "pair": pair,
+            },
+        )
+        model = _with(
+            _model_clip(path),
+            Effect(kind=turn.identifier, params={}),
+            shift,
+            registry.require(OFFSCREEN_KIND).create(),
+            _effect("exposure", amount=5.0),
+        )
+        return _render(gl_context, (), _camera(), replace(model, blend_mode="add"))
+
+    cut, plain = shot("rg_b"), shot("rg_a")
+    assert _drawn(plain) > 500
+    assert np.abs(cut - plain).max() <= 2

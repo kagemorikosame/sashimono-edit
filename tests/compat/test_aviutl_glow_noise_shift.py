@@ -455,6 +455,28 @@ class TestColourShiftOverOne:
         assert _blend_of(_as_normal(added), (self._shift(),), staging="normal") == "normal"
         assert _as_normal(normal).blend_mode == "normal"
 
+    @pytest.mark.parametrize("stored", ["over_unit", "over_unit_keep", "normal_plain"])
+    def test_an_internal_name_in_a_file_draws_as_normal(
+        self, draw: Callable[..., np.ndarray], stored: str
+    ) -> None:
+        # レンダラが決める重ね方の名前は、作品やプリセット（読んだ値がそのままクリップに入る）に
+        # 書かれていても選べない 止めない重ね方を最後に使うと、黒の上の緑だけの縁が 85 でなく
+        # 255 まで明るく飛ぶ 置き換えの印は値ではなく型で持つので、同じ名前の文字列は印にならない
+        normal = draw(_square(200), (self._shift(),))
+        written = draw(_square(200), (self._shift(),), blend=stored)
+        assert tuple(normal[CENTRE, self.LEFT - 10]) == pytest.approx((0, 85, 0), abs=3)
+        assert np.abs(written - normal).max() <= 1
+
+    def test_the_plain_mark_reads_as_normal(self) -> None:
+        # 印の付いたクリップも、比べる所と保存する所からはふつうの通常に見える
+        from sashimono.core.io.serialize import clip_to_json
+        from sashimono.engine.render.renderer import _as_normal
+
+        added = Clip(timeline_start=0, duration=10, source=_square(10), blend_mode="add")
+        marked = _as_normal(added)
+        assert marked.blend_mode == "normal"
+        assert clip_to_json(marked)["blend_mode"] == "normal"
+
     @pytest.fixture
     def scripts(self, monkeypatch: pytest.MonkeyPatch) -> Any:
         from sashimono.compat.aviutl import catalog as catalog_module
