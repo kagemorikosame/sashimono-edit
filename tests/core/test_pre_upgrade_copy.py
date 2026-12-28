@@ -2336,7 +2336,9 @@ class TestWithdrawingCopies:
         stages: list[str] = []
 
         def swap(stage: str) -> None:
-            stages.append(stage)
+            # Linux と macOS が移す前にもう 1 度見る段（rechecking）は数えない
+            if stage != "rechecking":
+                stages.append(stage)
             if stage == "checked":
                 placed.rename(moved)
                 placed.write_text("人の写し", encoding="utf-8")

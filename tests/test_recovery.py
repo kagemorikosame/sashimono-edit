@@ -1677,7 +1677,9 @@ def _swap_after_check(monkeypatch: pytest.MonkeyPatch, path: Path, content: byte
     stages: list[str] = []
 
     def swap(stage: str) -> None:
-        stages.append(stage)
+        # Linux と macOS が移す前にもう 1 度見る段（rechecking）は数えない
+        if stage != "rechecking":
+            stages.append(stage)
         if stage == "checked" and stages.count("checked") == 1:
             path.rename(path.with_name(path.name + ".退けた"))
             path.write_bytes(content)
