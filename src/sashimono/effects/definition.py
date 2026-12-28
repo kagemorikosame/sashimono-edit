@@ -14,7 +14,13 @@ from typing import Any
 
 from sashimono.core.model import AnimatedValue, Effect, ParamValue
 from sashimono.effects.edges import MoveEdges
-from sashimono.effects.spec import ParameterGroup, ParameterSpec, ParamInput, TrackSpec
+from sashimono.effects.spec import (
+    ParameterGroup,
+    ParameterSpec,
+    ParamInput,
+    SelectSpec,
+    TrackSpec,
+)
 
 __all__ = [
     "EffectDefinition",
@@ -173,6 +179,33 @@ class EffectDefinition:
     pass_count: Callable[[Mapping[str, ParamValue]], int] | None = field(
         default=None, compare=False
     )
+
+    #: 今の値で、straight の色が 1 を越える絵を出すかを返す（#648） 無ければいつも偽
+    #:
+    #: 真のとき、エンジンは通常の重ね方を
+    #: :attr:`~sashimono.engine.gpu.compositor.BlendMode.OVER_UNIT` に替えて描く
+    #: 不透明度より多い色の量を下の絵へ足し、不透明度で止める（AviUtl2 の色ずれの B の組）
+    #: GL の係数の重ね方は 1 を越えた分を合成の前に切るか、切らずに透明な所へ溜めて
+    #: 黒の上で明るく出すかのどちらかになる 越えない物は今の重ね方のまま描く
+    #: （下の絵を写す分だけ遅くなるので、越える物だけに立てる）
+    exceeds_unit: Callable[[Mapping[str, ParamValue]], bool] | None = field(
+        default=None, compare=False, kw_only=True
+    )
+
+    def exceeds_unit_with(self, params: Mapping[str, ParamValue]) -> bool:
+        """``params`` のときに 1 を越える色を出すか :attr:`exceeds_unit` が無ければ偽
+
+        選択の欄は GPU へ渡すときと同じく :meth:`SelectSpec.coerce` で確かめた値で見る 保存した
+        文字列のまま見ると、知らない選択肢（末尾が ``_b`` の書き間違いなど）を GPU は既定の
+        値で描くのに、ここだけ越えると見て下の絵を写す遅い道を通る
+        """
+        if self.exceeds_unit is None:
+            return False
+        settled = dict(params)
+        for parameter in self.parameters:
+            if isinstance(parameter, SelectSpec):
+                settled[parameter.name] = parameter.coerce(params.get(parameter.name))
+        return self.exceeds_unit(settled)
 
     def unused_names(self, params: Mapping[str, ParamValue]) -> frozenset[str]:
         """``params`` のときに設定パネルへ出さない項目 :attr:`unused` が無ければ空"""

@@ -1802,7 +1802,10 @@ void main() {
     vec4 color = area_premul(u_texture, v_uv, dFdx(v_uv), dFdy(v_uv), u_premultiplied);
     color = color.a > 0.0001 ? vec4(color.rgb / color.a, color.a) : vec4(0.0);
     if (u_decode) {
-        vec3 c = clamp(color.rgb, 0.0, 1.0);
+        // 上は切らない sRGB のキャンバスで 1 を越えるのは、1 を越える色を受け取る重ね方
+        // （BlendMode.OVER_UNIT_KEEP #648）で置いた所だけで、切ると後ろの効果と最後の重ね方へ
+        // 越えた分が届かない 1 以下の値は前と同じ
+        vec3 c = max(color.rgb, 0.0);
         color.rgb = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
     }
     frag_color = color;
