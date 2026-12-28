@@ -962,6 +962,44 @@ class TestObjectBaking:
                 assert all(math.isfinite(part) for part in keyframe.control_points)
         assert any("直線にした" in line for line in report.lines())
 
+    def test_an_overflowing_slope_does_not_raise(self) -> None:
+        # 値も差も有限でも、傾きに速さを掛ける途中で溢れると、差の多項式の根を求める所で落ちた
+        # （PR #669 の CodeRabbit の指摘） 落とさずに有限のキーへ写す
+        big = "8" + "0" * 307
+        report = CompatibilityReport()
+        value = animated_value(
+            f"-{big},{big},-{big},補間移動,0", points=(0, 60, 120), log=report, label="X"
+        )
+        assert value.keyframes
+        for keyframe in value.keyframes:
+            assert math.isfinite(keyframe.value)
+            if keyframe.control_points is not None:
+                assert all(math.isfinite(part) for part in keyframe.control_points)
+
+    def test_curve_pieces_come_out_of_the_budget(self) -> None:
+        # 中間点の区間を区切って足すベジェの点も、読み込みの焼く枠から取る 枠に入らなければ
+        # 区切らずに中間点を直線で結び、記録に残す（PR #669 の CodeRabbit の指摘）
+        line = ",".join("600" if index % 2 else "0" for index in range(61)) + ",補間移動,0"
+        report = CompatibilityReport()
+        with bake_budget(5) as tally:
+            value = animated_value(line, points=tuple(range(61)), log=report, label="X")
+        assert len(value.keyframes) == 61
+        assert all(keyframe.control_points is None for keyframe in value.keyframes)
+        assert any("補間移動の区切りが焼く枠に入らない" in text for text in report.lines())
+        assert tally.left == 5
+
+    def test_curve_pieces_that_fit_are_taken_from_the_budget(self) -> None:
+        # 足したベジェの点を枠から取らないと、区切りの多い作品が枠を越えて保存の上限まで膨らむ
+        report = CompatibilityReport()
+        with bake_budget(1000) as tally:
+            value = animated_value(
+                "-300,300,-300,補間移動,0", points=(0, 20, 59), log=report, label="X"
+            )
+        curves = sum(keyframe.control_points is not None for keyframe in value.keyframes)
+        assert curves > 2
+        assert tally.left == 1000 - curves
+        assert tally.curves == curves
+
     def test_a_tiny_step_keeps_finite_handles(self) -> None:
         # ごく小さい差（5e-324）で割る所があっても、制御点は有限のまま（PR #647 の指摘）
         tiny = "0." + "0" * 323 + "5"

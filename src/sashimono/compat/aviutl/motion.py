@@ -627,7 +627,18 @@ def _hokan(
             Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
             for frame, value in zip(frames, values, strict=True)
         )
-    pieces = list(track.pieces())
+    pieces = track.pieces(_curve_room())
+    if pieces is None:
+        # 区切って足す点が焼く枠に入らない 区切らずに中間点を直線で結ぶ（区切る前の写し方）
+        # 区切る手間も作品の大きさも、読み込みの枠の内に収める（PR #669 の CodeRabbit の指摘）
+        if log is not None:
+            log.note_missing(
+                f"AviUtl の補間移動の区切りが焼く枠に入らない（中間点を直線で結んだ）: {label}"
+            )
+        return tuple(
+            Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
+            for frame, value in zip(frames, values, strict=True)
+        )
     if not all(math.isfinite(value) for _, value, _, _ in pieces):
         # 値の端（1e308 ほど）では、曲線の途中の値が溢れる 区切りの値が無限だと作品を開けない
         if log is not None:
@@ -734,6 +745,10 @@ def _largest(polynomial: Polynomial) -> float:
     両端と、傾きが 0 になる所（多項式の導関数の実の根）を比べる 根を求める誤差に備えて、
     虚部の小さい根と 0..1 を 32 に割った時刻も見る
     """
+    if not np.all(np.isfinite(polynomial.coef)):
+        # 係数が溢れると根を求める所で落ちる 越えたと見て、区切るか近い形へ回す
+        # （PR #669 の CodeRabbit の指摘）
+        return math.inf
     turning = polynomial.deriv().roots() if polynomial.degree() > 1 else np.array([])
     candidates = [
         np.linspace(0.0, 1.0, 33),
@@ -880,18 +895,23 @@ class _HokanTrack:
             self.slopes[index + 1],
             moved,
         )
-        return value, slope * speed / span
+        # 掛けてから割ると、値も傾きも有限なのに途中で溢れる（PR #669 の CodeRabbit の指摘）
+        return value, slope * (speed / span)
 
     def pieces(
-        self,
-    ) -> Iterator[tuple[int, float, tuple[float, float, float, float] | None, bool]]:
+        self, limit: int | None
+    ) -> list[tuple[int, float, tuple[float, float, float, float] | None, bool]] | None:
         """キーフレームにする点（フレーム・値・次の点までのベジェの制御点・式から外れるか）
 
         区間ごとに、両端の値と傾きで作った 3 次の曲線が式と :data:`_HOKAN_TOLERANCE` の内で重なる
         まで、真ん中のフレームで区切る 値が変わらず両端の傾きも 0 の区間は止まったまま（AviUtl2 も
         1 画素も動かなかった） 最後の点は制御点を持たない 1 フレームの区切りで上限に収まらない物は
         いちばん近いベジェにして、外れると印を付ける（:meth:`_closest`）
+
+        区切りが ``limit`` を越えたら、そこで止めて ``None`` 区切りを確かめる手間は区切りの数の
+        2 倍ほどなので、区切りの数を抑えれば手間も抑えられる ``None`` の ``limit`` は抑えない
         """
+        found: list[tuple[int, float, tuple[float, float, float, float] | None, bool]] = []
         spread = max(self.values) - min(self.values)
         reach = max(abs(slope) for slope in self.slopes)
         tolerance = max(_HOKAN_TOLERANCE, _HOKAN_RELATIVE * max(spread, reach))
@@ -902,10 +922,13 @@ class _HokanTrack:
                 and self.slopes[index] == 0.0
                 and self.slopes[index + 1] == 0.0
             ):
-                yield left, self.values[index], None, False
+                found.append((left, self.values[index], None, False))
                 continue
             waiting = [(left, right)]
             while waiting:
+                if limit is not None and len(found) + len(waiting) > limit:
+                    # 待っている区切りも 1 つ以上の点になる 越えると分かった所で止める
+                    return None
                 start, end = waiting.pop()
                 control = self._piece(start, end, tolerance)
                 rough = False
@@ -916,8 +939,11 @@ class _HokanTrack:
                         waiting.append((start, middle))
                         continue
                     control, rough = self._closest(start, tolerance)
-                yield start, self.at(start)[0], control, rough
-        yield self.frames[-1], self.values[-1], None, False
+                found.append((start, self.at(start)[0], control, rough))
+                if limit is not None and len(found) > limit:
+                    return None
+        found.append((self.frames[-1], self.values[-1], None, False))
+        return found
 
     def _shape(self, start: int, end: int) -> tuple[Polynomial, float]:
         """``start`` から ``end`` の式を、区切りの中の進み具合（0..1）の多項式にした物と、割った数
@@ -967,7 +993,7 @@ class _HokanTrack:
             guess = Polynomial([first / scale])
         else:
             guess = _hermite_polynomial(
-                first / scale, out * span / scale, last / scale, into * span / scale
+                first / scale, out / scale * span, last / scale, into / scale * span
             )
         if not _largest(shape - guess) <= tolerance / scale:
             return False
@@ -1149,8 +1175,8 @@ def baked_object[T](build: Callable[[CompatibilityReport], T], log: Compatibilit
         finally:
             _trial.reset(token)
         tally.scratch = trial.room
-        if not trial.failed and trial.out <= tally.left:
-            tally.left -= trial.out
+        if not trial.failed and trial.out + trial.curves <= tally.left:
+            tally.left -= trial.out + trial.curves
             tally.baked += trial.out
             tally.curves += trial.curves
             log.merge(notes.records())
@@ -1250,15 +1276,34 @@ def _scrap(count: int) -> None:
     trial.room -= count
 
 
-def _curved(count: int) -> None:
-    """補間移動で足したベジェの点を数える 保存の大きさを確かめるきっかけにする"""
+def _curve_room() -> int | None:
+    """補間移動で区切って足せるベジェの点の数 枠の外なら ``None``（抑えない）
+
+    焼いてみている間は焼いてみる枠の残り、そうでなければ出力の枠の残り 区切る前に渡して、
+    入らないと分かった所で区切るのを止める（:meth:`_HokanTrack.pieces`）
+    """
     trial = _trial.get()
     if trial is not None:
+        return trial.room
+    tally = _budget.get()
+    return None if tally is None else tally.left
+
+
+def _curved(count: int) -> None:
+    """補間移動で足したベジェの点を枠から取って数える 保存の大きさを確かめるきっかけにもする
+
+    焼いた点と同じく作品に残るので、同じ枠から取る 区切る前に :func:`_curve_room` で
+    入ると確かめているので、ここでは足りなくならない 焼いた点の数（``baked``）には入れない
+    """
+    trial = _trial.get()
+    if trial is not None:
+        trial.room -= min(count, trial.room)
         if trial.counting:
             trial.curves += count
         return
     tally = _budget.get()
     if tally is not None:
+        tally.left -= min(count, tally.left)
         tally.curves += count
 
 
