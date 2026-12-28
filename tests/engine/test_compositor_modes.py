@@ -11,6 +11,7 @@ from collections.abc import Iterator
 
 import numpy as np
 import pytest
+from OpenGL import GL
 
 from sashimono.engine.gpu import (
     BlendMode,
@@ -21,6 +22,7 @@ from sashimono.engine.gpu import (
     Texture,
     Transform,
 )
+from sashimono.engine.gpu.glutil import Framebuffer
 from sashimono.engine.gpu.projection import (
     CAMERA_DISTANCE,
     Corners,
@@ -152,6 +154,90 @@ class TestShaderBlends:
         # ハードミックスは足して 1 を超えるかどうかで白か黒
         assert _mix(gl_context, 200, 100, BlendMode.HARD_MIX) >= 254
         assert _mix(gl_context, 100, 100, BlendMode.HARD_MIX) <= 1
+
+
+class TestOverUnit:
+    """1 を越える色を受け取る重ね方（#648）は、1 以下の色ならふつうの重ね方と同じ絵になる
+
+    1 を越える絵は素材からは作れないので、越えた分の効き方は色ずれの B の組を描く試験
+    （tests/compat/test_aviutl_glow_noise_shift.py）で見る ここでは下の絵に溜まった 1 を越える
+    値（リニアの標準のグローなどが残す物）を、浮動小数の画面を直に塗って作る
+    """
+
+    @staticmethod
+    def _canvas(compositor: Compositor) -> np.ndarray:
+        """合成途中の画面を浮動小数のまま（事前乗算 8 ビットへ丸めると 1 を越えた分が見えない）"""
+        GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, compositor.canvas.handle)
+        raw = GL.glReadPixels(0, 0, compositor.width, compositor.height, GL.GL_RGBA, GL.GL_FLOAT)
+        return np.frombuffer(raw, dtype=np.float32).reshape(compositor.height, compositor.width, 4)
+
+    def _draw(
+        self,
+        gl_context: OffscreenGLContext,
+        blend: str,
+        *,
+        encoded: bool,
+        background: tuple[float, float, float, float],
+        hdr: float | None = None,
+    ) -> np.ndarray:
+        rng = np.random.default_rng(648)
+        # 下も上も半透明の色の絵 透明な所・不透明な所・半端な所が混ざる
+        below = rng.integers(0, 256, (16, 16, 4), dtype=np.uint8)
+        above = rng.integers(0, 256, (16, 16, 4), dtype=np.uint8)
+        above[:4, :, 3] = 0
+        above[4:8, :, 3] = 255
+        with gl_context:
+            compositor = Compositor(16, 16, encoded=encoded)
+            base = Texture.from_array(below)
+            top = Texture.from_array(above)
+            plate = Framebuffer(16, 16)
+            compositor.begin(background)
+            if hdr is None:
+                compositor.draw(base)
+            else:
+                # 1 を越える値の溜まった下の絵 事前乗算のまま置くので、値はそのまま画面へ入る
+                plate.bind(clear=(hdr, hdr, hdr, 1.0))
+                compositor.draw_handle(
+                    plate.color, Placement(0.0, 0.0, 16.0, 16.0), flip=False, premultiplied=True
+                )
+            compositor.draw(top, opacity=0.7, blend=blend)
+            result = self._canvas(compositor).copy()
+            compositor.release()
+            plate.release()
+            base.release()
+            top.release()
+        return result
+
+    @pytest.mark.parametrize("encoded", [False, True], ids=["linear", "srgb"])
+    @pytest.mark.parametrize(
+        "background", [(0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0, 0.0)], ids=["black", "clear"]
+    )
+    def test_colours_up_to_one_look_the_same(
+        self,
+        gl_context: OffscreenGLContext,
+        encoded: bool,
+        background: tuple[float, float, float, float],
+    ) -> None:
+        # 下の絵を写して混ぜる道へ替えても、今の作品の見た目は変えない 透明な画面から始めると
+        # 半透明どうしの不透明度の足し方まで比べられる（黒の上では下の不透明度がいつも 1）
+        normal = self._draw(gl_context, BlendMode.NORMAL, encoded=encoded, background=background)
+        over = self._draw(gl_context, BlendMode.OVER_UNIT, encoded=encoded, background=background)
+        assert np.abs(normal - over).max() <= 1.0 / 255.0
+
+    @pytest.mark.parametrize("encoded", [False, True], ids=["linear", "srgb"])
+    @pytest.mark.parametrize("blend", [BlendMode.OVER_UNIT, BlendMode.OVER_UNIT_KEEP])
+    def test_a_bright_backdrop_is_not_cut(
+        self, gl_context: OffscreenGLContext, encoded: bool, blend: str
+    ) -> None:
+        # 上の色が 1 以下なら、下の絵に溜まった 1 を越える値も止めない 止めると、越える色を
+        # 出す効果の強さが 0 でも、道が替わるだけで下の明るい所が暗くなる
+        clear = (0.0, 0.0, 0.0, 0.0)
+        normal = self._draw(
+            gl_context, BlendMode.NORMAL, encoded=encoded, background=clear, hdr=2.0
+        )
+        over = self._draw(gl_context, blend, encoded=encoded, background=clear, hdr=2.0)
+        assert normal[..., :3].max() > 1.2
+        assert np.abs(normal - over).max() <= 1.0 / 255.0
 
 
 class TestProjection:

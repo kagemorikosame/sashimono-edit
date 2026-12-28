@@ -110,6 +110,7 @@ def draw(gl: OffscreenGLContext) -> Callable[..., np.ndarray]:
     """1 クリップ（と下に敷く板）のプロジェクト（400x400）を描く 周りは透明（黒に重ねる）
 
     ``below`` は下のトラックに敷く素材 ``divisor`` は画質を落とす分母（プレビューの 1/2 など）
+    ``blend`` は上のクリップの合成
     """
 
     def render(
@@ -118,6 +119,7 @@ def draw(gl: OffscreenGLContext) -> Callable[..., np.ndarray]:
         *,
         below: GeneratedSource | None = None,
         divisor: int = 1,
+        blend: str = "normal",
     ) -> np.ndarray:
         project = Project.create(
             ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(30))
@@ -126,7 +128,7 @@ def draw(gl: OffscreenGLContext) -> Callable[..., np.ndarray]:
         if below is not None:
             plate = Clip(timeline_start=0, duration=10, source=below)
             tracks.append(Track(kind=TrackKind.VIDEO, clips=(plate,)))
-        clip = Clip(timeline_start=0, duration=10, source=source, effects=effects)
+        clip = Clip(timeline_start=0, duration=10, source=source, effects=effects, blend_mode=blend)
         tracks.append(Track(kind=TrackKind.VIDEO, clips=(clip,)))
         project = project.with_timeline(
             project.timeline.__class__(rate=project.rate, tracks=tuple(tracks))
@@ -356,6 +358,212 @@ class TestTransparentSurroundings:
         effect, _ = _mapped("グロー", GLOW, 角度="0.00")
         image = draw(_square(100), (effect,))
         assert image[CENTRE, CENTRE + 60, 1] == pytest.approx(89, abs=25)
+
+
+class TestColourShiftOverOne:
+    """色ずれの B の組は 1 を越える色を出し、合成がそれを受け取る（#648）
+
+    見本は f5cs22_over（灰 128 の板の上の白い四角 ずれ幅 20 角度 90）と f5cs21・f5cs20
+    赤を右へ、緑を左へ 20 画素ずらすので、四角の左の縁の外 20 画素は緑だけ（不透明度 1/3）、
+    内 20 画素は緑と青（2/3）になる
+    """
+
+    LEFT = CENTRE - 100
+
+    def test_the_b_pair_lights_up_over_grey(self, draw: Callable[..., np.ndarray]) -> None:
+        # AviUtl2 は緑だけの所を (85, 255, 85)、緑と青の所を (43, 255, 255) に描いた
+        # 前は合成で色を 1 に切り、(85, 170, 85) と (43, 213, 213) に沈んでいた
+        effect, _ = _mapped("色ずれ", SHIFT, 色ずれの種類="赤緑B", ずれ幅="20.0")
+        image = draw(_square(200), (effect,), below=GREY_PLATE)
+        assert tuple(image[CENTRE, self.LEFT - 10]) == pytest.approx((85, 255, 85), abs=3)
+        assert tuple(image[CENTRE, self.LEFT + 10]) == pytest.approx((43, 255, 255), abs=3)
+
+    def test_the_b_pair_stops_at_its_opacity_over_black(
+        self, draw: Callable[..., np.ndarray]
+    ) -> None:
+        # 透明な所では色が 1 で止まり、不透明度の分だけ光る（AviUtl2 で 85 と 170）
+        # 越えた分を透明な所に溜めると、黒の上で 255 まで明るく飛ぶ
+        effect, _ = _mapped("色ずれ", SHIFT, 色ずれの種類="赤緑B", ずれ幅="20.0")
+        image = draw(_square(200), (effect,))
+        assert tuple(image[CENTRE, self.LEFT - 10]) == pytest.approx((0, 85, 0), abs=3)
+        assert tuple(image[CENTRE, self.LEFT + 10]) == pytest.approx((0, 170, 170), abs=3)
+
+    def test_the_a_pair_over_grey_is_unchanged(self, draw: Callable[..., np.ndarray]) -> None:
+        # A は色が 1 を越えないので、前と同じふつうの重ね方で描く（AviUtl2 も同じ値）
+        effect, _ = _mapped("色ずれ", SHIFT, ずれ幅="20.0")
+        image = draw(_square(200), (effect,), below=GREY_PLATE)
+        assert tuple(image[CENTRE, self.LEFT - 10]) == pytest.approx((85, 170, 85), abs=3)
+
+    def test_the_b_pair_keeps_coloured_amounts(self, draw: Callable[..., np.ndarray]) -> None:
+        # 色の量は sRGB の値で数える 緑 128 の 3 倍が 1 で止まり 85 になる（f5cs21 の升も AviUtl2 で
+        # 85） リニアで数えると 70 に沈む
+        effect, _ = _mapped("色ずれ", SHIFT, 色ずれの種類="赤緑B", ずれ幅="20.0")
+        image = draw(_square(200, (0.0, 0.5, 0.0, 1.0)), (effect,))
+        assert image[CENTRE, self.LEFT - 10, 1] == pytest.approx(85, abs=3)
+
+    @pytest.mark.parametrize(
+        ("pair", "manner", "blend", "expected"),
+        [
+            ("rg_b", "aviutl", "normal", "over_unit"),
+            ("gb_b", "aviutl", "normal", "over_unit"),
+            ("rg_a", "aviutl", "normal", "normal"),
+            ("rg_b", "native", "normal", "normal"),
+            ("rg_b", "aviutl", "add", "add"),
+        ],
+    )
+    def test_only_the_b_pair_takes_the_slower_way(
+        self, pair: str, manner: str, blend: str, expected: str
+    ) -> None:
+        # 下の絵を写す重ね方は遅いので、1 を越える色を出す物だけが通る
+        from sashimono.engine.render.renderer import _blend_of
+
+        effect = self._shift(pair, manner)
+        clip = Clip(timeline_start=0, duration=10, source=_square(10), blend_mode=blend)
+        assert _blend_of(clip, (effect,)) == expected
+        hidden = Effect(kind=effect.kind, params=effect.params, enabled=False)
+        assert _blend_of(clip, (hidden,)) == blend
+
+    @staticmethod
+    def _shift(pair: str = "rg_b", manner: str = "aviutl") -> Effect:
+        effect, _ = _mapped("色ずれ", SHIFT, ずれ幅="20.0")
+        return Effect(kind=effect.kind, params={**effect.params, "pair": pair, "manner": manner})
+
+    def test_the_way_follows_the_effects_actually_drawn(self) -> None:
+        # 決めるのは描画ごとに GPU へ渡す効果 台本が obj.effect で頼んだ B はクリップに無いが
+        # 掛かる クリップに残っていても掛けない効果（置いてから掛ける道の後ろ）では替えない
+        from sashimono.engine.render.renderer import _blend_of
+
+        bare = Clip(timeline_start=0, duration=10, source=_square(10))
+        assert _blend_of(bare, (self._shift(),)) == "over_unit"
+        holding = Clip(timeline_start=0, duration=10, source=_square(10), effects=(self._shift(),))
+        assert _blend_of(holding, ()) == "normal"
+        # 空の一時の画面へ置くときは止めずに置く
+        assert _blend_of(bare, (self._shift(),), staging="normal") == "over_unit_keep"
+        assert _blend_of(bare, (), staging="normal") == "normal"
+        # 元が通常以外なら、越える物があっても前と同じ通常で置く
+        assert _blend_of(bare, (self._shift(),), staging="add") == "normal"
+
+    def test_a_picture_drawn_as_normal_keeps_its_own_way(self) -> None:
+        # 3D の板・直前オブジェクトの写し・フィルタの台本などは、クリップを通常にして中間の
+        # 画面へ描く 元が加算なら越える色を見ず前と同じ通常で、元が通常なら越える色を受け取る
+        from sashimono.engine.render.renderer import _as_normal, _blend_of
+
+        added = Clip(timeline_start=0, duration=10, source=_square(10), blend_mode="add")
+        normal = Clip(timeline_start=0, duration=10, source=_square(10))
+        assert _blend_of(_as_normal(added), (self._shift(),)) == "normal"
+        assert _blend_of(_as_normal(normal), (self._shift(),)) == "over_unit"
+        assert _blend_of(_as_normal(added), (self._shift(),), staging="normal") == "normal"
+        assert _as_normal(normal).blend_mode == "normal"
+
+    @pytest.mark.parametrize(
+        "stored", ["over_unit", "over_unit_keep", "normal_plain", "replace", "まったく知らない名前"]
+    )
+    @pytest.mark.parametrize("over_grey", [False, True], ids=["black", "grey"])
+    def test_a_name_that_cannot_be_chosen_draws_as_normal(
+        self, draw: Callable[..., np.ndarray], stored: str, over_grey: bool
+    ) -> None:
+        # 選べる合成の一覧に無い名前は、作品やプリセット（読んだ値がそのままクリップに入る）に
+        # 書かれていても通常として描く 止めない重ね方を最後に使うと、黒の上の緑だけの縁が 85 で
+        # なく 255 まで明るく飛び、ただの係数の通常に落とすと、灰の上の縁が 255 でなく 170 に
+        # 沈む 置き換えの印は値ではなく型で持つので、同じ名前の文字列は印にならない
+        below = GREY_PLATE if over_grey else None
+        normal = draw(_square(200), (self._shift(),), below=below)
+        written = draw(_square(200), (self._shift(),), below=below, blend=stored)
+        edge = (85, 255, 85) if over_grey else (0, 85, 0)
+        assert tuple(normal[CENTRE, self.LEFT - 10]) == pytest.approx(edge, abs=3)
+        assert np.abs(written - normal).max() <= 1
+
+    def test_the_heavy_way_follows_the_settled_choice(self) -> None:
+        # 越えるかは GPU へ渡すときと同じく確かめた選択肢で見る 知らない「_b」で終わる値は
+        # GPU が既定の赤緑A で描くので、下の絵を写す遅い道を通らない
+        from sashimono.engine.render.renderer import _blend_of
+
+        bare = Clip(timeline_start=0, duration=10, source=_square(10))
+        unknown = self._shift(pair="unknown_b")
+        assert _blend_of(bare, (unknown,)) == "normal"
+        assert registry.require("color_shift").exceeds_unit_with(unknown.params) is False
+
+    def test_the_plain_mark_reads_as_normal(self) -> None:
+        # 印の付いたクリップも、比べる所と保存する所からはふつうの通常に見える
+        from sashimono.core.io.serialize import clip_to_json
+        from sashimono.engine.render.renderer import _as_normal
+
+        added = Clip(timeline_start=0, duration=10, source=_square(10), blend_mode="add")
+        marked = _as_normal(added)
+        assert marked.blend_mode == "normal"
+        assert clip_to_json(marked)["blend_mode"] == "normal"
+
+    @pytest.fixture
+    def scripts(self, monkeypatch: pytest.MonkeyPatch) -> Any:
+        from sashimono.compat.aviutl import catalog as catalog_module
+        from sashimono.compat.aviutl.catalog import ScriptCatalog
+
+        catalog = ScriptCatalog(roots=())
+        monkeypatch.setattr(catalog_module, "_catalog", catalog)
+        return catalog
+
+    def _script(self, scripts: Any, name: str, source: str) -> Effect:
+        entry = scripts.add_text(f"aviutl:試験/{name}.anm:0", source)
+        return Effect(kind=entry.identifier, params={})
+
+    def test_a_turned_draw_keeps_the_excess_until_it_meets_the_grey(
+        self, draw: Callable[..., np.ndarray], scripts: Any
+    ) -> None:
+        # 台本で回し、オフスクリーン描画の前に B を掛けた描画は、空の一時の画面へ置いてから
+        # 灰へ重ねる 置くときに止めると、灰へ足す分が残らず縁が (85, 170, 85) に沈む
+        from sashimono.effects.retouch import OFFSCREEN_KIND
+
+        offscreen = registry.require(OFFSCREEN_KIND).create()
+        plain = draw(
+            _square(200),
+            (self._script(scripts, "そのまま", "obj.ox = 0"), self._shift(), offscreen),
+            below=GREY_PLATE,
+        )
+        turned = draw(
+            _square(200),
+            (self._script(scripts, "回す", "obj.rz = 180"), self._shift(), offscreen),
+            below=GREY_PLATE,
+        )
+        assert tuple(plain[CENTRE, self.LEFT - 10]) == pytest.approx((85, 255, 85), abs=3)
+        # 180 度回すと、左の縁の外の緑だけの所は右の縁の外へ来る
+        assert tuple(turned[CENTRE, CENTRE + 109]) == pytest.approx((85, 255, 85), abs=3)
+
+    def test_an_added_turned_draw_is_cut_as_before(
+        self, draw: Callable[..., np.ndarray], scripts: Any
+    ) -> None:
+        # 加算のクリップは越えた分の扱いを変えない 一時の画面へ置くときに前と同じく 1 で切り、
+        # 後ろの露出が受け取る値も前と同じ 白い四角では、切った B は A と同じ絵になる
+        # 切らずに残すと、露出 5% で暗くした後も越えた分が明るく残る
+        from sashimono.effects.retouch import OFFSCREEN_KIND
+
+        def drawn(pair: str) -> np.ndarray:
+            return draw(
+                _square(200),
+                (
+                    self._script(scripts, f"加算{pair}", "obj.rz = 180"),
+                    self._shift(pair),
+                    registry.require(OFFSCREEN_KIND).create(),
+                    registry.require("exposure").create(amount=5.0),
+                ),
+                below=GREY_PLATE,
+                blend="add",
+            )
+
+        cut, plain = drawn("rg_b"), drawn("rg_a")
+        assert np.abs(cut - plain).max() <= 2
+
+    def test_a_shift_asked_by_a_script_lights_up_over_grey(
+        self, draw: Callable[..., np.ndarray]
+    ) -> None:
+        # スクリプト制御の obj.effect で頼んだ B（AviUtl2 の効き方）は、クリップの並びに無くても
+        # クリップに置いた B と同じ絵になる
+        from sashimono.effects.script_control import SCRIPT_CONTROL_KIND
+
+        asked = registry.require(SCRIPT_CONTROL_KIND).create(
+            source='obj.effect("色ずれ", "ずれ幅", 20, "角度", 90, "色ずれの種類", "赤緑B")'
+        )
+        image = draw(_square(200), (asked,), below=GREY_PLATE)
+        assert tuple(image[CENTRE, self.LEFT - 10]) == pytest.approx((85, 255, 85), abs=3)
 
 
 class TestHiddenAndOutOfRange:
