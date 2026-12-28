@@ -696,9 +696,18 @@ _FAR_AWAY = [
 ]
 
 
+# 斜めの面の奥行き 9 ちょうどは、限りの線が真ん中の画素の縁（x 320）を通るので、どちらに付くかは
+# GPU の塗り分けの決まりで変わる（Mesa だけ板と立体が分かれた） 斜めは 9.01 と 8.99 だけ見る
+_NEAR_CASES: list[tuple[float, float, float, bool | None]] = [
+    (0.0, 0.0, 9.0, True),
+    (0.0, 0.0, 9.01, True),
+    (0.0, 0.0, 8.99, False),
+    *((turn, -turn, ahead, None) for turn in (30.0, -50.0) for ahead in (9.01, 8.99)),
+]
+
+
 @pytest.mark.parametrize("shift", _FAR_AWAY)
-@pytest.mark.parametrize(("turn", "tilt"), [(0.0, 0.0), (30.0, -30.0), (-50.0, 50.0)])
-@pytest.mark.parametrize(("ahead", "shown"), [(9.0, True), (9.01, True), (8.99, False)])
+@pytest.mark.parametrize(("turn", "tilt", "ahead", "shown"), _NEAR_CASES)
 def test_a_shape_at_the_aviutl2_near_limit_matches_a_picture(
     gl_context: OffscreenGLContext,
     tmp_path: Path,
@@ -706,12 +715,11 @@ def test_a_shape_at_the_aviutl2_near_limit_matches_a_picture(
     turn: float,
     tilt: float,
     ahead: float,
-    shown: bool,
+    shown: bool | None,
 ) -> None:
     # 壊れると、AviUtl2 と同じ効き方の手前の限りちょうどの面が、板では写るのに立体だけ単精度の
     # 丸めで消える（高さ 360 視野角 90 の限りは 9 カメラ Z -37.7 で起きた PR #670 の CodeRabbit）
-    # 丸めは座標が原点から遠いほど大きいので、±100000 まで離した所と斜めの向きでも見る 斜めでは
-    # 面も傾けて、真ん中の点の奥行きが限りの前後になるようにする
+    # 丸めは座標が原点から遠いほど大きいので、±100000 まで離した所と斜めの向きでも見る
     import math
 
     from sashimono.core.commands import AddClip, AddMedia, AddTrack
@@ -745,6 +753,7 @@ def test_a_shape_at_the_aviutl2_near_limit_matches_a_picture(
         finally:
             renderer.close()
         seen.append(_at(picture, 320, 180)[0] > 200)
+    # 斜めの面は傾きで真ん中の奥行きが前後するので、写るかどうかは決めず板と立体をそろえるだけ
     assert seen[0] == seen[1]
-    if tilt == 0.0:
+    if shown is not None:
         assert seen == [shown, shown]
