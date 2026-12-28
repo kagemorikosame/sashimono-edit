@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from OpenGL import GL
@@ -850,7 +851,20 @@ def _keeps_shape(effects: tuple[Effect, ...]) -> bool:
     return True
 
 
-def _blend_of(clip: Clip, effects: tuple[Effect, ...], *, staging: bool = False) -> str:
+#: 通常以外の合成のクリップを、中間の画面へ通常で描くために置き換えた印（#648）
+#: :func:`_blend_of` は越える色を見ずにふつうの通常で描く 合成をそのまま通常へ置き換えると、
+#: 元が加算などのクリップでも 1 を越える色を受け取る重ね方を選び、中間の画面の値が前の版から
+#: 変わる 作品には書かれない（レンダラの中で置き換えたクリップだけが持つ）
+_PLAIN_NORMAL = "normal_plain"
+
+
+def _as_normal(clip: Clip, **changes: Any) -> Clip:
+    """中間の画面へ描くため合成を通常にしたクリップ 元が通常以外なら :data:`_PLAIN_NORMAL` にする"""
+    blend = BlendMode.NORMAL if clip.blend_mode == BlendMode.NORMAL else _PLAIN_NORMAL
+    return replace(clip, blend_mode=blend, **changes)
+
+
+def _blend_of(clip: Clip, effects: tuple[Effect, ...], *, staging: str | None = None) -> str:
     """クリップを重ねる合成 通常の重ね方で、掛ける効果に 1 を越える色を出す物があれば
     :attr:`BlendMode.OVER_UNIT` に替える（#648）
 
@@ -859,19 +873,35 @@ def _blend_of(clip: Clip, effects: tuple[Effect, ...], *, staging: bool = False)
     係数の重ね方は 1 を越えた色を合成の前に切り、AviUtl2 の色ずれの B の組が灰の上で暗く
     沈む 越える物を持たない描画は今の重ね方のまま（下の絵を写さないので速い） 通常
     以外の合成は越えた分の混ぜ方が決まっていないので、今の切る道のまま描く
-    ``staging`` は空の一時の画面へ置くとき（:meth:`FrameRenderer._draw_placed_first`）
-    越えた分を止めずに置く :attr:`BlendMode.OVER_UNIT_KEEP` にする そこで止めると、後で本当の
-    下の絵へ重ねるときに足す分が残らない
+
+    ``staging`` は空の一時の画面へ置くとき（:meth:`FrameRenderer._draw_placed_first`）の、元の
+    クリップの合成 一時の画面へはいつも通常で置く 元が通常なら越えた分を止めずに置く
+    :attr:`BlendMode.OVER_UNIT_KEEP` にし（そこで止めると、後で本当の下の絵へ重ねるときに足す分が
+    残らない）、元が通常以外なら越えた分を見ずに前と同じ通常で置く（後ろの効果が受け取る値を
+    前の版から変えない）
     """
-    if clip.blend_mode != BlendMode.NORMAL:
-        return clip.blend_mode
+    if staging is not None:
+        # 置き換えの印の付いたクリップは、元が通常以外なので越える色を見ない
+        plain = clip.blend_mode == _PLAIN_NORMAL
+        if staging == BlendMode.NORMAL and not plain and _exceeds_unit(effects):
+            return BlendMode.OVER_UNIT_KEEP
+        return BlendMode.NORMAL
+    if clip.blend_mode == _PLAIN_NORMAL:
+        return BlendMode.NORMAL
+    if clip.blend_mode == BlendMode.NORMAL and _exceeds_unit(effects):
+        return BlendMode.OVER_UNIT
+    return clip.blend_mode
+
+
+def _exceeds_unit(effects: tuple[Effect, ...]) -> bool:
+    """効果の並びに、今の値で 1 を越える色を出す物があるか（無効にした物は数えない）"""
     for effect in effects:
         if not effect.enabled:
             continue
         definition = registry.get(effect.kind)
         if definition is not None and definition.exceeds_unit_with(effect.params):
-            return BlendMode.OVER_UNIT_KEEP if staging else BlendMode.OVER_UNIT
-    return clip.blend_mode
+            return True
+    return False
 
 
 def _extent(
@@ -1973,7 +2003,7 @@ class FrameRenderer:
         """
         drawings = tuple(effect for effect in gpu_effects if is_drawing(effect))
         rest = tuple(effect for effect in gpu_effects if not is_drawing(effect))
-        bare = replace(clip, effects=drawings, opacity=AnimatedValue(1.0), blend_mode="normal")
+        bare = _as_normal(clip, effects=drawings, opacity=AnimatedValue(1.0))
         layer = self._layer("scenery_scripted", depth)
         outer = self._compositor
         self._compositor = layer
@@ -2873,9 +2903,7 @@ class FrameRenderer:
                     partial(
                         self._draw_camera,
                         target,
-                        replace(
-                            camera_clip, opacity=AnimatedValue(1.0), blend_mode=BlendMode.NORMAL
-                        ),
+                        _as_normal(camera_clip, opacity=AnimatedValue(1.0)),
                         [_Shot(target, rest, (), None)],
                         frame,
                         rate,
@@ -2925,7 +2953,7 @@ class FrameRenderer:
                         stage,
                         layer,
                         target,
-                        replace(faded, effects=flat, blend_mode=BlendMode.NORMAL),
+                        _as_normal(faded, effects=flat),
                         placing,
                         earlier,
                         rate,
@@ -2934,7 +2962,7 @@ class FrameRenderer:
                         view,
                     )
         flat, placing = flat_effects(clip.effects)
-        picture = replace(clip, effects=flat, blend_mode=BlendMode.NORMAL)
+        picture = _as_normal(clip, effects=flat)
         self._plane(
             stage, layer, target, picture, placing, frame, rate, depth, order, view, shot.members
         )
@@ -3294,7 +3322,7 @@ class FrameRenderer:
         if not before:
             return
         below_track, below_clip = before[-1]
-        picture = replace(
+        picture = _as_normal(
             below_clip,
             effects=tuple(
                 effect
@@ -3302,7 +3330,6 @@ class FrameRenderer:
                 if not (effect.fixed and effect.kind in PICTURE_FIXED)
             ),
             opacity=AnimatedValue(1.0),
-            blend_mode=BlendMode.NORMAL,
         )
         # 直前オブジェクトを重ねたときは下の写しをさらに写す 段ごとに合成先を分けないと、
         # 写している最中の絵へ下の写しを描き込んでしまう
@@ -3433,7 +3460,7 @@ class FrameRenderer:
             try:
                 self._draw_scripted(
                     track,
-                    replace(clip, blend_mode=BlendMode.NORMAL),
+                    _as_normal(clip),
                     before.read(straight=True),
                     gpu_effects,
                     local_frame,
@@ -3561,7 +3588,7 @@ class FrameRenderer:
         offset: tuple[float, float] = (0.0, 0.0),
         *,
         orders: tuple[tuple[Effect, ...], ...] | None = None,
-        staging: bool = False,
+        staging: str | None = None,
     ) -> None:
         """スクリプトが返した描画を、いまの合成先へ順に重ねる
 
@@ -3569,8 +3596,8 @@ class FrameRenderer:
         （:meth:`_draw_scripted`）
         ``orders`` は描画ごとに掛ける効果の並び（:meth:`ScriptStage.run_ordered`） GPU の効果と
         ``obj.effect`` の要求を欄の並びどおりに混ぜてある 無ければ GPU の効果を要求の前に置く
-        ``staging`` は :meth:`_draw_placed_first` が空の一時の画面へ置くとき 1 を越える色を
-        止めずに置き、止めるのは本当の下の絵へ重ねる最後の 1 回にする（#648）
+        ``staging`` は :meth:`_draw_placed_first` が空の一時の画面へ置くときの元の合成 元が通常なら
+        1 を越える色を止めずに置き、止めるのは本当の下の絵へ重ねる最後の 1 回にする（#648）
         """
         scale_x, scale_y = self._scale
         screen_width, screen_height = self._project.settings.resolution
@@ -3742,7 +3769,7 @@ class FrameRenderer:
                 texture,
                 # 掛けるのは前の効果だけなので、クリップの効果も前だけにする 後ろに残すと、
                 # 後ろにだけある効果の印（1 を越える色 #648）で置く道まで替わる
-                replace(clip, blend_mode=BlendMode.NORMAL, effects=head),
+                _as_normal(clip, effects=head),
                 # クリップの不透明度と描画ごとの不透明度（call.alpha）は、後ろの効果を掛けた後に
                 # 重ねるときに掛ける 回さずに描く道と同じ 先に掛けると、透明度の反転が薄めた
                 # （0 なら透明な）層を不透明にして画面を覆い、回したときだけ違う絵になる
@@ -3753,7 +3780,8 @@ class FrameRenderer:
                 1.0,
                 offset,
                 orders=(head,),
-                staging=True,
+                # 元の合成を渡す 置き換えた通常で決めると、加算などのクリップでも越えた分を残す
+                staging=clip.blend_mode,
             )
         finally:
             self._compositor = outer

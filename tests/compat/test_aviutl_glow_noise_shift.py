@@ -110,6 +110,7 @@ def draw(gl: OffscreenGLContext) -> Callable[..., np.ndarray]:
     """1 クリップ（と下に敷く板）のプロジェクト（400x400）を描く 周りは透明（黒に重ねる）
 
     ``below`` は下のトラックに敷く素材 ``divisor`` は画質を落とす分母（プレビューの 1/2 など）
+    ``blend`` は上のクリップの合成
     """
 
     def render(
@@ -118,6 +119,7 @@ def draw(gl: OffscreenGLContext) -> Callable[..., np.ndarray]:
         *,
         below: GeneratedSource | None = None,
         divisor: int = 1,
+        blend: str = "normal",
     ) -> np.ndarray:
         project = Project.create(
             ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(30))
@@ -126,7 +128,7 @@ def draw(gl: OffscreenGLContext) -> Callable[..., np.ndarray]:
         if below is not None:
             plate = Clip(timeline_start=0, duration=10, source=below)
             tracks.append(Track(kind=TrackKind.VIDEO, clips=(plate,)))
-        clip = Clip(timeline_start=0, duration=10, source=source, effects=effects)
+        clip = Clip(timeline_start=0, duration=10, source=source, effects=effects, blend_mode=blend)
         tracks.append(Track(kind=TrackKind.VIDEO, clips=(clip,)))
         project = project.with_timeline(
             project.timeline.__class__(rate=project.rate, tracks=tuple(tracks))
@@ -436,8 +438,22 @@ class TestColourShiftOverOne:
         holding = Clip(timeline_start=0, duration=10, source=_square(10), effects=(self._shift(),))
         assert _blend_of(holding, ()) == "normal"
         # 空の一時の画面へ置くときは止めずに置く
-        assert _blend_of(bare, (self._shift(),), staging=True) == "over_unit_keep"
-        assert _blend_of(bare, (), staging=True) == "normal"
+        assert _blend_of(bare, (self._shift(),), staging="normal") == "over_unit_keep"
+        assert _blend_of(bare, (), staging="normal") == "normal"
+        # 元が通常以外なら、越える物があっても前と同じ通常で置く
+        assert _blend_of(bare, (self._shift(),), staging="add") == "normal"
+
+    def test_a_picture_drawn_as_normal_keeps_its_own_way(self) -> None:
+        # 3D の板・直前オブジェクトの写し・フィルタの台本などは、クリップを通常にして中間の
+        # 画面へ描く 元が加算なら越える色を見ず前と同じ通常で、元が通常なら越える色を受け取る
+        from sashimono.engine.render.renderer import _as_normal, _blend_of
+
+        added = Clip(timeline_start=0, duration=10, source=_square(10), blend_mode="add")
+        normal = Clip(timeline_start=0, duration=10, source=_square(10))
+        assert _blend_of(_as_normal(added), (self._shift(),)) == "normal"
+        assert _blend_of(_as_normal(normal), (self._shift(),)) == "over_unit"
+        assert _blend_of(_as_normal(added), (self._shift(),), staging="normal") == "normal"
+        assert _as_normal(normal).blend_mode == "normal"
 
     @pytest.fixture
     def scripts(self, monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -473,6 +489,30 @@ class TestColourShiftOverOne:
         assert tuple(plain[CENTRE, self.LEFT - 10]) == pytest.approx((85, 255, 85), abs=3)
         # 180 度回すと、左の縁の外の緑だけの所は右の縁の外へ来る
         assert tuple(turned[CENTRE, CENTRE + 109]) == pytest.approx((85, 255, 85), abs=3)
+
+    def test_an_added_turned_draw_is_cut_as_before(
+        self, draw: Callable[..., np.ndarray], scripts: Any
+    ) -> None:
+        # 加算のクリップは越えた分の扱いを変えない 一時の画面へ置くときに前と同じく 1 で切り、
+        # 後ろの露出が受け取る値も前と同じ 白い四角では、切った B は A と同じ絵になる
+        # 切らずに残すと、露出 5% で暗くした後も越えた分が明るく残る
+        from sashimono.effects.retouch import OFFSCREEN_KIND
+
+        def drawn(pair: str) -> np.ndarray:
+            return draw(
+                _square(200),
+                (
+                    self._script(scripts, f"加算{pair}", "obj.rz = 180"),
+                    self._shift(pair),
+                    registry.require(OFFSCREEN_KIND).create(),
+                    registry.require("exposure").create(amount=5.0),
+                ),
+                below=GREY_PLATE,
+                blend="add",
+            )
+
+        cut, plain = drawn("rg_b"), drawn("rg_a")
+        assert np.abs(cut - plain).max() <= 2
 
     def test_a_shift_asked_by_a_script_lights_up_over_grey(
         self, draw: Callable[..., np.ndarray]
