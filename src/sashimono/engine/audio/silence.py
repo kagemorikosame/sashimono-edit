@@ -87,7 +87,9 @@ def _loudness(waveform: Waveform) -> np.ndarray:
     片方だけ鳴っている区間を無音と誤らないため
     """
     peaks = waveform.levels[0].peaks
-    return np.maximum(np.abs(peaks[:, :, 0]), np.abs(peaks[:, :, 1])).max(axis=1)
+    # numpy 2.6 の型はこの式を Any と見て strict の型検査が落ちる 配列の型の変数で受ける
+    loudest: np.ndarray = np.maximum(np.abs(peaks[:, :, 0]), np.abs(peaks[:, :, 1])).max(axis=1)
+    return loudest
 
 
 def detect_silence(

@@ -70,7 +70,8 @@ def draw(gl: OffscreenGLContext) -> Callable[..., np.ndarray]:
 
 
 def _lit(image: np.ndarray) -> np.ndarray:
-    return image[:, :, :3].max(axis=2) > 128
+    lit: np.ndarray = image[:, :, :3].max(axis=2) > 128
+    return lit
 
 
 def _extent(image: np.ndarray) -> tuple[int, int, int, int]:

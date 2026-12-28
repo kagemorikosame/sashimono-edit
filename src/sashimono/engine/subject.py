@@ -404,7 +404,9 @@ def _profile(values: np.ndarray, bins: int) -> np.ndarray:
     count = values.shape[0]
     cumulative = np.concatenate(([0.0], np.cumsum(values, dtype=np.float64)))
     at = np.interp(np.linspace(0.0, count, bins + 1), np.arange(count + 1), cumulative)
-    return np.diff(at)
+    # numpy 2.6 の型はこの式を Any と見て strict の型検査が落ちる 配列の型の変数で受ける
+    spread: np.ndarray = np.diff(at)
+    return spread
 
 
 def _normalized(values: np.ndarray) -> np.ndarray:
