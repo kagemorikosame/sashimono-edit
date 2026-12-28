@@ -17,7 +17,8 @@ RATE = 48000
 def _sine(db: float, seconds: float, rate: int = RATE, channels: int = 2) -> np.ndarray:
     times = np.arange(round(seconds * rate)) / rate
     wave = 10.0 ** (db / 20.0) * np.sin(2.0 * np.pi * 1000.0 * times)
-    return np.repeat(wave[:, None], channels, axis=1)
+    channelled: np.ndarray = np.repeat(wave[:, None], channels, axis=1)
+    return channelled
 
 
 def _measure(*parts: np.ndarray, rate: int = RATE, block: int = 1600) -> float | None:

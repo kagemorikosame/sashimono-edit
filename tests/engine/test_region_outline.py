@@ -80,7 +80,8 @@ def _project(*clips: Clip, media: MediaItem | None = None) -> Project:
 
 def _dark(image: np.ndarray) -> np.ndarray:
     """反転して暗くなった画素（白い絵の上の範囲）"""
-    return image[:, :, :3].max(axis=2) < 80
+    dark: np.ndarray = image[:, :, :3].max(axis=2) < 80
+    return dark
 
 
 def _compare(image: np.ndarray, corners: tuple[Point, ...], background: np.ndarray) -> None:
