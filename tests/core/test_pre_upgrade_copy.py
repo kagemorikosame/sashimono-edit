@@ -21,7 +21,7 @@ from typing import Any, BinaryIO
 import pytest
 
 from sashimono import native
-from sashimono.core.io import atomic, pre_upgrade, serialize
+from sashimono.core.io import atomic, folder_pin, pre_upgrade, serialize
 from sashimono.core.io.atomic import (
     CopiedOut,
     TargetChangedError,
@@ -29,7 +29,12 @@ from sashimono.core.io.atomic import (
     expect_now,
 )
 from sashimono.core.io.folder_pin import pin_folder
-from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved, snapshot_of
+from sashimono.core.io.pre_upgrade import (
+    PlacedCopy,
+    keep_pre_upgrade_of_approved,
+    snapshot_of,
+    withdraw_copies,
+)
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     NEWEST_FORMAT_VERSION,
@@ -2215,3 +2220,70 @@ class TestTheCopyOfAnApprovedSave:
             save_project(Project.create(), link, expect=expect, make_parents=False)
         assert not link.is_symlink()
         assert real.read_text(encoding="utf-8")
+
+
+class TestWithdrawingCopies:
+    """本体の確かめで断った時の写しの取り消しは、照らした物だけを消す（#662）
+
+    照らしてから名前で消すと、その間に同じ名前へ替えられた人の写しを消す 置いた写しの印を
+    置いた後に名前で引き直すと、その間に替えられた人の写しの印を覚えて、取り消しで消す
+    """
+
+    def _placed(self, tmp_path: Path) -> tuple[Path, list[PlacedCopy]]:
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        made: list[PlacedCopy] = []
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path), made=made)
+        assert placed is not None and [entry.path for entry in made] == [placed]
+        return placed, made
+
+    def test_a_withdrawn_copy_goes(self, tmp_path: Path) -> None:
+        # 壊れると、照らして消す所へ移した後に、作ったままの写しまで取り消せなくなる
+        placed, made = self._placed(tmp_path)
+        assert withdraw_copies(made) == [placed]
+        assert not placed.exists()
+        assert sorted(path.name for path in tmp_path.iterdir()) == ["作品.sme"]
+
+    def test_a_copy_swapped_after_the_check_is_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、照らした後に同じ名前へ替えられた人の写しを取り消しで消す
+        placed, made = self._placed(tmp_path)
+        moved = placed.with_name(placed.name + ".退けた")
+        stages: list[str] = []
+
+        def swap(stage: str) -> None:
+            stages.append(stage)
+            if stage == "checked":
+                placed.rename(moved)
+                placed.write_text("人の写し", encoding="utf-8")
+
+        monkeypatch.setattr(folder_pin, "BETWEEN_CHECK_AND_REMOVE", swap)
+        gone = withdraw_copies(made)
+        assert stages[0] == "checked"
+        assert placed.read_text(encoding="utf-8") == "人の写し"
+        if sys.platform == "win32":
+            # 照らした手で消すので、消えたのは退けた元の写し
+            assert gone == [placed] and not moved.exists()
+        else:
+            # 移して照らし、違ったので戻した 何も消していない
+            assert gone == [] and moved.exists()
+
+    def test_a_copy_swapped_right_after_placing_is_not_remembered(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、置いた後に名前で印を取り直すので、その間に替えられた人の写しの印を覚え、
+        # 取り消しで人の写しを消す 印は書いた手から取る
+        plain = pre_upgrade._place_new_copy
+
+        def then_swapped(*args: Any) -> tuple[Path, os.stat_result]:
+            placed, written = plain(*args)
+            placed.rename(placed.with_name(placed.name + ".退けた"))
+            placed.write_text("人の写し", encoding="utf-8")
+            return placed, written
+
+        monkeypatch.setattr(pre_upgrade, "_place_new_copy", then_swapped)
+        placed, made = self._placed(tmp_path)
+        assert withdraw_copies(made) == []
+        assert placed.read_text(encoding="utf-8") == "人の写し"

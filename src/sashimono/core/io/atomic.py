@@ -41,6 +41,7 @@ __all__ = [
     "TargetChangedError",
     "copy_atomic",
     "copy_beside",
+    "copy_beside_written",
     "copy_out_of_folder",
     "describe_waiting",
     "expect_now",
@@ -656,6 +657,10 @@ def _fill(
     返すのは（書いた仮のファイルの身元, フォルダを書き切れなかった理由） ``durable`` なら
     名前を付けた直後にフォルダを書き切る 書き切れなくても名前は置いてあるので投げない
     （:func:`write_atomic`）
+    身元は書いた手から取る（名前で引き直さない 置いた後に同じ名前を替えられても、替えた物の
+    身元を自分の物と取り違えない #662） Linux と macOS は名前を付け終えた後の物（改名で属性を
+    変えた時刻が進むので、置いた後の印 :func:`~sashimono.core.io.folder_pin.mark_of` と合わせる）
+    Windows は開いたまま改名できないので閉じる前の物（印に使う作った時刻は改名で変わらない）
 
     ``before_placing`` は閉じて同期した後、名前を付ける直前に呼ぶ（:func:`fill_atomic`）
 
@@ -682,6 +687,8 @@ def _fill(
         handle = folder.create(
             temporary.name, private=private, access=access, shelter=_shelter_for(temporary.name)
         )
+        # Linux と macOS は、名前を付け終えた後の身元を書いた手から取るため、手の写しを持つ
+        view: int | None = None
         try:
             with handle:
                 if private:
@@ -693,6 +700,8 @@ def _fill(
                 if durable:
                     os.fsync(handle.fileno())
                 written = os.fstat(handle.fileno())
+                if sys.platform != "win32":
+                    view = os.dup(handle.fileno())
             if before_placing is not None:
                 before_placing()
             sync = partial(_sync_name, folder) if durable else None
@@ -707,11 +716,16 @@ def _fill(
                 unsynced = _replace_expected(temporary, path, expect, sync=sync)
             if unsynced is not None and expect is not None:
                 expect.unsynced.append(unsynced)
+            if view is not None:
+                written = os.fstat(view)
         except BaseException:
             # 後片付けの失敗で元の理由を隠さない
             with contextlib.suppress(OSError):
                 folder.unlink(temporary.name)
             raise
+        finally:
+            if view is not None:
+                os.close(view)
         # 成功を返す前に、書いたフォルダがまだ ``path`` の場所にあるかを照らす Linux と macOS では
         # 書いている間にフォルダを移されると、開いた手を基準に書いた物は移した先に入る 照らさずに
         # 返すと、``path`` に新しい中身が無いのに保存済みになる（PR #638 の CodeRabbit の指摘）
@@ -1132,6 +1146,24 @@ def copy_beside(
     durable: bool = False,
     folder: tuple[int, int] | None = None,
 ) -> Path:
+    """``source`` の写しを ``path`` の隣に新しく置く 置いた場所を返す
+
+    書いた手の身元も要る時は :func:`copy_beside_written`
+    """
+    placed, _written = copy_beside_written(
+        source, path, origin=origin, durable=durable, folder=folder
+    )
+    return placed
+
+
+def copy_beside_written(
+    source: Path,
+    path: Path,
+    *,
+    origin: CopiedOut | None = None,
+    durable: bool = False,
+    folder: tuple[int, int] | None = None,
+) -> tuple[Path, os.stat_result]:
     """``source`` の写しを、``path`` の隣に前の版で開ける写しの名前の形で新しく置く
 
     名前は ``<名前の頭>.pre-upgrade-<時刻>-<連番><元の後ろ>``（:data:`_PRE_UPGRADE`） 連番の
@@ -1140,6 +1172,8 @@ def copy_beside(
     合わせる ``origin`` を渡すと権限は元の作品の物にする（:func:`copy_atomic`） ``durable`` も
     :func:`copy_atomic` と同じ ``folder`` を渡すと、置く所がその身元のフォルダかを照らし、違えば
     置かずに :class:`FolderChangedError`（:attr:`Expected.folder` と同じ）
+    置いた場所と一緒に、書いた手の身元（:func:`copy_atomic`）を返す 取り消す時に同じ物かを
+    照らす印を、置いた後に名前で引き直さずに作るため（#662）
     """
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     stem, suffix = _kept_parts(path)
@@ -1147,7 +1181,7 @@ def copy_beside(
         name = _PRE_UPGRADE.format(stem=stem, stamp=f"{stamp}-{number:03d}", suffix=suffix)
         target = path.with_name(name)
         try:
-            copy_atomic(
+            written = copy_atomic(
                 source,
                 target,
                 durable=durable,
@@ -1159,7 +1193,7 @@ def copy_beside(
             raise
         except TargetChangedError:
             continue
-        return target
+        return target, written
     raise FileExistsError(errno.EEXIST, "写しを置く名前が空いていません", str(path))
 
 

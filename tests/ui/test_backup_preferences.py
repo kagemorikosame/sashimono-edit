@@ -635,6 +635,8 @@ class TestTheBackups:
             others = [path for path in tmp_path.iterdir() if path != created._path]
             kept = [path for path in others if path.is_file() and path.read_bytes() == before]
             assert len(kept) == 1
+            # 残した前のファイルの名前の形（``.before-``）で残す 形が違うと世代の片付けに拾われない
+            assert kept[0].name.startswith(f"{created._path.stem}.before-")
             assert kept[0].name in created.statusBar().currentMessage()
         finally:
             created.close()

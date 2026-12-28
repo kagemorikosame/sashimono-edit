@@ -47,7 +47,7 @@ from sashimono.core.io import (
     trim_state,
 )
 from sashimono.core.io.atomic import copy_out_of_folder
-from sashimono.core.io.folder_pin import Folder
+from sashimono.core.io.folder_pin import Folder, NameStatus
 from sashimono.core.io.locks import try_hold
 from sashimono.core.io.recovery import TrimItem
 from sashimono.core.io.serialize import SUFFIX
@@ -434,11 +434,11 @@ class TestBackup:
             target.write_bytes(bytes([number]) * 10)
             backup_before_save(target, state, keep=200)
         shelf = backup_folder(target, state)
-        plain_held = recovery._held_generations
+        plain_held = recovery._held_entries
         others: list[Path] = []
         blocked: list[OSError] = []
 
-        def swap_then_list(held: Folder) -> list[str]:
+        def swap_then_list(held: Folder) -> list[tuple[str, NameStatus]]:
             if not others and not blocked:
                 try:
                     shelf.rename(shelf.with_name(shelf.name + "-退けた"))
@@ -452,7 +452,7 @@ class TestBackup:
                         others.append(other)
             return plain_held(held)
 
-        monkeypatch.setattr(recovery, "_held_generations", swap_then_list)
+        monkeypatch.setattr(recovery, "_held_entries", swap_then_list)
         recovery.trim_backups(target, state, keep=1)
         assert all(other.exists() for other in others)
         assert blocked and len(list(shelf.glob(f"*{SUFFIX}"))) == 1
@@ -492,16 +492,16 @@ class TestBackup:
             result: list[Path] = plain_usable(folder)
             return result
 
-        plain_held = getattr(recovery, "_held_generations", None)
+        plain_held = getattr(recovery, "_held_entries", None)
 
-        def held_after_swap(held: Folder) -> list[str]:
+        def held_after_swap(held: Folder) -> list[tuple[str, NameStatus]]:
             swap_once()
             assert plain_held is not None
-            result: list[str] = plain_held(held)
+            result: list[tuple[str, NameStatus]] = plain_held(held)
             return result
 
         monkeypatch.setattr(recovery, "_usable_generations", usable_after_swap, raising=False)
-        monkeypatch.setattr(recovery, "_held_generations", held_after_swap, raising=False)
+        monkeypatch.setattr(recovery, "_held_entries", held_after_swap, raising=False)
         shelved = recovery.BackupShelf(shelf, found.st_dev, found.st_ino)
         recovery.trim_backups(target, state, keep=1, shelf=shelved)
         assert others and all(other.exists() for other in others)
@@ -1175,6 +1175,15 @@ def _refuse(monkeypatch: pytest.MonkeyPatch, *blocked: Path) -> None:
         held_unlink(self, name)
 
     monkeypatch.setattr(folder_pin.Folder, "unlink", unlink_held)
+    # 数えた時の印と照らして消す所も同じ手から消す（:meth:`folder_pin.Folder.remove_verified`）
+    held_remove = folder_pin.Folder.remove_verified
+
+    def remove_held(self: folder_pin.Folder, name: str, mark: tuple[int, int, int, int]) -> bool:
+        if os.path.normcase(str(self.path / name)) in keys:
+            raise PermissionError(f"使用中: {self.path / name}")
+        return held_remove(self, name, mark)
+
+    monkeypatch.setattr(folder_pin.Folder, "remove_verified", remove_held)
 
 
 class TestAFailureMidwayDoesNotHideWhatWent:
@@ -1656,3 +1665,118 @@ def test_a_backup_placed_only_for_the_saver_is_told(
         made = recovery.backup_with_shelf(target, tmp_path / "state")
     assert made is not None and made.private
     assert any("保存した人だけが読める" in record.getMessage() for record in caplog.records)
+
+
+def _swap_after_check(monkeypatch: pytest.MonkeyPatch, path: Path, content: bytes) -> list[str]:
+    """照らした後・消す前に ``path`` を別の物へ替える（1 度だけ） 通った段の名前を返す
+
+    元の物は隣の ``.退けた`` へ移す 外からは照らしと消しの間へ決まった順で割り込めないので、
+    消す所の試験の口（:data:`folder_pin.BETWEEN_CHECK_AND_REMOVE`）で替える
+    """
+    stages: list[str] = []
+
+    def swap(stage: str) -> None:
+        stages.append(stage)
+        if stage == "checked" and stages.count("checked") == 1:
+            path.rename(path.with_name(path.name + ".退けた"))
+            path.write_bytes(content)
+
+    monkeypatch.setattr(folder_pin, "BETWEEN_CHECK_AND_REMOVE", swap)
+    return stages
+
+
+class TestACheckedRemovalKeepsWhatWasSwappedIn:
+    """数えた物を消す所は、照らした後に同じ名前へ替えられた物を消さない（#662）
+
+    照らしてから名前で消すと、その間に替えられた別の物（人の物や新しい控え）を消す
+    Windows は照らした手で消すので、退けた元の物は消え、替えた物は残る Linux と macOS は
+    仮のフォルダへ移してから照らすので、替えた物を元の名前へ戻して何も消さない
+    """
+
+    def _backups(self, state: Path, count: int) -> list[Path]:
+        target = state.parent / "本編.sme"
+        made = []
+        for number in range(count):
+            target.write_bytes(bytes([number]) * 100)
+            copied = backup_before_save(target, state, keep=200)
+            assert copied is not None
+            made.append(copied)
+        return made
+
+    def test_trimming_generations_keeps_a_swapped_backup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、世代の入れ替え（:func:`recovery.trim_backups`）が照らした後に替えられた物を消す
+        state = tmp_path / "state"
+        made = self._backups(state, 2)
+        stages = _swap_after_check(monkeypatch, made[0], b"swapped")
+        failed: list[Path] = []
+        recovery.trim_backups(state.parent / "本編.sme", state, keep=1, failed=failed)
+        assert "checked" in stages
+        assert made[0].read_bytes() == b"swapped"
+        assert made[1].read_bytes() == bytes([1]) * 100
+        moved = made[0].with_name(made[0].name + ".退けた")
+        if sys.platform == "win32":
+            assert not moved.exists() and failed == []
+        else:
+            # 替わった物は消さずに、詰められなかった物として知らせる
+            assert moved.exists() and failed == [made[0]]
+
+    def test_discarding_counted_files_keeps_a_swapped_backup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、容量と世代数の整理（:func:`discard_items` の数えた物）が照らした後に替えられた
+        # 物を消す
+        state = tmp_path / "state"
+        made = self._backups(state, 2)
+        (item,) = plan_prune(1, state)
+        assert item.paths == (made[0],)
+        stages = _swap_after_check(monkeypatch, made[0], b"swapped")
+        failed: list[TrimItem] = []
+        done = discard_items([item], failed=failed)
+        assert "checked" in stages
+        assert made[0].read_bytes() == b"swapped"
+        if sys.platform == "win32":
+            assert done == [item] and failed == []
+        else:
+            assert done == [] and failed == [item]
+
+    def test_a_checked_backup_goes_as_before(self, tmp_path: Path) -> None:
+        # 壊れると、照らして消す所へ移した後に、替わっていない物まで消せなくなる 仮のフォルダも
+        # 残さない
+        state = tmp_path / "state"
+        made = self._backups(state, 3)
+        failed: list[Path] = []
+        recovery.trim_backups(state.parent / "本編.sme", state, keep=1, failed=failed)
+        assert failed == []
+        assert [path.exists() for path in made] == [False, False, True]
+        assert sorted(path.name for path in made[0].parent.iterdir()) == [made[2].name]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows は移さずに開いた手で消す")
+    def test_a_swapped_backup_that_cannot_go_back_is_left_in_the_shelter(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # 壊れると、替わった物を元の名前へ戻せない時に消すか、どこにあるかを知らせない
+        import logging
+
+        state = tmp_path / "state"
+        made = self._backups(state, 2)
+        swapped = _swap_after_check(monkeypatch, made[0], b"swapped")
+        swap = folder_pin.BETWEEN_CHECK_AND_REMOVE
+        assert swap is not None
+
+        def swap_then_fill(stage: str) -> None:
+            # 仮のフォルダへ移した後に、元の名前へまた別の物を置く（戻せなくする）
+            swap(stage)
+            if stage == "sheltered":
+                made[0].write_bytes(b"third")
+
+        monkeypatch.setattr(folder_pin, "BETWEEN_CHECK_AND_REMOVE", swap_then_fill)
+        failed: list[Path] = []
+        with caplog.at_level(logging.WARNING, logger=folder_pin.__name__):
+            recovery.trim_backups(state.parent / "本編.sme", state, keep=1, failed=failed)
+        assert swapped == ["checked", "sheltered"]
+        [left] = failed
+        assert left.parent.parent == made[0].parent and left.read_bytes() == b"swapped"
+        assert made[0].read_bytes() == b"third"
+        assert any(str(left) in record.getMessage() for record in caplog.records)

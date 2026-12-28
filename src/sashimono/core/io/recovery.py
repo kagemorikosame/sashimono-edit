@@ -52,6 +52,7 @@ from sashimono.core.io.atomic import (
 from sashimono.core.io.folder_pin import (
     Folder,
     FolderSwappedError,
+    LeftInShelterError,
     NameStatus,
     Placed,
     folder_of,
@@ -1522,6 +1523,10 @@ def trim_backups(
     棚を替えられたとき、今回の控えが無い棚の古い世代を消す（#652 の CodeRabbit の講評）
     照らすのも並べるのも消すのも、1 度開いた棚の手から行う 照らした後に名前で並べて消すと、
     その間に棚を替えられたとき、照らしていない棚の世代を消す（#652 の CodeRabbit の講評）
+    消すのは並べた時に見た物（印）だけ 名前で消すと、並べた後に同じ名前へ替えられた別の物
+    （人の物や新しい控え）を消す
+    （#662 :meth:`~sashimono.core.io.folder_pin.Folder.remove_verified`）
+    替わっていた物は消さずに ``failed`` へ足す（世代が詰まっていない事を呼ぶ側が知らせる）
     """
     if isinstance(shelf, BackupShelf):
         folder = shelf.path
@@ -1534,27 +1539,34 @@ def trim_backups(
                 return
             # 旧い拡張子の控えも世代に数える 数えないと、改名前の控えはいつまでも消えずに残り、
             # 20 本に保つ約束が崩れる 名前は時刻から始まるので、拡張子が混ざっても古い順に並ぶ
-            # 中身の無い控え（壊れて残った物）は数えない（:func:`_held_generations`）
-            generations = _held_generations(held)
+            # 中身の無い控え（壊れて残った物）は数えない（:func:`_held_entries`）
+            # 消す時に同じ物かを照らすため、並べた時の印も持つ
+            generations = _held_entries(held)
             if private:
-                generations = [name for name in generations if _owner_only(held, name)]
+                generations = [entry for entry in generations if _owner_only(held, entry[0])]
         except OSError:
             # 棚が無い・開けない・並べられない 消す物は分からないので何もしない
             return
         doomed = generations[: max(0, len(generations) - keep)]
         if most is not None:
             doomed = doomed[:most]
-        for old in doomed:
+        for old, found in doomed:
             # 入れ替えで古い 1 本を消せなくても、新しい控えは書けている 上げると保存の知らせが
             # 「バックアップは作れなかった」になり、作れた控えが無いことにされる
             # 消せなかった物は ``failed`` へ足し、呼ぶ側が保存の知らせに添える（黙らない）
+            # 元の名前へ戻せずに仮のフォルダへ残した物は、残した場所を知らせる
             try:
-                held.unlink(old)
+                removed = held.remove_verified(old, found.mark())
             except FileNotFoundError:
                 continue
-            except OSError:
+            except LeftInShelterError as exc:
                 if failed is not None:
-                    failed.append(folder / old)
+                    failed.append(Path(exc.filename))
+                continue
+            except OSError:
+                removed = False
+            if not removed and failed is not None:
+                failed.append(folder / old)
 
 
 def _owner_only(held: Folder, name: str) -> bool:
@@ -1790,6 +1802,8 @@ def _remove_counted(item: TrimItem) -> None:
     講評 世代の入れ替え :func:`trim_backups` と同じ形） 先頭（中身）は消せなければ ``OSError``
     ほかは消せる分だけ消す（:func:`_remove_files` と同じ）
     Windows は消し終えるまでフォルダと上のフォルダの改名を断る手で開く
+    照らすのと消すのは 1 つの手で行う 照らしてから名前で消すと、その間に同じ名前へ替えられた
+    別の物を消す（#662 :meth:`~sashimono.core.io.folder_pin.Folder.remove_verified`）
     """
     parent = item.paths[0].parent
     with folder_of(parent, steady=True) as held:
@@ -1797,24 +1811,15 @@ def _remove_counted(item: TrimItem) -> None:
             raise FolderSwappedError(f"数えた後にフォルダが替わったので消しません: {parent}")
         for index, (path, mark) in enumerate(zip(item.paths, item.marks, strict=True)):
             try:
-                found = held.stat(path.name)
+                removed = held.remove_verified(path.name, mark)
             except FileNotFoundError:
                 continue
             except OSError:
                 if index == 0:
                     raise
                 continue
-            if found.mark() != mark:
-                if index == 0:
-                    raise OSError(f"数えた後に別の物へ替わったので消しません: {path}")
-                continue
-            try:
-                held.unlink(path.name)
-            except FileNotFoundError:
-                continue
-            except OSError:
-                if index == 0:
-                    raise
+            if not removed and index == 0:
+                raise OSError(f"数えた後に別の物へ替わったので消しません: {path}")
 
 
 def _trim_item(label: str, counted: Sequence[_Counted], stamp: float | None = None) -> TrimItem:

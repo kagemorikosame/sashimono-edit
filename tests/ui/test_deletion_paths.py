@@ -305,6 +305,15 @@ def _refuse(monkeypatch: pytest.MonkeyPatch, *blocked: Path) -> None:
         held_unlink(self, name)
 
     monkeypatch.setattr(folder_pin.Folder, "unlink", unlink_held)
+    # 数えた時の印と照らして消す所も同じ手から消す（:meth:`folder_pin.Folder.remove_verified`）
+    held_remove = folder_pin.Folder.remove_verified
+
+    def remove_held(self: folder_pin.Folder, name: str, mark: tuple[int, int, int, int]) -> bool:
+        if os.path.normcase(str(self.path / name)) in keys:
+            raise PermissionError(f"使用中: {self.path / name}")
+        return held_remove(self, name, mark)
+
+    monkeypatch.setattr(folder_pin.Folder, "remove_verified", remove_held)
 
 
 def _crash_in(root: Path, name: str, days_ago: int) -> Path:

@@ -27,10 +27,12 @@ Qt を使わない AI の道具（``ai/safety.py``）と書き出しの片付け
 from __future__ import annotations
 
 import contextlib
+import errno
+import logging
 import os
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
@@ -40,11 +42,13 @@ from sashimono import native
 __all__ = [
     "Folder",
     "FolderSwappedError",
+    "LeftInShelterError",
     "NameStatus",
     "PinnedFolder",
     "Placed",
     "folder_of",
     "is_pinned",
+    "mark_of",
     "owner_only_access",
     "pin_folder",
     "verify_pinned",
@@ -90,9 +94,34 @@ def owner_only_access() -> bytes:
 #: （:meth:`Folder.place_inherited`） アプリは立てない
 STOP_BEFORE_PLACING = False
 
+#: 試験が、照らしてから消すまでの間に名前を替える競りを作るための口
+#: （:meth:`Folder.remove_verified`） 段の名前（``"checked"`` は照らした後 ``"sheltered"`` は
+#: Linux と macOS で仮のフォルダへ移した後）を受け取る 外からは決まった順で割り込めないので、
+#: 試験はここで替える アプリは入れない
+BETWEEN_CHECK_AND_REMOVE: Callable[[str], object] | None = None
+
+_log = logging.getLogger(__name__)
+
 
 class FolderSwappedError(OSError):
     """持っているフォルダと、その場所の今のフォルダが違う（差し替えられた）"""
+
+
+class LeftInShelterError(OSError):
+    """照らした後に替わった物を元の名前へ戻せず、仮のフォルダに残した（``filename`` が場所）
+
+    消してはいない 人が見て元の名前へ戻すかを決められるよう、呼ぶ側は場所を知らせる
+    """
+
+
+def mark_of(status: os.stat_result) -> tuple[int, int, int, int]:
+    """開いた手の ``os.fstat`` から、:meth:`NameStatus.mark` と同じ印を作る
+
+    触った時刻は :func:`sashimono.native.safe_io_stat` と同じ物差し（Linux と macOS は属性を
+    変えた時刻 Windows は作った時刻） 物差しが違うと、同じ物でも違うと見て消せない
+    """
+    touched = status.st_birthtime_ns if sys.platform == "win32" else status.st_ctime_ns
+    return (status.st_dev, status.st_ino, status.st_size, touched)
 
 
 class NameStatus(NamedTuple):
@@ -257,6 +286,29 @@ class Folder:
     def unlink(self, name: str) -> None:
         """``name`` を消す 無ければ ``FileNotFoundError``"""
         native.safe_io_unlink(self._handle, str(self.path), name)
+
+    def remove_verified(self, name: str, mark: tuple[int, int, int, int]) -> bool:
+        """普通のファイル ``name`` を、印（:meth:`NameStatus.mark`）が ``mark`` の時だけ消す
+
+        消せたら真 違う物なら消さずに偽 無ければ ``FileNotFoundError`` 名前で照らしてから名前で
+        消すと、その間に同じ名前へ替えられた別の物（人の写しや新しい控え）を消す（#662）
+        照らすのも消すのも 1 つの手で行う（:func:`sashimono.native.safe_io_remove_verified`
+        Windows は開いた手に消す印を付け、Linux と macOS は自分だけの仮のフォルダへ移してから
+        照らす） 照らした後に替わった物を元の名前へ戻せなければ、消さずに仮のフォルダに残し、
+        その場所を記録に書いて :class:`LeftInShelterError` を上げる
+        """
+        removed, left = native.safe_io_remove_verified(
+            self._handle, str(self.path), name, mark, BETWEEN_CHECK_AND_REMOVE
+        )
+        if left is not None:
+            place = self.path / left
+            _log.warning("照らした後に替わった物を元の名前へ戻せず、%s に残しました", place)
+            raise LeftInShelterError(
+                errno.EEXIST,
+                f"照らした後に {self.path / name} が替わり、元の名前へ戻せなかったので残しました",
+                str(place),
+            )
+        return removed
 
     def remove_empty(self, name: str, identity: tuple[int, int]) -> bool:
         """中の空のフォルダ ``name`` を、身元（:meth:`identity` と同じ形）が ``identity`` なら消す

@@ -17,6 +17,9 @@
 //!   書き込みのリース（`F_SETLEASE`）を取り、自分だけが知る名前へ移してからリースが破られて
 //!   いないかを見る（破られていれば元の名前へ戻す） macOS は開いている人を確かめる手段が無いので
 //!   消さない
+//! - 照らした物だけを消す（#662） Windows は開いた手の印を照らしてから同じ手に消す印を付ける
+//!   Linux と macOS は自分だけの仮のフォルダへ移してから照らし、違えば元の名前へ戻す
+//!   名前で照らしてから名前で消すと、その間に同じ名前へ替えられた別の物を消す
 //!
 //! - 読める人の写し（Windows） 前の版で開ける写しを、元の作品のアクセス制御（DACL）を持たせて
 //!   作る 持たせないと、写しは置く所のフォルダから広い読み取りを受け継ぎうる Linux と macOS は
@@ -89,6 +92,18 @@ pub struct Placed {
     mode: Option<u32>,
     /// 棚の受け継がせる許しを読めず、持ち主だけで置いた（戻す人が別の人なら読めない）
     private: bool,
+}
+
+/// 照らして消した結果（[`os::remove_verified`]）
+pub enum Removal {
+    /// 照らした物を消した
+    Removed,
+    /// 照らした物と違ったので消さずに残した（替わった物は元の名前にある）
+    Kept,
+    /// 照らした後に替わった物を元の名前へ戻せず、仮のフォルダに残した（フォルダの中の場所）
+    /// Windows は移さずに開いた手で消すので起こらない
+    #[cfg_attr(windows, allow(dead_code))]
+    Stranded(OsString),
 }
 
 #[cfg(unix)]
@@ -413,6 +428,32 @@ mod os {
     }
 
     fn sheltered(folder: libc::c_int, name: &CString, shelter: &CString) -> io::Result<Owned> {
+        let inside = private_shelter(folder, shelter)?;
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: SHELTERED は NUL で終わる
+        let created = Owned(check(unsafe {
+            libc::openat(inside.0, SHELTERED.as_ptr(), flags, 0o600 as libc::c_uint)
+        })?);
+        let placed = if acl_of(created.0)? {
+            Err(io::Error::from_raw_os_error(libc::EPERM))
+        } else {
+            rename_new(inside.0, &SHELTERED.to_owned(), folder, name)
+        };
+        if let Err(error) = placed {
+            // SAFETY: SHELTERED は NUL で終わる
+            unsafe { libc::unlinkat(inside.0, SHELTERED.as_ptr(), 0) };
+            return Err(error);
+        }
+        Ok(created)
+    }
+
+    /// 作ったばかりの仮のフォルダ `shelter` を、自分だけが入れるフォルダに整えて開く
+    ///
+    /// 写しを作る所（[`sheltered`]）と照らして消す所（[`remove_verified`]）が同じ作りを使う
+    /// 消す所でも、置き場の受け継がせる許しで他の人が入れる仮のフォルダへ移すと、照らす前に
+    /// 中の物を差し替えられうる
+    fn private_shelter(folder: libc::c_int, shelter: &CString) -> io::Result<Owned> {
         let made = readable_shelter(folder, shelter)?;
         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         // SAFETY: shelter は NUL で終わる
@@ -446,23 +487,7 @@ mod os {
         if status(inside.0)?.st_mode & 0o077 != 0 {
             return Err(io::Error::from_raw_os_error(libc::EPERM));
         }
-        let flags =
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        // SAFETY: SHELTERED は NUL で終わる
-        let created = Owned(check(unsafe {
-            libc::openat(inside.0, SHELTERED.as_ptr(), flags, 0o600 as libc::c_uint)
-        })?);
-        let placed = if acl_of(created.0)? {
-            Err(io::Error::from_raw_os_error(libc::EPERM))
-        } else {
-            rename_new(inside.0, &SHELTERED.to_owned(), folder, name)
-        };
-        if let Err(error) = placed {
-            // SAFETY: SHELTERED は NUL で終わる
-            unsafe { libc::unlinkat(inside.0, SHELTERED.as_ptr(), 0) };
-            return Err(error);
-        }
-        Ok(created)
+        Ok(inside)
     }
 
     /// 作ったばかりの仮のフォルダ `shelter` を、持ち主が読める権限にしてから身元を返す
@@ -1902,6 +1927,144 @@ mod os {
         Ok(())
     }
 
+    /// 照らして消す物を移す、仮のフォルダの中の名前
+    const WITHDRAWN: &CStr = c"x";
+
+    /// Linux は辿らずに名前その物を持つ（O_PATH） 読む権利が無い物でも持て、リンクならリンクを持つ
+    #[cfg(target_os = "linux")]
+    const IDENTIFY_FLAGS: libc::c_int = libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    /// macOS には O_PATH が無いので読む権利で開く 待たずに開くのは、名前付きパイプへ替えられて
+    /// いても止まらないため（[`open_read`] と同じ） リンクは辿らずに断られる（ELOOP）
+    #[cfg(not(target_os = "linux"))]
+    const IDENTIFY_FLAGS: libc::c_int =
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
+
+    /// `os.stat` と同じ物差しの印（装置・番号・大きさ・属性を変えた時刻のナノ秒）
+    /// Python の `NameStatus.mark` と同じ値 違う作り方で比べると、同じ物でも違うと見て消せない
+    #[allow(clippy::unnecessary_cast)] // 型の幅は OS ごとに違う
+    fn mark_of(found: &libc::stat) -> (u64, u128, u64, i64) {
+        (
+            found.st_dev as u64,
+            u128::from(found.st_ino as u64),
+            found.st_size as u64,
+            (found.st_ctime as i64) * 1_000_000_000 + found.st_ctime_nsec as i64,
+        )
+    }
+
+    /// 試験の印 開いたフォルダの中の `name` の今の印（[`mark_of`]）
+    #[cfg(test)]
+    pub fn mark_at(
+        handle: Handle,
+        _folder: &Path,
+        name: &OsStr,
+    ) -> io::Result<(u64, u128, u64, i64)> {
+        let text = c_text(name)?;
+        Ok(mark_of(&status_at(
+            descriptor(handle)?,
+            &text,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )?))
+    }
+
+    /// 開いたフォルダの中の普通のファイル `name` を、印が `expected` の時だけ消す
+    ///
+    /// 名前で照らしてから名前で消すと、その間に同じ名前へ替えられた別の物を消す（#662）
+    /// そこで次の順に行う
+    ///
+    /// 1. 名前をリンクを辿らずに開いて持ち、持った物の印を照らす 違えば何もしない
+    ///    持っている間は番号が使い回されないので、後は装置と番号だけで同じ物かを見分けられる
+    ///    （属性を変えた時刻は移すだけで進むので、移した後の印は比べられない）
+    /// 2. 置き場の中に自分だけの仮のフォルダを作り（[`private_shelter`] 写しを作る所と同じ作り）、
+    ///    名前に今ある物をその中へ 1 度に移す 移した後は、ほかの人は名前で触れない
+    /// 3. 移した物が持った物と同じなら、仮のフォルダの中で消す 違えば（照らした後に替えられた）、
+    ///    置き換えない改名で元の名前へ戻す 戻せなければ（元の名前に先に何か置かれた）、消さずに
+    ///    仮のフォルダに残し、その場所を返す（[`super::Removal::Stranded`]）
+    ///
+    /// `between` は試験が照らした後に名前を替える競りを作る口（`"checked"` は照らした後・
+    /// `"sheltered"` は仮のフォルダへ移した後）
+    pub fn remove_verified(
+        handle: Handle,
+        _folder: &Path,
+        name: &OsStr,
+        expected: (u64, u128, u64, i64),
+        between: &mut dyn FnMut(&str),
+    ) -> io::Result<super::Removal> {
+        let folder = descriptor(handle)?;
+        let text = c_text(name)?;
+        // SAFETY: text は NUL で終わる
+        let held = match check(unsafe { libc::openat(folder, text.as_ptr(), IDENTIFY_FLAGS) }) {
+            Ok(number) => Owned(number),
+            // リンクへ替わっている 覚えたのは普通のファイルなので別の物
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+                return Ok(super::Removal::Kept);
+            }
+            Err(error) => return Err(error),
+        };
+        let seen = status(held.0)?;
+        if seen.st_mode & libc::S_IFMT != libc::S_IFREG || mark_of(&seen) != expected {
+            return Ok(super::Removal::Kept);
+        }
+        between("checked");
+        let shelter = c_text(OsStr::new(&format!(".sashimono-{}.withdrawing", unique())))?;
+        // SAFETY: shelter は NUL で終わる
+        check(unsafe { libc::mkdirat(folder, shelter.as_ptr(), 0o700) })?;
+        let outcome = withdraw_into(folder, &text, &shelter, &seen, between);
+        if !matches!(outcome, Ok(super::Removal::Stranded(_))) {
+            // 中は空（消したか戻した）なので、フォルダごと消す 消せなければ古い書きかけの片付けに任せる
+            // SAFETY: shelter は NUL で終わる
+            unsafe { libc::unlinkat(folder, shelter.as_ptr(), libc::AT_REMOVEDIR) };
+        }
+        drop(held);
+        outcome
+    }
+
+    /// [`remove_verified`] の 2 と 3 持った物の身元 `seen` と照らす
+    fn withdraw_into(
+        folder: libc::c_int,
+        text: &CString,
+        shelter: &CString,
+        seen: &libc::stat,
+        between: &mut dyn FnMut(&str),
+    ) -> io::Result<super::Removal> {
+        let inside = private_shelter(folder, shelter)?;
+        // 仮のフォルダは作ったばかりで空、自分だけが入れるので、置き換えの無い改名で足りる
+        // SAFETY: どちらの名前も NUL で終わる
+        check(unsafe { libc::renameat(folder, text.as_ptr(), inside.0, WITHDRAWN.as_ptr()) })?;
+        between("sheltered");
+        let item = WITHDRAWN.to_owned();
+        let matched = status_at(inside.0, &item, libc::AT_SYMLINK_NOFOLLOW)
+            .is_ok_and(|moved| same(&moved, seen));
+        if matched {
+            // SAFETY: WITHDRAWN は NUL で終わる 自分だけが入れるフォルダの中の物を消す
+            if unsafe { libc::unlinkat(inside.0, WITHDRAWN.as_ptr(), 0) } == 0 {
+                return Ok(super::Removal::Removed);
+            }
+            // 消せなければ元の名前へ戻し、消せなかったと返す（名前で消していた前と同じ結果）
+            let error = io::Error::last_os_error();
+            return match put_back(inside.0, folder, text, shelter) {
+                super::Removal::Stranded(at) => Ok(super::Removal::Stranded(at)),
+                _ => Err(error),
+            };
+        }
+        Ok(put_back(inside.0, folder, text, shelter))
+    }
+
+    /// 仮のフォルダへ移した物を、置き換えない改名で元の名前へ戻す 戻せなければ場所を返す
+    fn put_back(
+        inside: libc::c_int,
+        folder: libc::c_int,
+        text: &CString,
+        shelter: &CString,
+    ) -> super::Removal {
+        if rename_new(inside, &WITHDRAWN.to_owned(), folder, text).is_ok() {
+            return super::Removal::Kept;
+        }
+        let mut at = OsString::from(OsStr::from_bytes(shelter.as_bytes()));
+        at.push("/");
+        at.push(OsStr::from_bytes(WITHDRAWN.to_bytes()));
+        super::Removal::Stranded(at)
+    }
+
     /// Linux 誰も開いていない時だけ消す 開いている人がいれば消さない
     ///
     /// 書き込みのリース（F_SETLEASE）は、ほかに誰もそのファイルを開いていないときだけ取れる
@@ -3283,6 +3446,73 @@ mod os {
         delete(&folder.join(name))
     }
 
+    /// 試験の印 フォルダの中の `name` の今の印（[`mark_of`]）
+    #[cfg(test)]
+    pub fn mark_at(
+        _handle: Handle,
+        folder: &Path,
+        name: &OsStr,
+    ) -> io::Result<(u64, u128, u64, i64)> {
+        let handle = open(
+            &folder.join(name),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )?;
+        let found = mark_of(handle);
+        close(handle);
+        found
+    }
+
+    /// フォルダの中の普通のファイル `name` を、印が `expected` の時だけ消す
+    ///
+    /// 消す物を開き、開いた手の印を照らしてから、同じ手に消す印を付ける 名前で照らしてから
+    /// 名前で消すと、その間に同じ名前へ替えられた別の物を消す（#662） 開いた手は名前が替わっても
+    /// 開いた物を指すので、照らした後に替えられても消すのは照らした物だけ（替えた方は残る）
+    /// 共有は読み書きと消すのを許す 許さないと、ほかのアプリが開いているだけで消せなくなり、
+    /// 名前で消していた前より消せない物が増える リンクは辿らずにリンクその物を開くので、印が
+    /// 合わず消さない `between` は試験の口（`"checked"` は照らした後）
+    pub fn remove_verified(
+        _handle: Handle,
+        folder: &Path,
+        name: &OsStr,
+        expected: (u64, u128, u64, i64),
+        between: &mut dyn FnMut(&str),
+    ) -> io::Result<super::Removal> {
+        // フォルダへ替わっていても開けるよう BACKUP_SEMANTICS を付ける 付けないと断られ、別の物に
+        // 替わっただけなのに消せなかった失敗として知らせる
+        let handle = open(
+            &folder.join(name),
+            DELETE | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+        )?;
+        let result = if mark_of(handle).is_ok_and(|found| found == expected) {
+            between("checked");
+            let disposition = FileDisposition { delete: 1 };
+            // SAFETY: 自分で開いたハンドルへ、大きさを合わせた構造体を渡す
+            let marked = unsafe {
+                SetFileInformationByHandle(
+                    handle,
+                    FILE_DISPOSITION_INFO_CLASS,
+                    (&raw const disposition).cast(),
+                    size_of::<FileDisposition>() as u32,
+                ) != 0
+            };
+            if marked {
+                Ok(super::Removal::Removed)
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        } else {
+            Ok(super::Removal::Kept)
+        };
+        close(handle);
+        result
+    }
+
     /// 押さえたフォルダは改名できないので、名前で並べても押さえた物の中身
     pub fn list(_handle: Handle, folder: &Path) -> io::Result<Vec<OsString>> {
         std::fs::read_dir(folder)?
@@ -3348,6 +3578,26 @@ mod os {
     /// 番号・番号は 128 ビットのファイルの番号 無ければ 64 ビットの番号・更新時刻は 1970 年からの
     /// ナノ秒） 違う作り方で比べると、同じ物でも違うと見て消せない
     fn identity_of(handle: RawHandle) -> io::Result<(u64, u128, u64, i64)> {
+        let (device, inode, size, held) = file_identity(handle)?;
+        Ok((device, inode, size, nanoseconds(&held.written)))
+    }
+
+    /// 開いた普通のファイルの印 Python の `NameStatus.mark` と同じ値（装置・番号・大きさ・
+    /// 作った時刻のナノ秒 `os.stat` の `st_birthtime_ns`） 更新時刻は写しで合わせられるので
+    /// 入れない（[`identity_of`] と分ける）
+    fn mark_of(handle: RawHandle) -> io::Result<(u64, u128, u64, i64)> {
+        let (device, inode, size, held) = file_identity(handle)?;
+        Ok((device, inode, size, nanoseconds(&held.created)))
+    }
+
+    /// 1601 年からの 100 ナノ秒を 1970 年からのナノ秒へ（Python と同じ換算）
+    fn nanoseconds(time: &FileTime) -> i64 {
+        let ticks = (i64::from(time.high) << 32) | i64::from(time.low);
+        (ticks - 116_444_736_000_000_000) * 100
+    }
+
+    /// 開いた普通のファイルの装置・番号・大きさ（[`identity_of`] と [`mark_of`] が分け合う）
+    fn file_identity(handle: RawHandle) -> io::Result<(u64, u128, u64, FileInformation)> {
         let held = information(handle)?;
         if held.attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
@@ -3370,10 +3620,7 @@ mod os {
             (u64::from(held.volume), u128::from(index))
         };
         let size = (u64::from(held.size_high) << 32) | u64::from(held.size_low);
-        let written = (i64::from(held.written.high) << 32) | i64::from(held.written.low);
-        // 1601 年からの 100 ナノ秒を 1970 年からのナノ秒へ（Python と同じ換算）
-        let mtime = (written - 116_444_736_000_000_000) * 100;
-        Ok((device, inode, size, mtime))
+        Ok((device, inode, size, held))
     }
 
     /// 開いたままの錠は消せない 共有は Python の open と同じ読み書きだけ（消すのは許さない）
@@ -3803,6 +4050,47 @@ fn safe_io_unlink(py: Python<'_>, handle: Handle, folder: PathBuf, name: OsStrin
         .map_err(|error| os_error(error, &folder.join(&name)))
 }
 
+/// フォルダの中の普通のファイル `name` を、印（装置・番号・大きさ・触った時刻 `NameStatus.mark`
+/// と同じ値）が `expected` の時だけ消す（[`os::remove_verified`]）
+///
+/// 返すのは（消したか, 仮のフォルダに残した場所） 照らした後に替わった物を元の名前へ戻せない
+/// 時（Linux と macOS）だけ、残した場所（フォルダの中の道筋）を返す `between` は試験の口
+/// 照らした後に段の名前（`"checked"` `"sheltered"`）を渡して呼ぶ 投げた例外は、消し終えて
+/// から上げる（途中で止めると、移した物を仮のフォルダに置いたままにする）
+#[pyfunction]
+#[pyo3(signature = (handle, folder, name, expected, between=None))]
+fn safe_io_remove_verified(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    name: OsString,
+    expected: (u64, u128, u64, i64),
+    between: Option<Py<PyAny>>,
+) -> PyResult<(bool, Option<OsString>)> {
+    checked(&name)?;
+    let mut raised: Option<PyErr> = None;
+    let outcome = py.detach(|| {
+        let mut hook = |stage: &str| {
+            if let Some(hook) = &between {
+                Python::attach(|py| {
+                    if let Err(error) = hook.call1(py, (stage,)) {
+                        raised.get_or_insert(error);
+                    }
+                });
+            }
+        };
+        os::remove_verified(handle, &folder, &name, expected, &mut hook)
+    });
+    if let Some(error) = raised {
+        return Err(error);
+    }
+    match outcome.map_err(|error| os_error(error, &folder.join(&name)))? {
+        Removal::Removed => Ok((true, None)),
+        Removal::Kept => Ok((false, None)),
+        Removal::Stranded(at) => Ok((false, Some(at))),
+    }
+}
+
 /// フォルダの中の名前の身元
 /// `(装置, 番号, 大きさ, 更新時刻 ns, 普通のファイルか, リンクか, 触った時刻 ns)` リンクは辿らない
 ///
@@ -3933,6 +4221,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_rename, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_place_inherited, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_unlink, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_remove_verified, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_stat, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_delete_if_unheld, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_lock_create, module)?)?;
@@ -3965,5 +4254,144 @@ mod tests {
             os::close_folder(handle).expect("フォルダを閉じられない");
             synced.expect("フォルダを書き切れない");
         }
+    }
+
+    /// 試験ごとの空のフォルダ 終わったら中ごと消す
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(label: &str) -> Scratch {
+            // macOS の一時の置き場はリンクの先なので辿った場所で作る（上の試験と同じ）
+            let base = std::env::temp_dir()
+                .canonicalize()
+                .expect("一時の置き場を辿れない");
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0);
+            let path = base.join(format!("sashimono-{label}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir(&path).expect("試験のフォルダを作れない");
+            Scratch(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// `name` を照らして消す `between` は照らした後に呼ぶ
+    fn remove(
+        folder: &Path,
+        name: &str,
+        expected: (u64, u128, u64, i64),
+        between: &mut dyn FnMut(&str),
+    ) -> io::Result<Removal> {
+        let handle = os::open_folder(folder, false).expect("フォルダを開けない");
+        let outcome = os::remove_verified(handle, folder, OsStr::new(name), expected, between);
+        os::close_folder(handle).expect("フォルダを閉じられない");
+        outcome
+    }
+
+    fn mark(folder: &Path, name: &str) -> (u64, u128, u64, i64) {
+        let handle = os::open_folder(folder, false).expect("フォルダを開けない");
+        let found = os::mark_at(handle, folder, OsStr::new(name));
+        os::close_folder(handle).expect("フォルダを閉じられない");
+        found.expect("印を取れない")
+    }
+
+    /// 照らした物と同じなら消す（消せた時の動きは名前で消していた前と同じ）
+    #[test]
+    fn a_checked_file_is_removed() {
+        let scratch = Scratch::new("removed");
+        std::fs::write(scratch.0.join("写し.sme"), b"before").expect("書けない");
+        let expected = mark(&scratch.0, "写し.sme");
+        let outcome = remove(&scratch.0, "写し.sme", expected, &mut |_| {});
+        assert!(matches!(outcome, Ok(Removal::Removed)));
+        let left: Vec<_> = std::fs::read_dir(&scratch.0)
+            .expect("並べられない")
+            .collect();
+        assert!(left.is_empty(), "仮のフォルダや元の名前が残った");
+    }
+
+    /// 印が違えば消さない
+    #[test]
+    fn a_different_file_is_kept() {
+        let scratch = Scratch::new("kept");
+        std::fs::write(scratch.0.join("写し.sme"), b"before").expect("書けない");
+        let (device, inode, size, touched) = mark(&scratch.0, "写し.sme");
+        let outcome = remove(
+            &scratch.0,
+            "写し.sme",
+            (device, inode, size + 1, touched),
+            &mut |_| {},
+        );
+        assert!(matches!(outcome, Ok(Removal::Kept)));
+        assert_eq!(
+            std::fs::read(scratch.0.join("写し.sme")).expect("読めない"),
+            b"before"
+        );
+    }
+
+    /// 照らした後に同じ名前へ替えられても、替えた方は消さない（#662）
+    #[test]
+    fn a_file_swapped_after_the_check_is_left() {
+        let scratch = Scratch::new("swapped");
+        let named = scratch.0.join("写し.sme");
+        let moved = scratch.0.join("退けた.sme");
+        std::fs::write(&named, b"ours").expect("書けない");
+        let expected = mark(&scratch.0, "写し.sme");
+        let outcome = remove(&scratch.0, "写し.sme", expected, &mut |stage| {
+            if stage == "checked" {
+                std::fs::rename(&named, &moved).expect("退けられない");
+                std::fs::write(&named, b"theirs").expect("替えられない");
+            }
+        });
+        assert!(outcome.is_ok());
+        assert_eq!(std::fs::read(&named).expect("替えた物が無い"), b"theirs");
+        // Windows は開いた手で照らした物（退けた名前の物）を消す Linux と macOS は替えた方を
+        // 戻して何も消さない
+        #[cfg(windows)]
+        assert!(matches!(outcome, Ok(Removal::Removed)) && !moved.exists());
+        #[cfg(unix)]
+        assert!(matches!(outcome, Ok(Removal::Kept)) && moved.exists());
+        let left = std::fs::read_dir(&scratch.0).expect("並べられない").count();
+        assert_eq!(
+            left,
+            if cfg!(windows) { 1 } else { 2 },
+            "仮のフォルダが残った"
+        );
+    }
+
+    /// 替えた物を戻す前に元の名前へまた置かれたら、仮のフォルダに残して場所を返す
+    #[cfg(unix)]
+    #[test]
+    fn a_swapped_file_that_cannot_go_back_stays_in_the_shelter() {
+        let scratch = Scratch::new("stranded");
+        let named = scratch.0.join("写し.sme");
+        let moved = scratch.0.join("退けた.sme");
+        std::fs::write(&named, b"ours").expect("書けない");
+        let expected = mark(&scratch.0, "写し.sme");
+        let outcome = remove(&scratch.0, "写し.sme", expected, &mut |stage| match stage {
+            "checked" => {
+                std::fs::rename(&named, &moved).expect("退けられない");
+                std::fs::write(&named, b"theirs").expect("替えられない");
+            }
+            "sheltered" => std::fs::write(&named, b"third").expect("置けない"),
+            _ => {}
+        });
+        let Ok(Removal::Stranded(at)) = outcome else {
+            panic!("仮のフォルダに残した場所を返さない");
+        };
+        assert_eq!(
+            std::fs::read(scratch.0.join(&at)).expect("残した物が無い"),
+            b"theirs"
+        );
+        assert_eq!(
+            std::fs::read(&named).expect("後から置いた物が無い"),
+            b"third"
+        );
+        assert_eq!(std::fs::read(&moved).expect("退けた物が無い"), b"ours");
     }
 }
