@@ -2211,3 +2211,27 @@ class TestRecordedWithdrawals:
         with folder_pin.folder_of(folder) as held:
             assert held.remove_verified("写し.sme", held.stat("写し.sme").mark())
         assert list(folder.iterdir()) == []
+
+    def test_a_half_written_record_is_cleared_unless_being_written(self, tmp_path: Path) -> None:
+        # 壊れると、書く途中で落ちた控えの一時の名前（.json.part）が残り続けるか、書いている
+        # 途中の物を消す 錠を取れた物だけを消す（#667 の 4 回目の講評の後）
+        if sys.platform == "win32":  # 型の検査に flock の無い OS を外したと分からせる
+            pytest.skip("控えは Linux と macOS だけが書く")
+        import fcntl
+
+        folder = tmp_path / "作品のフォルダ"
+        folder.mkdir()
+        writing = folder / ".sashimono-aa.withdrawing.json.part"
+        writing.write_bytes(b"1 2\n")
+        left_over = folder / ".sashimono-ab.withdrawing.json.part"
+        left_over.write_bytes(b"1 2\n")
+        stranger = folder / "人の物.json.part"
+        stranger.write_bytes(b"")
+        with writing.open("rb") as held_by_writer:
+            fcntl.flock(held_by_writer.fileno(), fcntl.LOCK_EX)
+            with folder_pin.folder_of(folder) as held:
+                assert held.sweep_withdrawing() == []
+            assert writing.exists() and not left_over.exists() and stranger.exists()
+        with folder_pin.folder_of(folder) as held:
+            assert held.sweep_withdrawing() == []
+        assert not writing.exists()

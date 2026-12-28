@@ -119,6 +119,8 @@ _WITHDRAWING = re.compile(r"\.sashimono-[0-9a-f]+\.(?:withdrawing|emptied)")
 #: 中身は 1 行目が仮のフォルダの身元（装置と番号）、2 行目から元の名前のバイト列
 #: Linux と macOS の照らして消す所（Rust の ``remove_verified``）が移す前に書き切る
 _RECORD = re.compile(r"(\.sashimono-[0-9a-f]+\.(?:withdrawing|emptied))\.json")
+#: 書きかけの控え（一時の名前） 書く側は作ってから付けるまで錠を持つ
+_RECORD_PART = re.compile(r"\.sashimono-[0-9a-f]+\.(?:withdrawing|emptied)\.json\.part")
 
 
 def _left_behind(place: Path, origin: Path | None = None) -> Path:
@@ -521,6 +523,9 @@ class Folder:
         left: list[Path] = []
         recorded: set[str] = set()
         for name in names:
+            if _RECORD_PART.fullmatch(name) is not None:
+                self._drop_part(name)
+                continue
             matched = _RECORD.fullmatch(name)
             if matched is None:
                 continue
@@ -625,6 +630,33 @@ class Folder:
         finally:
             os.close(note)
 
+    def _drop_part(self, name: str) -> None:
+        """書く途中で落ちて残った控えの一時の名前 ``name`` を消す
+
+        書く側は作ってから付けるまで錠を持つので、錠を取れた物は書き途中ではない 消すのは
+        錠を取った物と同じ実体の時だけ（開いた後に同じ名前へ替えられた物は消さない） Windows は
+        控えを書かないので触らない
+        """
+        if sys.platform == "win32":
+            return
+        try:
+            reader = self.open_read(name)
+        except OSError:
+            return
+        with reader:
+            if not _try_lock(reader.fileno()):
+                return
+            held = os.fstat(reader.fileno())
+            try:
+                now = self.stat(name)
+            except OSError:
+                return
+            if (now.device, now.inode) != (held.st_dev, held.st_ino):
+                return
+            with contextlib.suppress(OSError):
+                # 錠を持ったまま消す 閉じてから消すと、その間に作られた書きかけを消しうる
+                self.unlink(name)
+
     def _drop_record(self, record: str) -> None:
         """控えを消す 消せなくても止めない（次の片付けでもう 1 度見る）"""
         with contextlib.suppress(OSError):
@@ -643,6 +675,8 @@ class Folder:
         temporary = f"{target}.part"
         try:
             with self.create(temporary, private=True) as stream:
+                # 付けるまで錠を持つ 片付けは錠を取れない書きかけを消さない（:meth:`_drop_part`）
+                _try_lock(stream.fileno())
                 stream.write(f"{identity[0]} {identity[1]}\n".encode("ascii") + origin)
                 stream.flush()
                 os.fsync(stream.fileno())
