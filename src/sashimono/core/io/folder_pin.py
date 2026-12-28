@@ -120,8 +120,10 @@ def mark_of(status: os.stat_result) -> tuple[int, int, int, int]:
     触った時刻は :func:`sashimono.native.safe_io_stat` と同じ物差し（Linux と macOS は属性を
     変えた時刻 Windows は作った時刻） 物差しが違うと、同じ物でも違うと見て消せない
     """
-    touched = status.st_birthtime_ns if sys.platform == "win32" else status.st_ctime_ns
-    return (status.st_dev, status.st_ino, status.st_size, touched)
+    # 条件式で分けると mypy が OS の分かれ道と見ず、ほかの OS で無い欄と読んで落ちる
+    if sys.platform == "win32":
+        return (status.st_dev, status.st_ino, status.st_size, status.st_birthtime_ns)
+    return (status.st_dev, status.st_ino, status.st_size, status.st_ctime_ns)
 
 
 class NameStatus(NamedTuple):
