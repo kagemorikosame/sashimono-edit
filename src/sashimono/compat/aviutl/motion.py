@@ -40,6 +40,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
+from sashimono.compat.aviutl import crt
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.model import AnimatedValue, Interpolation, Keyframe
 
@@ -1081,13 +1082,15 @@ def _spun(
         # ではちょうど始めの値になるのに、AviUtl2 では長さの丸めの分だけ外れる（X を 0 から 100
         # は負へ、3 はちょうど 0 #664 の r10 の 54 本と r11 の 16 本が全部この形の符号と合った）
         # カメラが目標の真上や目標そのものに来るコマは、この端数で向きが決まる
+        # 三角関数は OS の C ライブラリだと最後のビットが OS ごとに違い、端数の符号が変わる
+        # （#670 の CI で Linux だけ外れた） 平方根は IEEE で正しく丸めると決まっているので math で
         turn = math.pi * progress * degrees / 180.0
         if axis == 1:
             # hypot は丸めが違い、端数がそろわない
             length = math.sqrt(other * other + own * own)
-            return end - length * math.cos(math.atan2(other, -own) + turn)
+            return end - length * crt.cos(crt.atan2(other, -own) + turn)
         length = math.sqrt(own * own + other * other)
-        return end + length * math.sin(math.atan2(own, -other) + turn)
+        return end + length * crt.sin(crt.atan2(own, -other) + turn)
 
     if not (math.isfinite(own) and math.isfinite(other)):
         # 値どうしの差が無限になると、点の値が数でなくなる（PR #647 の CodeRabbit の指摘）
