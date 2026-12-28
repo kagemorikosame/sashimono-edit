@@ -708,6 +708,9 @@ uniform int pair;
 // 残りの色は動かさない 不透明度は 3 つの色の不透明度の平均 色が足りない縁は 3 段に透ける
 // A は色の値をそのまま持ち、B は色の値に自分の不透明度を掛けた量を保つ（灰の上で B の縁は
 // 明るく抜けた） 強さ は元の絵と sRGB の値（事前乗算）で混ぜる（強さ 50 で縁が元の白と半々）
+// B の量は sRGB の値で数える 灰の上で 1 色だけ残った縁は、straight の色が 3 倍（sRGB）として
+// 足されて白く飛んだ リニアで数えて符号化すると 1.6 倍ほどにしかならず暗く沈む（#648）
+// 1 を越えた色は合成が受け取る（EffectDefinition.exceeds_unit）
 vec4 aviutl_shift() {
     vec2 pixel = v_uv * u_size;
     vec2 toward = vec2(sin(radians(angle)), cos(radians(angle))) * shift;
@@ -722,13 +725,13 @@ vec4 aviutl_shift() {
         vec4 picked = still;
         if (channel == moved.x) picked = sample_pixel(pixel - toward);
         if (channel == moved.y) picked = sample_pixel(pixel + toward);
-        straight[channel] = picked.a > 0.0 ? picked.rgb[channel] : 0.0;
-        amount[channel] = picked.rgb[channel] * picked.a;
+        straight[channel] = picked.a > 0.0 ? to_srgb_open(picked.rgb)[channel] : 0.0;
+        amount[channel] = to_srgb_open(picked.rgb)[channel] * picked.a;
         alpha += picked.a / 3.0;
     }
     vec3 colour = keeps_amount ? (alpha > 0.0 ? amount / alpha : vec3(0.0)) : straight;
     float mixing = clamp(strength / 100.0, 0.0, 1.0);
-    vec3 shifted = to_srgb_open(colour) * alpha;
+    vec3 shifted = colour * alpha;
     vec3 original = to_srgb_open(still.rgb) * still.a;
     vec3 premultiplied = mix(original, shifted, mixing);
     float mixed_alpha = mix(still.a, alpha, mixing);
@@ -763,6 +766,18 @@ void main() {
 }
 """
 )
+
+
+def _color_shift_exceeds_unit(params: Mapping[str, ParamValue]) -> bool:
+    """AviUtl2 と同じ効き方の B の組だけが 1 を越える色を出す（#648）
+
+    B は色の量を不透明度より多く持つので、straight の色が 1 を越える A と標準の効き方は
+    1 以下に収まる 1 を越えない物まで越える物の重ね方で描くと、下の絵を写す分だけ遅くなる
+    """
+    pair = params.get("pair", "rg_a")
+    if params.get("manner", "native") != "aviutl":
+        return False
+    return isinstance(pair, str) and pair.endswith("_b")
 
 
 def _color_shift_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
@@ -1214,6 +1229,7 @@ def register_stylize_effects() -> None:
             ),
             fragment_shader=_COLOR_SHIFT,
             unused=_color_shift_unused,
+            exceeds_unit=_color_shift_exceeds_unit,
         ),
         EffectDefinition(
             kind="radial_blur",
