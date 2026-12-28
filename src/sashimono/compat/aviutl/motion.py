@@ -624,7 +624,7 @@ def _hokan(
             for frame, value in zip(frames, values, strict=True)
         )
     pieces = list(track.pieces())
-    if not all(math.isfinite(value) for _, value, _ in pieces):
+    if not all(math.isfinite(value) for _, value, _, _ in pieces):
         # 値の端（1e308 ほど）では、曲線の途中の値が溢れる 区切りの値が無限だと作品を開けない
         if log is not None:
             log.note_missing(f"AviUtl の補間移動の曲線を作れない区間を直線にした: {label}")
@@ -634,7 +634,11 @@ def _hokan(
         )
     keyframes: list[Keyframe] = []
     lined = False
-    for frame, value, control in pieces:
+    if any(rough for _, _, _, rough in pieces) and log is not None:
+        # 1 フレームの区間はそれ以上キーを打てず、AviUtl2 の式（9 次）を 1 本のベジェで表せない
+        # ことがある 整数のフレームの値は合うが、モーションブラーの読むフレームの間が少しずれる
+        log.note_missing(f"AviUtl の補間移動の 1 フレームの区間（フレームの間は近い形）: {label}")
+    for frame, value, control, _ in pieces:
         if control is not None and not all(math.isfinite(part) for part in control):
             # 差がごく小さい区切りでは、有限の値からでも制御点が無限になりうる（PR #647 の
             # CodeRabbit の指摘） 開く側と同じ条件で確かめ、その区切りは直線にする
@@ -656,6 +660,50 @@ def _hokan(
     if lined and log is not None:
         log.note_missing(f"AviUtl の補間移動の曲線を作れない区間を直線にした: {label}")
     return tuple(keyframes)
+
+
+#: 1 フレームの区切りをベジェへ寄せるときに比べる時刻の数（:meth:`_HokanTrack._closest`）
+_CLOSEST_SAMPLES = 24
+
+
+def _bezier_fit(
+    times: Sequence[float], shares: Sequence[float], x1: float, x2: float
+) -> tuple[float, tuple[float, float, float, float]] | None:
+    """横の制御点を ``x1`` ``x2`` に決めたベジェで、``times`` の時刻に ``shares`` を通る縦の制御点
+
+    縦の位置は最小二乗で決め、いちばん大きい外れと制御点を返す 決まらなければ ``None``
+    """
+    rows: list[tuple[float, float, float]] = []
+    for time, share in zip(times, shares, strict=True):
+        low, high = 0.0, 1.0
+        # 横の制御点が 0..1 なら、媒介変数に対して時刻は増えるだけなので二分法で戻せる
+        for _ in range(40):
+            middle = (low + high) / 2.0
+            if _bezier_part(middle, x1, x2) < time:
+                low = middle
+            else:
+                high = middle
+        at = (low + high) / 2.0
+        rest = 1.0 - at
+        rows.append((3.0 * rest * rest * at, 3.0 * rest * at * at, share - at * at * at))
+    aa = sum(a * a for a, _, _ in rows)
+    ab = sum(a * b for a, b, _ in rows)
+    bb = sum(b * b for _, b, _ in rows)
+    ar = sum(a * r for a, _, r in rows)
+    br = sum(b * r for _, b, r in rows)
+    determinant = aa * bb - ab * ab
+    if abs(determinant) < 1e-15:
+        return None
+    y1 = (ar * bb - br * ab) / determinant
+    y2 = (aa * br - ab * ar) / determinant
+    worst = max(abs(a * y1 + b * y2 - r) for a, b, r in rows)
+    return worst, (x1, y1, x2, y2)
+
+
+def _bezier_part(at: float, first: float, second: float) -> float:
+    """(0, first, second, 1) を制御点とする 3 次ベジェの媒介変数 ``at`` での値"""
+    rest = 1.0 - at
+    return 3.0 * rest * rest * at * first + 3.0 * rest * at * at * second + at * at * at
 
 
 def _hokan_slope(before: Sequence[float], after: Sequence[float]) -> list[float]:
@@ -796,12 +844,15 @@ class _HokanTrack:
         )
         return value, slope * speed / span
 
-    def pieces(self) -> Iterator[tuple[int, float, tuple[float, float, float, float] | None]]:
-        """キーフレームにする点（フレーム・値・次の点までのベジェの制御点）
+    def pieces(
+        self,
+    ) -> Iterator[tuple[int, float, tuple[float, float, float, float] | None, bool]]:
+        """キーフレームにする点（フレーム・値・次の点までのベジェの制御点・式から外れるか）
 
         区間ごとに、両端の値と傾きで作った 3 次の曲線が式と :data:`_HOKAN_TOLERANCE` の内で重なる
         まで、真ん中のフレームで区切る 値が変わらず両端の傾きも 0 の区間は止まったまま（AviUtl2 も
-        1 画素も動かなかった） 最後の点は制御点を持たない
+        1 画素も動かなかった） 最後の点は制御点を持たない 1 フレームの区切りで上限に収まらない物は
+        いちばん近いベジェにして、外れると印を付ける（:meth:`_closest`）
         """
         spread = max(self.values) - min(self.values)
         reach = max(abs(slope) for slope in self.slopes)
@@ -813,27 +864,30 @@ class _HokanTrack:
                 and self.slopes[index] == 0.0
                 and self.slopes[index + 1] == 0.0
             ):
-                yield left, self.values[index], None
+                yield left, self.values[index], None, False
                 continue
             waiting = [(left, right)]
             while waiting:
                 start, end = waiting.pop()
                 control = self._piece(start, end, tolerance)
+                rough = False
                 if control is False:
-                    middle = (start + end) // 2
-                    waiting.append((middle, end))
-                    waiting.append((start, middle))
-                    continue
-                yield start, self.at(start)[0], control
-        yield self.frames[-1], self.values[-1], None
+                    if end - start > 1:
+                        middle = (start + end) // 2
+                        waiting.append((middle, end))
+                        waiting.append((start, middle))
+                        continue
+                    control, rough = self._closest(start, tolerance)
+                yield start, self.at(start)[0], control, rough
+        yield self.frames[-1], self.values[-1], None, False
 
     def _piece(
         self, start: int, end: int, tolerance: float
     ) -> tuple[float, float, float, float] | Literal[False] | None:
         """``start`` から ``end`` を 1 本のベジェで表した制御点 表せなければ ``False``
 
-        1 フレームしか無い区切りは、それ以上区切れないので直線（``None``）でもよしとする
-        描くのは整数のフレームだけなので、両端で式と同じ値なら描いた絵は同じ
+        両端の値と傾きで作った 3 次の曲線を、区切りの中の 7 つの時刻で式と比べる フレームの間も
+        比べるのは、モーションブラーがフレームの間の時刻でも位置を読むため
         """
         first, out = self.at(start)
         last, into = self.at(end)
@@ -845,12 +899,50 @@ class _HokanTrack:
             # 値の戻ってくる区切りは、止まったままと比べる（下の ``None``）
             guess = first if rise == 0.0 else _hermite(first, out * span, last, into * span, at)[0]
             if not abs(exact - guess) <= tolerance:
-                return None if span <= 1 else False
+                return False
         if rise == 0.0:
             # 値が戻ってくる区切り（組の相手のせいで、止まる軸が行き過ぎて戻る所） ベジェは差を
             # 掛けて動くので表せない 両端の傾きが 0 で、中の差も上限の内なら止まったまま
             return None
         return (1.0 / 3.0, out * span / (3.0 * rise), 2.0 / 3.0, 1.0 - into * span / (3.0 * rise))
+
+    def _closest(
+        self, start: int, tolerance: float
+    ) -> tuple[tuple[float, float, float, float] | None, bool]:
+        """1 フレームの区切りにいちばん近いベジェの制御点と、上限を越えて外れるか
+
+        整数のフレームにしかキーを打てないので、これ以上は区切れない 両端の傾きで作る形だと
+        0,600,0 を 1 フレームずつ動かす物は 11 ずれるが、制御点の横の位置も動かすと 0.6 まで寄る
+        横の位置を升目で選び、縦の位置は最小二乗で決める 値が行って戻る区切り（両端が同じ値）は
+        ベジェで表せないので止めたままにする
+        """
+        first = self.at(start)[0]
+        rise = self.at(start + 1)[0] - first
+        times = [step / _CLOSEST_SAMPLES for step in range(1, _CLOSEST_SAMPLES)]
+        targets = [self.at(start + time)[0] for time in times]
+        if rise == 0.0:
+            return None, any(abs(target - first) > tolerance for target in targets)
+        shares = [(target - first) / rise for target in targets]
+        best: tuple[float, tuple[float, float, float, float]] | None = None
+        # 粗い升目で当たりを付けてから、その周りを細かく見る
+        candidates = [(index / 10.0, other / 10.0) for index in range(11) for other in range(11)]
+        for refine in (False, True):
+            if refine and best is not None:
+                near_first, near_second = best[1][0], best[1][2]
+                candidates = [
+                    (near_first + index / 50.0, near_second + other / 50.0)
+                    for index in range(-5, 6)
+                    for other in range(-5, 6)
+                ]
+            for x1, x2 in candidates:
+                if not (0.0 <= x1 <= 1.0 and 0.0 <= x2 <= 1.0):
+                    continue
+                fitted = _bezier_fit(times, shares, x1, x2)
+                if fitted is not None and (best is None or fitted[0] < best[0]):
+                    best = fitted
+        if best is None:
+            return None, True
+        return best[1], best[0] * abs(rise) > tolerance
 
 
 # --- 回転 と (回転)（#606） ---------------------------------------------------------------

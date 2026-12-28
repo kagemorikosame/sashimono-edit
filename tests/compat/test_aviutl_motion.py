@@ -18,6 +18,7 @@ from sashimono.compat.aviutl.mapping import _spec_value, map_object
 from sashimono.compat.aviutl.motion import (
     BakeTally,
     Motion,
+    _HokanTrack,
     animated_value,
     bake_budget,
     parse_motion,
@@ -205,6 +206,40 @@ class TestInterpolatedMove:
         assert len(moving.keyframes) < 40
         assert moving.keyframes[0].interpolation is Interpolation.BEZIER
         assert moving.keyframes[-1].frame == 59
+
+    @staticmethod
+    def _between(line: str, frames: tuple[int, ...]) -> tuple[list[float], CompatibilityReport]:
+        """フレームの間の時刻での、写した値と式の差"""
+        report = CompatibilityReport()
+        value = animated_value(line, points=frames, log=report, label="X")
+        motion = parse_motion(line)
+        assert motion is not None
+        track = _HokanTrack.build(motion.values, frames)
+        assert track is not None
+        gaps = [
+            abs(float(value.at(frame + part)) - track.at(frame + part)[0])
+            for frame in range(frames[-1])
+            for part in (0.125, 0.25, 0.5, 0.75, 0.875)
+        ]
+        return gaps, report
+
+    def test_between_frames_follow_the_curve(self) -> None:
+        # モーションブラーはフレームの間の時刻でも位置を読む 区切りは式とフレームの間も比べて決める
+        gaps, report = self._between("-300,300,-300,補間移動,0", (0, 20, 59))
+        assert max(gaps) <= 0.05
+        assert not any("1 フレームの区間" in line for line in report.lines())
+
+    @pytest.mark.parametrize(
+        ("line", "frames"),
+        [("0,600,0,補間移動,0", (0, 1, 2)), ("0,100,300,0,補間移動,0", (0, 1, 2, 3))],
+    )
+    def test_a_one_frame_step_keeps_its_curve(self, line: str, frames: tuple[int, ...]) -> None:
+        # 1 フレームの区間を直線にすると、0,600,0 の 0.5 フレームが式の 375 ではなく 300 になる
+        # （PR #669 の Codex の指摘） キーは整数のフレームにしか打てず 9 次の式を 1 本のベジェで
+        # 表しきれないので、いちばん近い形にして（600 動いて 0.6 の内）記録に残す
+        gaps, report = self._between(line, frames)
+        assert max(gaps) <= 1.0
+        assert any("1 フレームの区間" in line for line in report.lines())
 
     def test_a_pair_turns_a_corner_together(self) -> None:
         # AviUtl2 は X と Y が両方 補間移動 で旗も同じなら、両方の値で中間点の速さを決める
