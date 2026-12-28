@@ -367,10 +367,13 @@ class TestNew:
         copy = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
 
         def refused(*_args: object, **_options: object) -> None:
-            # 写しの中身を替えて印と合わなくする 取り消しは写しを消さずに残す
-            copy.write_bytes(copy.read_bytes() + b"+")
             raise atomic.TargetChangedError("試験: 書く先が替わった")
 
+        def unremovable(*_args: object) -> bool:
+            # 消せない（置き場の権限など） 写しは元の名前に残る
+            raise PermissionError(13, "消せない")
+
+        monkeypatch.setattr(folder_pin.Folder, "remove_verified", unremovable)
         shelter = made.parent / ".sashimono-5e.withdrawing"
         shelter.mkdir()
         (shelter / "x").write_bytes(b"kept")
@@ -384,6 +387,34 @@ class TestNew:
         assert copy.exists()
         assert str(copy) in outcome.message
         assert str(shelter) in outcome.message
+
+    def test_something_put_on_the_copy_name_is_not_called_the_copy(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """取り消す間に写しの名前へ別の物が置かれたら、その物を前の版で開ける写しと案内しない
+
+        Windows は照らした手で改名された写しを消し、Linux と macOS は別の物を元の名前へ戻す
+        どちらでも名前に今あるのは写しではない 壊れると、名前があるかだけで別の物を写しと言う
+        （#667 の CodeRabbit の 3 回目の講評）
+        """
+        copy = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
+
+        def refused(*_args: object, **_options: object) -> None:
+            raise atomic.TargetChangedError("試験: 書く先が替わった")
+
+        def swap(stage: str) -> None:
+            if stage == "checked":
+                copy.rename(copy.with_name(copy.name + ".退けた"))
+                copy.write_text("人の物", encoding="utf-8")
+
+        monkeypatch.setattr(folder_pin, "BETWEEN_CHECK_AND_REMOVE", swap)
+        arguments = json.dumps({"kind": "rain"})
+        with monkeypatch.context() as failing:
+            failing.setattr(commands, "save_project", refused)
+            outcome = cli("run", made, "add_scenery", "--args", arguments, "--overwrite")
+        assert outcome.status != "ok"
+        assert copy.read_text(encoding="utf-8") == "人の物"
+        assert "前の版で開ける写しは" not in outcome.message
 
     def test_the_copy_is_placed_only_in_the_approved_folder(
         self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch

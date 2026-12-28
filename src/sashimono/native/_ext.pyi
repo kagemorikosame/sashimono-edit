@@ -84,7 +84,7 @@ def safe_io_narrow_shelter(
 ) -> None: ...
 def safe_io_remove_empty_folder(
     handle: int, folder: str, name: str, expected: tuple[int, int]
-) -> bool: ...
+) -> tuple[bool, str | None]: ...
 def safe_io_remove_shelter(
     handle: int, folder: str, shelter: str, expected: tuple[int, int]
 ) -> None: ...
@@ -107,6 +107,7 @@ def safe_io_remove_verified(
     folder: str,
     name: str,
     expected: tuple[int, int, int, int],
+    shelter: str,
     between: Callable[[str], object] | None = ...,
 ) -> tuple[bool, str | None]: ...
 def safe_io_stat(

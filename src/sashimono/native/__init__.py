@@ -347,8 +347,12 @@ def safe_io_create_private(handle: int, folder: str, name: str, shelter: str) ->
 
 def safe_io_remove_empty_folder(
     handle: int, folder: str, name: str, expected: tuple[int, int]
-) -> bool:
-    """``folder`` の中の空のフォルダ ``name`` を、身元が ``expected`` の時だけ消す 消せたら真"""
+) -> tuple[bool, str | None]:
+    """``folder`` の中の空のフォルダ ``name`` を、身元が ``expected`` の時だけ消す
+
+    返すのは（消したか, 元の名前へ戻せずに残した名前） 残した名前は、Linux と macOS で照らす
+    ために移した先から戻せなかった時だけ返る
+    """
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_remove_empty_folder(handle, folder, name, expected)
@@ -487,6 +491,7 @@ def safe_io_remove_verified(
     folder: str,
     name: str,
     expected: tuple[int, int, int, int],
+    shelter: str,
     between: Callable[[str], object] | None = None,
 ) -> tuple[bool, str | None]:
     """フォルダの中の普通のファイル ``name`` を、印（``NameStatus.mark``）が ``expected`` の
@@ -494,11 +499,12 @@ def safe_io_remove_verified(
 
     返すのは（消したか, 仮のフォルダに残した場所） 照らした後に替わった物を元の名前へ戻せない
     時（Linux と macOS）だけ、残した場所（フォルダの中の道筋）を返す ``between`` は試験が照らした
-    後に名前を替える競りを作る口
+    後に名前を替える競りを作る口 ``shelter`` は Linux と macOS で移す仮のフォルダの名前
+    （``.sashimono-*.withdrawing`` 呼ぶ側が決めて、移す前に控えへ書く Windows は使わない）
     """
     with _loading():
         import sashimono.native._ext as _ext
-    return _ext.safe_io_remove_verified(handle, folder, name, expected, between)
+    return _ext.safe_io_remove_verified(handle, folder, name, expected, shelter, between)
 
 
 def safe_io_stat(handle: int, folder: str, name: str) -> tuple[int, int, int, int, bool, bool, int]:

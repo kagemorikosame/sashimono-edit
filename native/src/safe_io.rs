@@ -708,7 +708,9 @@ mod os {
     }
 
     /// 開いたフォルダ `handle` の中の空のフォルダ `name` を、身元が `expected` の時だけ消す
-    /// 消せたら真 違う物なら消さずに偽
+    /// 返すのは（消したか, 元の名前へ戻せずに残した名前） 違う物なら消さずに偽
+    /// 戻せなかった時は、照らすために移した名前を返す 呼ぶ側は元の名前に今ある物で残した場所を
+    /// 決めない 元の名前に別の物が置かれると、残した物と違う場所を知らせる（#667 の 3 回目の講評）
     ///
     /// 名前で照らしてから消すと、その間に同じ名前へ替えられた別の空のフォルダを消す 名前に今
     /// ある物を自分だけが知る名前へ 1 度に移してから照らし、違えば元の名前へ戻す（元の名前に
@@ -723,15 +725,17 @@ mod os {
         _folder: &Path,
         name: &OsStr,
         expected: (u64, u64),
-    ) -> io::Result<bool> {
+    ) -> io::Result<(bool, Option<OsString>)> {
         let folder = descriptor(handle)?;
         let name = c_text(name)?;
         let hidden = c_text(OsStr::new(&format!(".sashimono-{}.emptied", unique())))?;
         // 移す先は自分だけが知る名前なので何も上書きしない 移せる事そのものが、戻すのにも同じ
         // 改名が使える確かめになる
         if !exclusive_rename(folder, &name, folder, &hidden)? {
-            return Ok(false);
+            return Ok((false, None));
         }
+        // 戻せなければ、移した名前を残した場所として返す
+        let left = || Some(OsString::from(OsStr::from_bytes(hidden.to_bytes())));
         #[allow(clippy::unnecessary_cast)] // 型の幅は OS ごとに違う
         let matched = status_at(folder, &hidden, libc::AT_SYMLINK_NOFOLLOW).is_ok_and(|found| {
             found.st_mode & libc::S_IFMT == libc::S_IFDIR
@@ -740,22 +744,19 @@ mod os {
         if matched {
             // SAFETY: hidden は NUL で終わる 空でなければ断られる
             if unsafe { libc::unlinkat(folder, hidden.as_ptr(), libc::AT_REMOVEDIR) } == 0 {
-                return Ok(true);
+                return Ok((true, None));
             }
             let error = io::Error::last_os_error();
-            // 戻せなくても中身は隠れた名前のまま残る（消さない） その時は残した名前を言葉に
-            // 添える 呼ぶ側が元の名前を探しても見つからず、中身の場所を知らせられない
+            // 戻せなくても中身は隠れた名前のまま残る（消さない） その名前を返す
             if exclusive_rename(folder, &hidden, folder, &name).unwrap_or(false) {
                 return Err(error);
             }
-            let left = String::from_utf8_lossy(hidden.to_bytes()).into_owned();
-            return Err(io::Error::new(
-                error.kind(),
-                format!("{error}（{left} に残した）"),
-            ));
+            return Ok((false, left()));
         }
-        let _ = exclusive_rename(folder, &hidden, folder, &name);
-        Ok(false)
+        if exclusive_rename(folder, &hidden, folder, &name).unwrap_or(false) {
+            return Ok((false, None));
+        }
+        Ok((false, left()))
     }
 
     /// フォルダが、中に作る物へ受け継がせる ACL（Linux の既定の ACL）を持つか
@@ -2045,6 +2046,7 @@ mod os {
         _folder: &Path,
         name: &OsStr,
         expected: (u64, u128, u64, i64),
+        shelter: &OsStr,
         between: &mut dyn FnMut(&str),
     ) -> io::Result<super::Removal> {
         let folder = descriptor(handle)?;
@@ -2055,7 +2057,9 @@ mod os {
             return Ok(super::Removal::Kept);
         }
         between("checked");
-        let shelter = c_text(OsStr::new(&format!(".sashimono-{}.withdrawing", unique())))?;
+        // 仮のフォルダの名前は呼ぶ側が決めて、移す前に控えへ書く（どの名前をどこへ移すか）
+        // 移した直後に落ちても、控えから仮のフォルダと元の名前の対応が分かる（#667 の 3 回目の講評）
+        let shelter = c_text(shelter)?;
         // SAFETY: shelter は NUL で終わる
         check(unsafe { libc::mkdirat(folder, shelter.as_ptr(), 0o700) })?;
         let outcome = withdraw_into(folder, &text, &shelter, &held, between);
@@ -2947,7 +2951,8 @@ mod os {
         folder: &Path,
         name: &OsStr,
         expected: (u64, u64),
-    ) -> io::Result<bool> {
+    ) -> io::Result<(bool, Option<OsString>)> {
+        // 移さずに開いた手で消すので、残す場所は無い
         let handle = open(
             &folder.join(name),
             DELETE | FILE_READ_ATTRIBUTES,
@@ -2963,7 +2968,7 @@ mod os {
                 (u64::from(found.index_high) << 32) | u64::from(found.index_low),
             );
             if !directory || identity != expected {
-                return Ok(false);
+                return Ok((false, None));
             }
             let disposition = FileDisposition { delete: 1 };
             // SAFETY: 自分で開いたハンドルへ、大きさを合わせた構造体を渡す 空でなければ断られる
@@ -2976,7 +2981,7 @@ mod os {
                 ) != 0
             };
             if marked {
-                Ok(true)
+                Ok((true, None))
             } else {
                 Err(io::Error::last_os_error())
             }
@@ -3532,6 +3537,7 @@ mod os {
         folder: &Path,
         name: &OsStr,
         expected: (u64, u128, u64, i64),
+        _shelter: &OsStr,
         between: &mut dyn FnMut(&str),
     ) -> io::Result<super::Removal> {
         // フォルダへ替わっていても開けるよう BACKUP_SEMANTICS を付ける 付けないと断られ、別の物に
@@ -3971,7 +3977,8 @@ fn safe_io_remove_shelter(
 }
 
 /// フォルダの中の空のフォルダ `name` を、身元（[`safe_io_folder_identity`] と同じ値）が
-/// `expected` の時だけ消す 消せたら真 違う物なら消さずに偽
+/// `expected` の時だけ消す 返すのは（消したか, 元の名前へ戻せずに残した名前） 違う物なら
+/// 消さずに偽 残した名前は Linux と macOS で照らすために移した先から戻せなかった時だけ
 #[pyfunction]
 fn safe_io_remove_empty_folder(
     py: Python<'_>,
@@ -3979,7 +3986,7 @@ fn safe_io_remove_empty_folder(
     folder: PathBuf,
     name: OsString,
     expected: (u64, u64),
-) -> PyResult<bool> {
+) -> PyResult<(bool, Option<OsString>)> {
     checked(&name)?;
     py.detach(|| os::remove_empty_folder(handle, &folder, &name, expected))
         .map_err(|error| os_error(error, &folder.join(&name)))
@@ -4119,16 +4126,25 @@ fn safe_io_unlink(py: Python<'_>, handle: Handle, folder: PathBuf, name: OsStrin
 /// 照らした後に段の名前（`"checked"` `"sheltered"`）を渡して呼ぶ 投げた例外は、消し終えて
 /// から上げる（途中で止めると、移した物を仮のフォルダに置いたままにする）
 #[pyfunction]
-#[pyo3(signature = (handle, folder, name, expected, between=None))]
+#[pyo3(signature = (handle, folder, name, expected, shelter, between=None))]
 fn safe_io_remove_verified(
     py: Python<'_>,
     handle: Handle,
     folder: PathBuf,
     name: OsString,
     expected: (u64, u128, u64, i64),
+    shelter: OsString,
     between: Option<Py<PyAny>>,
 ) -> PyResult<(bool, Option<OsString>)> {
     checked(&name)?;
+    checked(&shelter)?;
+    // 仮のフォルダは決まった形の名前だけ 片付け（`Folder.sweep_withdrawing`）が拾う形と同じ
+    let text = shelter.to_string_lossy();
+    if !text.starts_with(".sashimono-") || !text.ends_with(".withdrawing") {
+        return Err(PyValueError::new_err(format!(
+            "仮のフォルダの名前の形が違う: {text}"
+        )));
+    }
     let mut raised: Option<PyErr> = None;
     let outcome = py.detach(|| {
         let mut hook = |stage: &str| {
@@ -4140,7 +4156,7 @@ fn safe_io_remove_verified(
                 });
             }
         };
-        os::remove_verified(handle, &folder, &name, expected, &mut hook)
+        os::remove_verified(handle, &folder, &name, expected, &shelter, &mut hook)
     });
     if let Some(error) = raised {
         return Err(error);
@@ -4351,7 +4367,15 @@ mod tests {
         between: &mut dyn FnMut(&str),
     ) -> io::Result<Removal> {
         let handle = os::open_folder(folder, false).expect("フォルダを開けない");
-        let outcome = os::remove_verified(handle, folder, OsStr::new(name), expected, between);
+        let shelter = format!(".sashimono-{}.withdrawing", std::process::id());
+        let outcome = os::remove_verified(
+            handle,
+            folder,
+            OsStr::new(name),
+            expected,
+            OsStr::new(&shelter),
+            between,
+        );
         os::close_folder(handle).expect("フォルダを閉じられない");
         outcome
     }

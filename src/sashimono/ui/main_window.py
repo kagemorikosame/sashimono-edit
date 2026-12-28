@@ -192,7 +192,12 @@ from sashimono.core.io.atomic import (
     find_aside,
     write_atomic_bytes,
 )
-from sashimono.core.io.folder_pin import folder_of, in_shelter, verify_pinned
+from sashimono.core.io.folder_pin import (
+    folder_of,
+    in_shelter,
+    sweep_recorded_withdrawals,
+    verify_pinned,
+)
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
 from sashimono.core.io.pre_upgrade import (
@@ -3939,12 +3944,16 @@ class MainWindow(QMainWindow):
             except OSError as exc:
                 left: list[Path] = []
                 leftovers: list[Path] = []
+                # 取り消した写しの名前と、照らすと写しと違う物があった名前は、そこに今ある物を
+                # 写しとして案内しない（#667 の 3 回目の講評）
+                occupied: list[Path] = []
+                gone: list[Path] = []
                 if isinstance(exc, TargetChangedError):
                     # 許した後に書く先やフォルダが替わって断った 新しく作った写しを残すと、
                     # 替わった後の書く先の隣に前の版の中身が残る（#652 の CodeRabbit の講評）
                     # 前に落ちて残った物は今回の写しと分けて受け取る 混ぜると、今回の写しを
                     # 消せずに元の名前へ残した時も写しの案内が消える（2 回目の講評）
-                    withdraw_copies(made, left, leftovers)
+                    gone = withdraw_copies(made, left, leftovers, occupied)
                 # 保存は断られても、前の版で開ける写しは置いた 黙ると、人は写しがどこにあるかを
                 # 知らない（PR #638 の CodeRabbit の指摘） 知らせるのは今ある物だけ 写しが
                 # 無くなっていれば、残した前の作品（同じ中身）の場所を知らせる
@@ -3959,7 +3968,16 @@ class MainWindow(QMainWindow):
                             place="、".join(str(path) for path in left),
                         ),
                     )
-                elif copy is not None and _exists_in(copy):
+                elif copy is not None and copy in occupied:
+                    _add_to_message(
+                        exc,
+                        tr(
+                            "（前の版で開ける写しの名前 {name} には取り消す間に別の物が"
+                            "置かれたので、写しではない）",
+                            name=copy.name,
+                        ),
+                    )
+                elif copy is not None and copy not in gone and _exists_in(copy):
                     _add_to_message(
                         exc, tr("（前の版で開ける写しは {name} にある）", name=copy.name)
                     )
@@ -4711,10 +4729,31 @@ class MainWindow(QMainWindow):
         roots = recovery_roots(self._preferences)
         self._ask_recovery(roots)
         self._tidy_state(roots)
+        self._report_withdrawals()
         # 退避が 1 つも残っていない古い置き場は忘れる 覚えたままだと、使わなくなった
         # 置き場（抜いたドライブなど）を起動のたびに探しに行く
         with contextlib.suppress(OSError):
             forget_empty_roots([*state_roots(self._preferences), self._recovery_root])
+
+    def _report_withdrawals(self) -> None:
+        """前に照らして消す途中で止まって残った物を、控えから拾って知らせる
+
+        Linux と macOS で仮のフォルダへ移した直後に落ちると、元の名前から外れた物はどの一覧にも
+        出ない そのフォルダに消す候補が無いと片付けも起きず、ずっと気付かれない 起動のたびに
+        控えのあるフォルダをすべて見て、残っていれば場所を出す（#667 の CodeRabbit の 3 回目の
+        講評） 空の物は黙って片付く
+        """
+        left = sweep_recorded_withdrawals()
+        if left:
+            QMessageBox.warning(
+                self,
+                tr("片付けの途中で残った物"),
+                tr(
+                    "前に照らして消す途中で止まり、元の名前から外れた物を {places} に残している"
+                    " 要る物なら元の場所へ戻してください",
+                    places="、".join(str(path) for path in left),
+                ),
+            )
 
     def _ask_recovery(self, roots: list[Path]) -> None:
         from sashimono.ui.recovery_dialog import RecoveryDialog

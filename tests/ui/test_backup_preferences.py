@@ -641,6 +641,30 @@ class TestTheBackups:
         finally:
             created.close()
 
+    def test_a_recorded_leftover_is_named_on_start(
+        self, window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、照らして消す途中で止まって元の名前から外れた物が、そのフォルダを次に片付ける
+        # まで知らされない 起動のたびに控えから拾って出す（#667 の CodeRabbit の 3 回目の講評）
+        import time
+
+        from sashimono.core.io import folder_pin
+
+        folder = tmp_path / "作品のフォルダ"
+        shelter = folder / ".sashimono-5e.withdrawing"
+        shelter.mkdir(parents=True)
+        (shelter / "x").write_bytes(b"kept")
+        old = time.time() - folder_pin.WITHDRAWING_STALE_SECONDS - 60
+        os.utime(shelter, (old, old))
+        with folder_pin.folder_of(folder) as held:
+            entry = folder_pin._record_withdrawal(held, "写し.sme", shelter.name)
+        os.utime(entry, (old, old))
+        warned: list[str] = []
+        monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, text, *_a: warned.append(text))
+        window._report_withdrawals()
+        assert len(warned) == 1 and str(shelter) in warned[0]
+        assert (shelter / "x").read_bytes() == b"kept"
+
     def test_a_save_not_synced_without_backups_keeps_the_previous_project(
         self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -2319,9 +2319,11 @@ class TestWithdrawingCopies:
         with pin_folder(tmp_path.resolve()):
             placed = keep_pre_upgrade_of_approved(path, expect_now(path), made=made)
         assert placed == freed
+        if folder_pin.mark_of(placed.stat())[3] != long_ago:
+            # トンネリングが無い所（ReFS やトンネリングを切った NTFS）では、確かめたい形が作れない
+            pytest.skip("この置き場では消した名前の作った時刻を受け継がない（トンネリングが無い）")
         # トンネリングが起きた（置いた物は前の物の作った時刻を受け継ぎ、置く前の値と違う）
         assert before and before[0] != long_ago
-        assert folder_pin.mark_of(placed.stat())[3] == long_ago
         assert withdraw_copies(made) == [placed]
         assert not placed.exists()
 
@@ -2400,9 +2402,12 @@ class TestWithdrawingCopies:
         os.utime(shelter, (old, old))
         left: list[Path] = []
         leftovers: list[Path] = []
-        assert withdraw_copies(made, left, leftovers) == []
+        occupied: list[Path] = []
+        assert withdraw_copies(made, left, leftovers, occupied) == []
         assert placed.exists()
         assert left == [] and leftovers == [shelter]
+        # 照らすと違ったので、呼ぶ側は名前の物を写しとして案内しない（3 回目の講評）
+        assert occupied == [placed]
 
     def test_a_copy_swapped_right_after_placing_is_not_remembered(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

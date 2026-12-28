@@ -476,6 +476,11 @@ def _left_in_shelter(left: list[Path]) -> str:
     )
 
 
+def _not_the_copy(copy: Path) -> str:
+    """写しを取り消す間に、写しの名前へ別の物が置かれていた時に添える文"""
+    return f" 前の版で開ける写しの名前 {copy} には取り消す間に別の物が置かれたので、写しではない"
+
+
 def _leftovers(found: list[Path]) -> str:
     """前に照らして消す途中で落ちて残った物の場所を添える文 無ければ空"""
     if not found:
@@ -516,10 +521,20 @@ def _write(host: HeadlessHost, target: _Target) -> None:
         # して案内しない（#667 の CodeRabbit の指摘）
         # 前に落ちて残った物は今回の写しと分けて知らせる 混ぜると、今回の写しを消せずに元の
         # 名前へ残した時も写しの案内が消える（2 回目の講評）
+        # 取り消した写しの名前と、照らすと写しと違う物があった名前は、そこに今ある物を写しとして
+        # 案内しない 名前があるかだけで案内すると、替わった別の物を写しと言う（3 回目の講評）
         left: list[Path] = []
         leftovers: list[Path] = []
-        withdraw_copies(made, left, leftovers)
-        note = _left_in_shelter(left) if left else _copy_left(copy)
+        occupied: list[Path] = []
+        gone = withdraw_copies(made, left, leftovers, occupied)
+        if left:
+            note = _left_in_shelter(left)
+        elif copy is not None and copy in occupied:
+            note = _not_the_copy(copy)
+        elif copy is not None and copy in gone:
+            note = ""
+        else:
+            note = _copy_left(copy)
         note += _leftovers(leftovers)
         raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}{note}") from exc
     except OSError as exc:

@@ -117,6 +117,7 @@ def withdraw_copies(
     made: list[PlacedCopy],
     left: list[Path] | None = None,
     leftovers: list[Path] | None = None,
+    occupied: list[Path] | None = None,
 ) -> list[Path]:
     """この保存で新しく作った写し（``made``）を取り消す 消した物を返す
 
@@ -131,6 +132,10 @@ def withdraw_copies(
     前に照らして消す途中で落ちて残った仮のフォルダ（:meth:`Folder.sweep_withdrawing`）の場所は
     ``leftovers`` へ分けて足す ``left`` に混ぜると、今回の写しを消せずに元の名前へ残した時も
     呼ぶ側が写しの案内を抑え、今ある写しの場所が知らされない（2 回目の講評）
+    照らすと写しと違う物が元の名前にあった時（照らす前に替わっていたか、照らした後に替わって
+    Linux と macOS で元の名前へ戻した）は、消さずにその名前を ``occupied`` へ足す 呼ぶ側は
+    その名前の物を前の版で開ける写しとして案内しない 消した写しの名前（返す物）も同じ Windows
+    では照らした後に改名された写しを開いた手で消し、元の名前には別の物が残りうる（3 回目の講評）
     """
     gone: list[Path] = []
     for placed in made:
@@ -145,6 +150,8 @@ def withdraw_copies(
                 # 照らすのと消すのは 1 つの手で行う 照らしてから名前で消すと、その間に同じ名前へ
                 # 替えられた別の物（人の写し）を消す（#662）
                 if not held.remove_verified(placed.path.name, placed.mark):
+                    if occupied is not None:
+                        occupied.append(placed.path)
                     continue
         except LeftInShelterError as exc:
             if left is not None:
