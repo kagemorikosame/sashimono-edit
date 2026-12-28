@@ -684,3 +684,32 @@ def test_an_added_model_in_a_normal_camera_is_cut_as_before(
     cut, plain = shot("rg_b"), shot("rg_a")
     assert _drawn(plain) > 500
     assert np.abs(cut - plain).max() <= 2
+
+
+@pytest.mark.parametrize(("ahead", "shown"), [(9.0, True), (9.01, True), (8.99, False)])
+def test_a_shape_at_the_aviutl2_near_limit_matches_a_picture(
+    gl_context: OffscreenGLContext, tmp_path: Path, ahead: float, shown: bool
+) -> None:
+    # 壊れると、AviUtl2 と同じ効き方の手前の限りちょうどの面が、板では写るのに立体だけ単精度の
+    # 丸めで消える（高さ 360 視野角 90 の限りは 9 カメラ Z -37.7 で起きた PR #670 の CodeRabbit）
+    from sashimono.core.commands import AddClip, AddMedia, AddTrack
+    from sashimono.core.model import Project, ProjectSettings, Track, TrackKind
+    from sashimono.core.timebase import FrameRate
+
+    red = _image(tmp_path, "赤.png", (255, 0, 0))
+    camera = _camera(pos_z=-37.7, fov=90.0, manner="aviutl2")
+    shape = _placed(_model_clip(_obj(tmp_path)), pos_z=-37.7 + ahead)
+    seen = []
+    for clip in (shape, _object(red, pos_z=-37.7 + ahead)):
+        project = Project.create(ProjectSettings(width=640, height=360, frame_rate=FrameRate(30)))
+        project = AddMedia(red).apply(project)
+        for index, each in enumerate((camera, clip)):
+            track = Track(kind=TrackKind.VIDEO, name=f"V{index + 1}")
+            project = AddClip(track.id, each).apply(AddTrack(track).apply(project))
+        renderer = FrameRenderer(project, context=gl_context)
+        try:
+            picture = renderer.render(0).astype(np.int16)
+        finally:
+            renderer.close()
+        seen.append(_at(picture, 320, 180)[0] > 200)
+    assert seen == [shown, shown]

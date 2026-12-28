@@ -2455,7 +2455,9 @@ def _camera(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) 
         "roll": value("傾き", "傾き"),
         "fov": value("視野角", "視野角"),
         "depth_blur": value("深度ぼけ", "深度ぼけ"),
-        "manner": "aviutl",
+        # 真上・手前の限りなどの決まりは AviUtl2 に描かせて測った物で、AviUtl1 では測っていない
+        # （PR #670 の CodeRabbit の指摘） AviUtl1 の .exo は今までどおり混ぜ方だけを合わせる
+        "manner": "aviutl2" if entry.generation >= 2 else "aviutl",
     }
     handled = {
         "対象レイヤー数",

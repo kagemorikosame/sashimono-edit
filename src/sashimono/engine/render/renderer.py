@@ -2682,7 +2682,8 @@ class FrameRenderer:
         layer = self._layer("camera", depth)
         stage = self._camera_stage(depth)
         stage.begin()
-        mix = camera.source.params.get("manner") == "aviutl"
+        # 同じ奥行きを半分ずつ混ぜるのは AviUtl1 と AviUtl2 のどちらから読んだ物も同じ
+        mix = camera.source.params.get("manner") in ("aviutl", "aviutl2")
         blur = camera.source.params.get("depth_blur")
         lighting = scene_lighting(camera.effects, local)
         bloom = scene_bloom(camera.effects, local)

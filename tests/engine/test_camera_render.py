@@ -1005,7 +1005,9 @@ def test_buffers_shot_through_add_and_finish_stay_however_often_the_cameras_shoo
             target.release()
 
 
-@pytest.mark.parametrize(("manner", "shown"), [("aviutl", False), ("native", True)])
+@pytest.mark.parametrize(
+    ("manner", "shown"), [("aviutl2", False), ("aviutl", True), ("native", True)]
+)
 def test_a_camera_straight_above_shows_nothing_only_for_aviutl2(
     gl_context: OffscreenGLContext,
     red: MediaItem,

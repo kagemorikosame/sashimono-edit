@@ -116,7 +116,7 @@ def test_camera_control_becomes_a_camera_clip(tmp_path: Path) -> None:
     assert _number(params["roll"]) == 15.0
     assert _number(params["fov"]) == 60.0
     # 同じ奥行きの 2 枚は AviUtl2 と同じく半分ずつ混ぜる（読んだ物だけ）
-    assert params["manner"] == "aviutl"
+    assert params["manner"] == "aviutl2"
 
 
 def test_the_camera_position_moves_as_a_group(tmp_path: Path) -> None:
@@ -611,3 +611,57 @@ def test_a_value_too_long_to_round_is_noted_and_the_rest_reads(tmp_path: Path) -
     )
     project = place(text, project_with(LayerMode.MIXED), tmp_path)
     assert any(not clip.is_camera for clip in _clips(project))
+
+
+_EXO_CAMERA = """[exedit]
+width=640
+height=360
+rate=30
+scale=1
+length=30
+[0]
+start=1
+end=30
+layer=1
+camera=0
+[0.0]
+_name=カメラ制御
+X=0.0
+Y=100.0
+Z=0.0
+目標X=0.0
+目標Y=0.0
+目標Z=0.0
+目標レイヤ=0
+傾き=0.00
+深度ぼけ=0.0
+視野角=0.0
+Zバッファ/シャドウマップを有効にする=1
+"""
+
+
+def test_an_aviutl1_camera_keeps_the_old_look() -> None:
+    # 壊れると、AviUtl1 の .exo の真上のカメラが、AviUtl2 で測った決まりで何も写さなくなり、
+    # 手前の限りも変わる（PR #670 の CodeRabbit の指摘 AviUtl1 では測っていない）
+    from sashimono.compat.aviutl.exo import parse_exo
+    from sashimono.compat.aviutl.mapping import map_exo
+    from sashimono.core.model import ProjectSettings
+    from sashimono.engine.camera3d import NEAR
+
+    exo = parse_exo(_EXO_CAMERA)
+    assert exo.generation == 1
+    project = Project.create(ProjectSettings(width=640, height=360))
+    project = apply(project, map_exo(exo, project, report=CompatibilityReport()))
+    camera = next(clip for clip in _clips(project) if clip.is_camera)
+    assert camera.source is not None
+    params = camera.source.params
+    # 同じ奥行きを混ぜるのは今までどおり AviUtl に合わせる
+    assert params["manner"] == "aviutl"
+    view = camera_view(params, 0, (640, 360))
+    assert view.eye == (0.0, 100.0, 0.0)
+    assert not view.blind
+    assert view.near == NEAR
+    assert view.shot_depth(5.0) == 5.0
+    # 向きは作った作品のカメラと同じ（上を選び直す）
+    made = camera_view({**params, "manner": "native"}, 0, (640, 360))
+    assert (view.basis() == made.basis()).all()

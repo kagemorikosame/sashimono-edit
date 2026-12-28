@@ -730,13 +730,16 @@ class DepthScene:
             )
         if meshes:
             slots = self._upload(meshes)
+            # 立体は GL の中で単精度で写すので、限りちょうどの面が板と同じに残るよう余裕を持たせる
+            # （:attr:`CameraView.mesh_near`）
+            mesh_to_clip = view.clip_matrix(view.mesh_near) @ view.view_matrix()
             for mesh, slot in zip(meshes, slots, strict=True):
                 centre = to_view @ np.array([*mesh.centre(), 1.0])
                 items.append(
                     (
                         mesh.order,
                         float(centre[2]),
-                        functools.partial(self._draw_mesh, mesh, slot, to_clip, to_view),
+                        functools.partial(self._draw_mesh, mesh, slot, mesh_to_clip, to_view),
                     )
                 )
         # 撮り終えた絵の板は影を落とさない 平らな絵の形の影になり、撮った立体の影と食い違う

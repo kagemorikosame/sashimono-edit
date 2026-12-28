@@ -173,7 +173,7 @@ def test_an_upright_plane_faces_a_camera_right_above_or_below(height: float) -> 
 def _aviutl(eye: tuple[float, float, float], **values: float) -> CameraView:
     """.aup2 から読んだカメラ（効き方が AviUtl2） ``eye`` は AviUtl2 の座標（Y は下が正）"""
     params = dict(CAMERA.create().params)
-    params.update({"manner": "aviutl", "pos_x": AnimatedValue(eye[0])})
+    params.update({"manner": "aviutl2", "pos_x": AnimatedValue(eye[0])})
     params["pos_y"] = AnimatedValue(-eye[1])
     params["pos_z"] = AnimatedValue(eye[2])
     params.update({name: AnimatedValue(value) for name, value in values.items()})
@@ -222,7 +222,7 @@ def test_a_shaking_camera_still_shows_the_picture() -> None:
 
     def shaken(amplitude: float, angle: float) -> CameraView:
         params = dict(CAMERA.create().params)
-        params.update(manner="aviutl", pos_y=AnimatedValue(-100.0), pos_z=AnimatedValue(0.0))
+        params.update(manner="aviutl2", pos_y=AnimatedValue(-100.0), pos_z=AnimatedValue(0.0))
         definition = registry.get(SHAKE)
         assert definition is not None
         shake = definition.create(amplitude=amplitude, angle=angle)
@@ -268,7 +268,7 @@ def test_turning_a_camera_above_the_target_sideways_keeps_it_above() -> None:
     definition = registry.get(ORBIT)
     assert definition is not None
     params = dict(CAMERA.create().params)
-    params.update(manner="aviutl", pos_y=AnimatedValue(-100.0), pos_z=AnimatedValue(0.0))
+    params.update(manner="aviutl2", pos_y=AnimatedValue(-100.0), pos_z=AnimatedValue(0.0))
     orbit = definition.create(horizontal=30.0, vertical=0.0, distance=50.0)
     view = camera_view(params, 0, _SIZE, (orbit,))
     assert view.eye == (0.0, 150.0, 0.0)
