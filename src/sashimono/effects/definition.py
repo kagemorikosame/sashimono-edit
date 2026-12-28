@@ -14,7 +14,13 @@ from typing import Any
 
 from sashimono.core.model import AnimatedValue, Effect, ParamValue
 from sashimono.effects.edges import MoveEdges
-from sashimono.effects.spec import ParameterGroup, ParameterSpec, ParamInput, TrackSpec
+from sashimono.effects.spec import (
+    ParameterGroup,
+    ParameterSpec,
+    ParamInput,
+    SelectSpec,
+    TrackSpec,
+)
 
 __all__ = [
     "EffectDefinition",
@@ -187,8 +193,19 @@ class EffectDefinition:
     )
 
     def exceeds_unit_with(self, params: Mapping[str, ParamValue]) -> bool:
-        """``params`` のときに 1 を越える色を出すか :attr:`exceeds_unit` が無ければ偽"""
-        return self.exceeds_unit is not None and self.exceeds_unit(params)
+        """``params`` のときに 1 を越える色を出すか :attr:`exceeds_unit` が無ければ偽
+
+        選択の欄は GPU へ渡すときと同じく :meth:`SelectSpec.coerce` で確かめた値で見る 保存した
+        文字列のまま見ると、知らない選択肢（末尾が ``_b`` の書き間違いなど）を GPU は既定の
+        値で描くのに、ここだけ越えると見て下の絵を写す遅い道を通る
+        """
+        if self.exceeds_unit is None:
+            return False
+        settled = dict(params)
+        for parameter in self.parameters:
+            if isinstance(parameter, SelectSpec):
+                settled[parameter.name] = parameter.coerce(params.get(parameter.name))
+        return self.exceeds_unit(settled)
 
     def unused_names(self, params: Mapping[str, ParamValue]) -> frozenset[str]:
         """``params`` のときに設定パネルへ出さない項目 :attr:`unused` が無ければ空"""

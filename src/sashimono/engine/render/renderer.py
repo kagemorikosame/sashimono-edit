@@ -866,11 +866,6 @@ class _PlainNormal(str):
 
 _PLAIN_NORMAL = _PlainNormal(BlendMode.NORMAL)
 
-#: レンダラが決める合成（作品の値としては選べない） 作品やプリセットの値がこの名前でも、
-#: 前の版と同じく通常として描く 内部の重ね方へ入ると、効果が無くても下の絵を写し、一時の画面
-#: 向けの止めない重ね方まで最後の重ね方に使われる
-_INTERNAL_BLENDS = frozenset({BlendMode.OVER_UNIT, BlendMode.OVER_UNIT_KEEP})
-
 
 def _is_plain(blend: str) -> bool:
     """:data:`_PLAIN_NORMAL` の印か"""
@@ -886,8 +881,15 @@ def _as_normal(clip: Clip, **changes: Any) -> Clip:
 
 
 def _selected(blend: str) -> str:
-    """作品の合成の値 レンダラが決める合成の名前は通常として読む"""
-    return BlendMode.NORMAL if blend in _INTERNAL_BLENDS else blend
+    """作品の合成の値 選べる合成（:attr:`BlendMode.ALL`）に無い名前はどれも通常として読む
+
+    レンダラが決める合成（``over_unit`` など）や置き換えの印と同じ名前（``normal_plain``）を
+    作品やプリセットに書いても内部の重ね方へ入れない 前の版では、知らない名前は合成の係で通常の
+    係数に落ち、合成の係が内部で使う名前（``replace`` など）はその重ね方で描いていた どれも
+    作品の値として選ぶ物ではない（読み込みは選べる名前だけを書く）ので通常にそろえる
+    名前ごとに足すと、新しい内部の名前を足すたびに同じ漏れが出る
+    """
+    return blend if blend in BlendMode.ALL else BlendMode.NORMAL
 
 
 def _blend_of(clip: Clip, effects: tuple[Effect, ...], *, staging: str | None = None) -> str:

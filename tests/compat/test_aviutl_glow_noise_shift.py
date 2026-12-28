@@ -455,17 +455,33 @@ class TestColourShiftOverOne:
         assert _blend_of(_as_normal(added), (self._shift(),), staging="normal") == "normal"
         assert _as_normal(normal).blend_mode == "normal"
 
-    @pytest.mark.parametrize("stored", ["over_unit", "over_unit_keep", "normal_plain"])
-    def test_an_internal_name_in_a_file_draws_as_normal(
-        self, draw: Callable[..., np.ndarray], stored: str
+    @pytest.mark.parametrize(
+        "stored", ["over_unit", "over_unit_keep", "normal_plain", "replace", "まったく知らない名前"]
+    )
+    @pytest.mark.parametrize("over_grey", [False, True], ids=["black", "grey"])
+    def test_a_name_that_cannot_be_chosen_draws_as_normal(
+        self, draw: Callable[..., np.ndarray], stored: str, over_grey: bool
     ) -> None:
-        # レンダラが決める重ね方の名前は、作品やプリセット（読んだ値がそのままクリップに入る）に
-        # 書かれていても選べない 止めない重ね方を最後に使うと、黒の上の緑だけの縁が 85 でなく
-        # 255 まで明るく飛ぶ 置き換えの印は値ではなく型で持つので、同じ名前の文字列は印にならない
-        normal = draw(_square(200), (self._shift(),))
-        written = draw(_square(200), (self._shift(),), blend=stored)
-        assert tuple(normal[CENTRE, self.LEFT - 10]) == pytest.approx((0, 85, 0), abs=3)
+        # 選べる合成の一覧に無い名前は、作品やプリセット（読んだ値がそのままクリップに入る）に
+        # 書かれていても通常として描く 止めない重ね方を最後に使うと、黒の上の緑だけの縁が 85 で
+        # なく 255 まで明るく飛び、ただの係数の通常に落とすと、灰の上の縁が 255 でなく 170 に
+        # 沈む 置き換えの印は値ではなく型で持つので、同じ名前の文字列は印にならない
+        below = GREY_PLATE if over_grey else None
+        normal = draw(_square(200), (self._shift(),), below=below)
+        written = draw(_square(200), (self._shift(),), below=below, blend=stored)
+        edge = (85, 255, 85) if over_grey else (0, 85, 0)
+        assert tuple(normal[CENTRE, self.LEFT - 10]) == pytest.approx(edge, abs=3)
         assert np.abs(written - normal).max() <= 1
+
+    def test_the_heavy_way_follows_the_settled_choice(self) -> None:
+        # 越えるかは GPU へ渡すときと同じく確かめた選択肢で見る 知らない「_b」で終わる値は
+        # GPU が既定の赤緑A で描くので、下の絵を写す遅い道を通らない
+        from sashimono.engine.render.renderer import _blend_of
+
+        bare = Clip(timeline_start=0, duration=10, source=_square(10))
+        unknown = self._shift(pair="unknown_b")
+        assert _blend_of(bare, (unknown,)) == "normal"
+        assert registry.require("color_shift").exceeds_unit_with(unknown.params) is False
 
     def test_the_plain_mark_reads_as_normal(self) -> None:
         # 印の付いたクリップも、比べる所と保存する所からはふつうの通常に見える
