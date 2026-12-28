@@ -13,6 +13,7 @@ import shutil
 import stat
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime, timedelta, tzinfo
@@ -1848,3 +1849,68 @@ class TestWhatIsLeftInTheShelterIsReported:
         assert failed == [] and not head.exists()
         [kept] = left
         assert kept.read_bytes() == b"swapped" and companion.read_bytes() == b"third"
+
+
+def _old_shelter(folder: Path, name: str, inside: bytes | None) -> Path:
+    """照らして消す途中で落ちて残った形の仮のフォルダを作る ``inside`` があれば中に物を置く"""
+    shelter = folder / name
+    shelter.mkdir()
+    if inside is not None:
+        (shelter / "x").write_bytes(inside)
+    old = time.time() - folder_pin.WITHDRAWING_STALE_SECONDS - 60
+    os.utime(shelter, (old, old))
+    return shelter
+
+
+class TestLeftoverShelters:
+    """照らして消す途中で落ちて残った仮のフォルダは、次に同じフォルダで消す時に片付ける（#667）
+
+    空なら消し、中に物があれば（元の名前から消えた物）消さずに場所を知らせる 拾わないと、
+    消すと決めた控えや人の物が、探せない名前のまま残り続ける
+    """
+
+    def _backups(self, state: Path, count: int) -> list[Path]:
+        target = state.parent / "本編.sme"
+        made = []
+        for number in range(count):
+            target.write_bytes(bytes([number]) * 100)
+            copied = backup_before_save(target, state, keep=200)
+            assert copied is not None
+            made.append(copied)
+        return made
+
+    def test_trimming_clears_an_empty_one_and_reports_a_full_one(self, tmp_path: Path) -> None:
+        # 壊れると、空の残りが溜まり続けるか、中の物を消すか、どこにあるかを知らせない
+        state = tmp_path / "state"
+        made = self._backups(state, 2)
+        shelf = made[0].parent
+        empty = _old_shelter(shelf, ".sashimono-1a.withdrawing", None)
+        full = _old_shelter(shelf, ".sashimono-2b.withdrawing", b"kept")
+        failed: list[Path] = []
+        recovery.trim_backups(state.parent / "本編.sme", state, keep=1, failed=failed)
+        assert not empty.exists()
+        assert (full / "x").read_bytes() == b"kept"
+        assert failed == [full]
+        assert [path.exists() for path in made] == [False, True]
+
+    def test_a_fresh_one_or_another_name_is_left_alone(self, tmp_path: Path) -> None:
+        # 壊れると、ほかの窓が今まさに使っている仮のフォルダや、人のフォルダを消す
+        state = tmp_path / "state"
+        made = self._backups(state, 2)
+        shelf = made[0].parent
+        fresh = shelf / ".sashimono-3c.withdrawing"
+        fresh.mkdir()
+        other = _old_shelter(shelf, ".sashimono-人.withdrawing", None)
+        failed: list[Path] = []
+        recovery.trim_backups(state.parent / "本編.sme", state, keep=1, failed=failed)
+        assert fresh.is_dir() and other.is_dir() and failed == []
+
+    def test_discarding_reports_a_full_one_once(self, tmp_path: Path) -> None:
+        # 壊れると、容量と世代数の整理で中の物の場所を知らせないか、1 本ずつ同じ物を知らせる
+        state = tmp_path / "state"
+        made = self._backups(state, 3)
+        full = _old_shelter(made[0].parent, ".sashimono-4d.withdrawing", b"kept")
+        left: list[Path] = []
+        done = discard_items(plan_prune(1, state), left=left)
+        assert len(done) == 2
+        assert left == [full] and (full / "x").read_bytes() == b"kept"

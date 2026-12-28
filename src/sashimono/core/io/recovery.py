@@ -1542,6 +1542,10 @@ def trim_backups(
             # 中身の無い控え（壊れて残った物）は数えない（:func:`_held_entries`）
             # 消す時に同じ物かを照らすため、並べた時の印も持つ
             generations = _held_entries(held)
+            # 前に照らして消す途中で落ちて残った物は、消せなかった物として場所を知らせる（#667）
+            stranded = held.sweep_withdrawing()
+            if failed is not None:
+                failed.extend(stranded)
             if private:
                 generations = [entry for entry in generations if _owner_only(held, entry[0])]
         except OSError:
@@ -1781,6 +1785,8 @@ def discard_items(
     """
     done: list[TrimItem] = []
     seen: set[str] = set()
+    # 同じフォルダの物は、片付けのたびに同じ残りを見つける 1 度だけ知らせる
+    stranded: list[Path] = []
     for item in items:
         keys = [_root_key(path) for path in item.paths]
         if all(key in seen for key in keys):
@@ -1790,20 +1796,20 @@ def discard_items(
             if item.folder is None:
                 _remove_files(item.paths)
             else:
-                stranded = _remove_counted(item)
-                if left is not None:
-                    left.extend(stranded)
+                _remove_counted(item, stranded)
         except OSError as exc:
-            if isinstance(exc, LeftInShelterError) and left is not None:
-                left.append(Path(exc.filename))
+            if isinstance(exc, LeftInShelterError):
+                stranded.append(Path(exc.filename))
             if failed is not None:
                 failed.append(item)
             continue
         done.append(item)
+    if left is not None:
+        left.extend(dict.fromkeys(stranded))
     return done
 
 
-def _remove_counted(item: TrimItem) -> list[Path]:
+def _remove_counted(item: TrimItem, stranded: list[Path]) -> None:
     """数えた時の身元を持つ ``item`` を、数えた時のフォルダの手から消す
 
     フォルダを開いて数えた時と同じ身元かを照らし、違えば何も消さずに ``OSError``（消せなかった
@@ -1816,13 +1822,16 @@ def _remove_counted(item: TrimItem) -> list[Path]:
     照らすのと消すのは 1 つの手で行う 照らしてから名前で消すと、その間に同じ名前へ替えられた
     別の物を消す（#662 :meth:`~sashimono.core.io.folder_pin.Folder.remove_verified`）
     先頭の後のファイルで、替わった物を元の名前へ戻せずに仮のフォルダへ残した時は、その場所を
-    返す（先頭なら :class:`LeftInShelterError` のまま上げる 場所は ``filename``）
+    ``stranded`` へ足す（先頭なら :class:`LeftInShelterError` のまま上げる 場所は ``filename``）
+    前に照らして消す途中で落ちて残った仮のフォルダ（:meth:`Folder.sweep_withdrawing`）の場所も
+    消す前に足す（先頭で上げても失わない）
     """
-    stranded: list[Path] = []
     parent = item.paths[0].parent
     with folder_of(parent, steady=True) as held:
         if held.identity() != item.folder:
             raise FolderSwappedError(f"数えた後にフォルダが替わったので消しません: {parent}")
+        # 前に照らして消す途中で落ちて残った物があれば、その場所も知らせる（#667）
+        stranded.extend(held.sweep_withdrawing())
         for index, (path, mark) in enumerate(zip(item.paths, item.marks, strict=True)):
             try:
                 removed = held.remove_verified(path.name, mark)
@@ -1836,7 +1845,6 @@ def _remove_counted(item: TrimItem) -> list[Path]:
                 continue
             if not removed and index == 0:
                 raise OSError(f"数えた後に別の物へ替わったので消しません: {path}")
-    return stranded
 
 
 def _trim_item(label: str, counted: Sequence[_Counted], stamp: float | None = None) -> TrimItem:

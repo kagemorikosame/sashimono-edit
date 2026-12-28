@@ -131,6 +131,9 @@ def withdraw_copies(made: list[PlacedCopy], left: list[Path] | None = None) -> l
             with folder_of(placed.path.parent, steady=True) as held:
                 if held.identity() != placed.folder:
                     continue
+                # 前に照らして消す途中で落ちて残った物があれば、場所を断りの文へ渡す（#667）
+                if left is not None:
+                    left.extend(path for path in held.sweep_withdrawing() if path not in left)
                 # 照らすのと消すのは 1 つの手で行う 照らしてから名前で消すと、その間に同じ名前へ
                 # 替えられた別の物（人の写し）を消す（#662）
                 if not held.remove_verified(placed.path.name, placed.mark):

@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -2307,6 +2308,20 @@ class TestWithdrawingCopies:
         [place] = left
         assert place.read_text(encoding="utf-8") == "人の写し"
         assert placed.read_text(encoding="utf-8") == "後から置いた物"
+
+    def test_a_leftover_shelter_beside_the_copy_is_reported(self, tmp_path: Path) -> None:
+        # 壊れると、前に照らして消す途中で落ちて残った物（元の名前から消えた物）の場所を、
+        # 取り消しの断りの文へ渡さない（#667）
+        placed, made = self._placed(tmp_path)
+        shelter = tmp_path / ".sashimono-5e.withdrawing"
+        shelter.mkdir()
+        (shelter / "x").write_text("前の写し", encoding="utf-8")
+        old = time.time() - folder_pin.WITHDRAWING_STALE_SECONDS - 60
+        os.utime(shelter, (old, old))
+        left: list[Path] = []
+        assert withdraw_copies(made, left) == [placed]
+        assert left == [shelter]
+        assert (shelter / "x").read_text(encoding="utf-8") == "前の写し"
 
     def test_a_copy_swapped_right_after_placing_is_not_remembered(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

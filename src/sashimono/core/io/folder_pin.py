@@ -30,8 +30,10 @@ import contextlib
 import errno
 import logging
 import os
+import re
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
@@ -99,6 +101,14 @@ STOP_BEFORE_PLACING = False
 #: Linux と macOS で仮のフォルダへ移した後）を受け取る 外からは決まった順で割り込めないので、
 #: 試験はここで替える アプリは入れない
 BETWEEN_CHECK_AND_REMOVE: Callable[[str], object] | None = None
+
+#: 照らして消す所（:meth:`Folder.remove_verified` Linux と macOS）が作る仮のフォルダの名前の形
+#: 印は Rust の側（``native/src/safe_io.rs`` の ``remove_verified``）が 16 進の数字で作る
+_WITHDRAWING = re.compile(r"\.sashimono-[0-9a-f]+\.withdrawing")
+
+#: 照らして消す途中の仮のフォルダを、落ちて残った物と見なすまでの時間（秒） 移してから消すか
+#: 戻すまでは一瞬だが、ほかの窓やプロセスが今まさに使っている物には触らないよう十分に取る
+WITHDRAWING_STALE_SECONDS = 10 * 60
 
 _log = logging.getLogger(__name__)
 
@@ -288,6 +298,45 @@ class Folder:
     def unlink(self, name: str) -> None:
         """``name`` を消す 無ければ ``FileNotFoundError``"""
         native.safe_io_unlink(self._handle, str(self.path), name)
+
+    def sweep_withdrawing(self) -> list[Path]:
+        """照らして消す途中で落ちて残った仮のフォルダ（:meth:`remove_verified`）を片付ける
+
+        移してから消すか戻すまでの間に落ちると、仮のフォルダが残る 中に物があれば、それは
+        元の名前から消えた物（消すと決めた写しや控え、照らした後に替わった人の物）なので、
+        消さずに場所を記録に書いて返す 呼ぶ側が知らせる（#667 の CodeRabbit の指摘） 空なら
+        消す 名前の形（:data:`_WITHDRAWING`）が合い、リンクでないフォルダで、十分に古い物
+        （:data:`WITHDRAWING_STALE_SECONDS`）だけを見る 今まさに使っている物には触らない
+        消すのは並べた時の身元のままの空のフォルダだけ（:meth:`remove_empty`） 並べられなければ
+        何もせずに空を返す（消す所そのものは続ける）
+        """
+        try:
+            names = self.names()
+        except OSError:
+            return []
+        limit = (time.time() - WITHDRAWING_STALE_SECONDS) * 1_000_000_000
+        left: list[Path] = []
+        for name in names:
+            if _WITHDRAWING.fullmatch(name) is None:
+                continue
+            try:
+                found = self.stat(name)
+            except OSError:
+                continue
+            if found.regular or found.link or found.mtime_ns >= limit:
+                continue
+            try:
+                # 身元は :meth:`identity` と同じ形で取る（Windows は ``os.stat`` と形が違う）
+                # 開いた後に替えられても、消す所が身元を照らすので別の物は消さない
+                with folder_of(self.path / name) as shelter:
+                    identity = shelter.identity()
+                self.remove_empty(name, identity)
+            except OSError:
+                # 空でない（または消せない） 中の物は元の名前から消えた物なので残して知らせる
+                place = self.path / name
+                _log.warning("照らして消す途中で残った物を %s に残しています", place)
+                left.append(place)
+        return left
 
     def remove_verified(self, name: str, mark: tuple[int, int, int, int]) -> bool:
         """普通のファイル ``name`` を、印（:meth:`NameStatus.mark`）が ``mark`` の時だけ消す
