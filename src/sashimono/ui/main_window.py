@@ -192,12 +192,7 @@ from sashimono.core.io.atomic import (
     find_aside,
     write_atomic_bytes,
 )
-from sashimono.core.io.folder_pin import (
-    folder_of,
-    in_shelter,
-    sweep_recorded_withdrawals,
-    verify_pinned,
-)
+from sashimono.core.io.folder_pin import folder_of, in_shelter, verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
 from sashimono.core.io.pre_upgrade import (
@@ -4736,31 +4731,10 @@ class MainWindow(QMainWindow):
         roots = recovery_roots(self._preferences)
         self._ask_recovery(roots)
         self._tidy_state(roots)
-        self._report_withdrawals()
         # 退避が 1 つも残っていない古い置き場は忘れる 覚えたままだと、使わなくなった
         # 置き場（抜いたドライブなど）を起動のたびに探しに行く
         with contextlib.suppress(OSError):
             forget_empty_roots([*state_roots(self._preferences), self._recovery_root])
-
-    def _report_withdrawals(self) -> None:
-        """前に照らして消す途中で止まって残った物を、控えから拾って知らせる
-
-        Linux と macOS で仮のフォルダへ移した直後に落ちると、元の名前から外れた物はどの一覧にも
-        出ない そのフォルダに消す候補が無いと片付けも起きず、ずっと気付かれない 起動のたびに
-        控えのあるフォルダをすべて見て、残っていれば場所を出す（#667 の CodeRabbit の 3 回目の
-        講評） 空の物は黙って片付く
-        """
-        left = sweep_recorded_withdrawals()
-        if left:
-            QMessageBox.warning(
-                self,
-                tr("片付けの途中で残った物"),
-                tr(
-                    "前に照らして消す途中で止まり、元の名前から外れた物を {places} に残している"
-                    " 要る物なら元の場所へ戻してください",
-                    places="、".join(str(path) for path in left),
-                ),
-            )
 
     def _ask_recovery(self, roots: list[Path]) -> None:
         from sashimono.ui.recovery_dialog import RecoveryDialog

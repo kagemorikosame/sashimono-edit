@@ -47,7 +47,6 @@ __all__ = [
     "safe_io_folder_identity",
     "safe_io_folder_is",
     "safe_io_folder_real_path",
-    "safe_io_folder_written",
     "safe_io_has_acl",
     "safe_io_hold_problem",
     "safe_io_inherited_mode",
@@ -278,13 +277,6 @@ def safe_io_folder_identity(handle: int) -> tuple[int, int]:
     return _ext.safe_io_folder_identity(handle)
 
 
-def safe_io_folder_written(handle: int) -> int:
-    """持っているフォルダの更新時刻（1970 年からのナノ秒） 開いた物その物の時刻"""
-    with _loading():
-        import sashimono.native._ext as _ext
-    return _ext.safe_io_folder_written(handle)
-
-
 def safe_io_sync_folder(handle: int) -> None:
     """持っているフォルダの中の名前の付け替えを書き切る（Windows は何もしない）"""
     with _loading():
@@ -347,12 +339,8 @@ def safe_io_create_private(handle: int, folder: str, name: str, shelter: str) ->
 
 def safe_io_remove_empty_folder(
     handle: int, folder: str, name: str, expected: tuple[int, int]
-) -> tuple[bool, str | None]:
-    """``folder`` の中の空のフォルダ ``name`` を、身元が ``expected`` の時だけ消す
-
-    返すのは（消したか, 元の名前へ戻せずに残した名前） 残した名前は、Linux と macOS で照らす
-    ために移した先から戻せなかった時だけ返る
-    """
+) -> bool:
+    """``folder`` の中の空のフォルダ ``name`` を、身元が ``expected`` の時だけ消す 消せたら真"""
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_remove_empty_folder(handle, folder, name, expected)
@@ -491,7 +479,6 @@ def safe_io_remove_verified(
     folder: str,
     name: str,
     expected: tuple[int, int, int, int],
-    shelter: str,
     between: Callable[[str], object] | None = None,
 ) -> tuple[bool, str | None]:
     """フォルダの中の普通のファイル ``name`` を、印（``NameStatus.mark``）が ``expected`` の
@@ -499,12 +486,11 @@ def safe_io_remove_verified(
 
     返すのは（消したか, 仮のフォルダに残した場所） 照らした後に替わった物を元の名前へ戻せない
     時（Linux と macOS）だけ、残した場所（フォルダの中の道筋）を返す ``between`` は試験が照らした
-    後に名前を替える競りを作る口 ``shelter`` は Linux と macOS で移す仮のフォルダの名前
-    （``.sashimono-*.withdrawing`` 呼ぶ側が決めて、移す前に控えへ書く Windows は使わない）
+    後に名前を替える競りを作る口
     """
     with _loading():
         import sashimono.native._ext as _ext
-    return _ext.safe_io_remove_verified(handle, folder, name, expected, shelter, between)
+    return _ext.safe_io_remove_verified(handle, folder, name, expected, between)
 
 
 def safe_io_stat(handle: int, folder: str, name: str) -> tuple[int, int, int, int, bool, bool, int]:

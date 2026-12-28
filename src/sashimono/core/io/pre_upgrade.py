@@ -130,7 +130,7 @@ def withdraw_copies(
     照らした後に名前が替わり、替わった物を元の名前へ戻せずに仮のフォルダへ残した時は、残した
     場所を ``left`` へ足す 呼ぶ側は断りの文に添える 元の名前に今ある物は写しではないので、
     写しとして案内しない（#667 の CodeRabbit の指摘）
-    前に照らして消す途中で落ちて残った仮のフォルダ（:meth:`Folder.sweep_withdrawing`）の場所は
+    前に照らして消す途中で落ちて残った仮のフォルダ（:meth:`Folder.find_leftovers`）の場所は
     ``leftovers`` へ分けて足す ``left`` に混ぜると、今回の写しを消せずに元の名前へ残した時も
     呼ぶ側が写しの案内を抑え、今ある写しの場所が知らされない（2 回目の講評）
     照らすと写しと違う物が元の名前にあった時（照らす前に替わっていたか、照らした後に替わって
@@ -148,7 +148,7 @@ def withdraw_copies(
                     continue
                 # 前に照らして消す途中で落ちて残った物があれば、場所を断りの文へ渡す（#667）
                 if leftovers is not None:
-                    found = held.sweep_withdrawing()
+                    found = held.find_leftovers()
                     leftovers.extend(path for path in found if path not in leftovers)
                 # 照らすのと消すのは 1 つの手で行う 照らしてから名前で消すと、その間に同じ名前へ
                 # 替えられた別の物（人の写し）を消す（#662）

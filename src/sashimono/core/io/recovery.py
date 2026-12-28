@@ -1543,7 +1543,7 @@ def trim_backups(
             # 消す時に同じ物かを照らすため、並べた時の印も持つ
             generations = _held_entries(held)
             # 前に照らして消す途中で落ちて残った物は、消せなかった物として場所を知らせる（#667）
-            stranded = held.sweep_withdrawing()
+            stranded = held.find_leftovers()
             if failed is not None:
                 failed.extend(stranded)
             if private:
@@ -1828,7 +1828,7 @@ def _remove_counted(
     別の物を消す（#662 :meth:`~sashimono.core.io.folder_pin.Folder.remove_verified`）
     先頭の後のファイルで、替わった物を元の名前へ戻せずに仮のフォルダへ残した時は、その場所を
     ``stranded`` へ足す（先頭なら :class:`LeftInShelterError` のまま上げる 場所は ``filename``）
-    前に照らして消す途中で落ちて残った仮のフォルダ（:meth:`Folder.sweep_withdrawing`）の場所も
+    前に照らして消す途中で落ちて残った仮のフォルダ（:meth:`Folder.find_leftovers`）の場所も
     消す前に足す（先頭で上げても失わない） ``swept`` に身元がある棚は探し終えたので探さない
     探した棚の身元をそこへ足す（:func:`discard_items` が 1 回の片付けで持ち回る）
     """
@@ -1838,7 +1838,7 @@ def _remove_counted(
             raise FolderSwappedError(f"数えた後にフォルダが替わったので消しません: {parent}")
         # 前に照らして消す途中で落ちて残った物があれば、その場所も知らせる（#667）
         if swept is None or item.folder not in swept:
-            stranded.extend(held.sweep_withdrawing())
+            stranded.extend(held.find_leftovers())
             if swept is not None and item.folder is not None:
                 swept.add(item.folder)
         for index, (path, mark) in enumerate(zip(item.paths, item.marks, strict=True)):
