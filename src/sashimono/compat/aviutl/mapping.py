@@ -14,6 +14,7 @@ import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 
 from sashimono.compat.aviutl.aup2 import Aup2Layer
@@ -22,6 +23,15 @@ from sashimono.compat.aviutl.control import lua_string, split_dialog
 from sashimono.compat.aviutl.custom_object import empty_object
 from sashimono.compat.aviutl.encoding import decode_utf16_hex
 from sashimono.compat.aviutl.exo import ExoEntry, ExoFile, ExoObject
+from sashimono.compat.aviutl.group_reach import (
+    AUDIO_BUFFER,
+    GROUP_CONTROL,
+    REACH_KEY,
+    SOUND_GROUP,
+    SoundControl,
+    widened_groups,
+    with_sound_controls,
+)
 from sashimono.compat.aviutl.motion import (
     FLAG_EXPRESSION,
     FLAG_SCRIPT,
@@ -30,6 +40,7 @@ from sashimono.compat.aviutl.motion import (
     bake_budget,
     baked_object,
     parse_motion,
+    take_keyframes,
     unkept,
 )
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
@@ -57,6 +68,7 @@ from sashimono.core.model import (
     Clip,
     Effect,
     GeneratedSource,
+    Keyframe,
     MediaId,
     MediaItem,
     ParamValue,
@@ -257,7 +269,7 @@ _SCENE = "シーン"
 _PREVIOUS_OBJECT = "直前オブジェクト"
 
 #: 手前のレイヤーのオブジェクトを 1 本ずつ動かす（生成オブジェクト ``group_control``）
-_GROUP_CONTROL = "グループ制御"
+_GROUP_CONTROL = GROUP_CONTROL
 
 #: 手前のレイヤーを 1 枚に重ねてから置く（グループ制御の「1 枚の絵として扱う」）
 _IMAGE_COMPOSITE = "画像合成(オブジェクト)"
@@ -268,8 +280,8 @@ _PARTIAL_FILTER_OBJECT = "部分フィルタ"
 #: 手前のレイヤーの時刻を動かす（位置 0 のままの物だけ読める）
 _TIME_CONTROL = "時間制御(オブジェクト)"
 
-#: 手前のレイヤーの音をまとめて動かす（音量 100・左右 0 のままの物だけ読める）
-_SOUND_GROUP = "グループ制御(音声)"
+#: 受け持つ物の音のエフェクトに写す中身 置き物にはしない（:mod:`.group_reach`）
+_SOUND_CONTROLS = frozenset({SOUND_GROUP, AUDIO_BUFFER})
 
 #: 自分の絵を粒にして放つ置き方（標準描画の代わりに積む 粒は ``particles`` で描く）
 _PARTICLE_OUTPUT = "パーティクル出力"
@@ -673,8 +685,8 @@ _PARAMS: dict[str, dict[str, _Param]] = {
     "標準再生": {"音量": _Param("volume"), "左右": _Param("pan")},
     "音量調整": {"音量": _Param("volume"), "左右": _Param("pan")},
     "音量フェード": {"イン": _Param("fade_in"), "アウト": _Param("fade_out")},
-    # モノラル化の 比率 は **0 が元のまま** 逆に読むと既定でステレオが潰れる
-    "モノラル化": {"比率": _Param("ratio")},
+    # モノラル化 は 1 つのエフェクトに写せない（:func:`_monaural`） 表には名前だけを置く
+    "モノラル化": {},
     "ランダム配置": {
         "数": _Param("count"),
         "範囲": _Param("span"),
@@ -1025,9 +1037,18 @@ _PARAMS |= {
 #: 一覧には載るのにクリップが空のまま、ということが起きる
 _MEDIA_NAMES = frozenset({"動画ファイル", "画像ファイル", "音声ファイル"})
 
+#: 左右を混ぜる音のフィルタ（:func:`_monaural`）
+_MONAURAL = "モノラル化"
+
+#: 音量の欄の上限（% ``audio_volume`` の ``volume``）
+_LOUDEST = 400.0
+
 #: 音声オブジェクトの置き方（映像の 標準描画 に当たる） オブジェクトが最初から持つ音量の欄
 #: なので、写した音量調整に固定の印を付ける 音量調整 のフィルタは本人が足した物なので付けない
 _SOUND_PLACEMENT = frozenset({"音声再生", "標準再生"})
+
+#: ``音量`` と ``左右`` だけを持つ音の要素（:func:`_loudness`）
+_SOUND_LEVELS = _SOUND_PLACEMENT | {"音量調整"}
 
 #: 素材一覧へ載せる中身 音声波形表示は自分では素材にならないが、``ファイル`` の音を描く
 #: 読み込ませないと、別の機械へ持っていったときに探し直せない
@@ -1136,11 +1157,14 @@ def map_exo(
     from sashimono.compat.catalog import _layer_clip, _split_sound, _tracks_for
 
     log = report if report is not None else global_report
+    settings = tuple(layer_settings)
+    # 非表示のレイヤーのグループは AviUtl2 でも効かなかった
+    hidden = frozenset(setting.layer for setting in settings if setting.hidden)
     # 焼くキーフレームの合計を 1 回の読み込みで枠に収める（:func:`motion.bake_budget`）
     with bake_budget():
         written = [
-            _bind_scene(map_object(obj, project.rate, report=log), scenes or {}, log)
-            for obj in exo.objects
+            _bind_scene(item, scenes or {}, log)
+            for item in map_objects(exo, project.rate, report=log, hidden=hidden)
         ]
     known = media or {}
     mixed = places_mixed(project)
@@ -1199,6 +1223,13 @@ def map_exo(
             # 混合の方式では 1 本のクリップで絵と音を持ち、分ける方式ではリンクした 2 本にする
             if mixed:
                 placed = _layer_clip(project, item, placed, linked, {item.media_path: linked}, log)
+                # 音のグループが足したエフェクトは、絵の固定の欄の後ろに並ぶ ふつうの
+                # エフェクトを固定の欄の前へそろえる 絵と音は互いに読まないので結果は同じ
+                own = placed.effects
+                placed = replace(
+                    placed,
+                    effects=(*(e for e in own if not e.fixed), *(e for e in own if e.fixed)),
+                )
             else:
                 placed, heard_part = _split_sound(placed, item, linked)
                 if takes_picture_items(placed):
@@ -1237,14 +1268,13 @@ def map_exo(
 
     # 分ける方式の音声トラックは重なりを見て空いている所を探す 映像と同じくレイヤー番号を
     # そのまま番号にすると、10 段目の効果音のために音声トラックを 10 本作ることになる
-    settings = tuple(layer_settings)
     heard = (
         {}
         if mixed
         else _sound_tracks(
             project,
             [(item, clip) for item, clip in placements if _heard(item)] + split_sounds,
-            frozenset(setting.layer for setting in settings if setting.hidden),
+            hidden,
             commands,
         )
     )
@@ -1400,6 +1430,138 @@ def _heard(item: MappedObject) -> bool:
     return item.kind == "音声ファイル"
 
 
+def map_objects(
+    exo: ExoFile,
+    rate: FrameRate,
+    *,
+    report: CompatibilityReport | None = None,
+    hidden: frozenset[int] = frozenset(),
+) -> list[MappedObject]:
+    """ファイルのオブジェクトをまとめて写す ほかのレイヤーへ効く物もここで解く
+
+    1 つずつ写す :func:`map_object` では、音のグループやオーディオバッファがどの音を受け持つかが
+    分からない それ自身は置いても何も出さないので、並びからは除く
+    """
+    log = report if report is not None else global_report
+    objects = widened_groups(exo.objects, log, hidden)
+    mapped = [map_object(obj, rate, report=log) for obj in objects]
+    controls: list[SoundControl] = []
+    # 写せない所は上で 1 度数えてある 読み直しで 2 度数えない
+    again = CompatibilityReport()
+    for obj in objects:
+        if obj.content is None or obj.content.name not in _SOUND_CONTROLS or obj.layer in hidden:
+            continue
+        control = baked_object(partial(_sound_control, obj), again)
+        if control is not None:
+            controls.append(control)
+    return with_sound_controls(
+        [item for item in mapped if item is not None and item.kind != _TIME_CONTROL],
+        controls,
+        log,
+        fps=float(rate.fps),
+        off_target=frozenset((obj.layer, obj.start) for obj in objects if not obj.group_target),
+    )
+
+
+def _sound_control(obj: ExoObject, log: CompatibilityReport) -> SoundControl | None:
+    """グループ制御(音声) と オーディオバッファ を読む 音を変え方の分からない物は ``None``
+
+    AviUtl2 v2.1.6a に正弦波を書き出させて測った（``tools/aviutl_sound_probes.py``）
+
+    - 音量 と 左右 は 音声再生 と同じ掛かり方で、受け持つ物の値へさらに掛かる（50 と 50 で 0.25）
+    - 値と動きはグループの時刻で読む 頭のずれた音でも、動きはグループの頭から数える
+    - 積んだフィルタも受け持つ音に掛かり、音量フェード はグループの両端で上がり下がりする
+    - オーディオバッファ は奥のレイヤーまでの音に 音声再生 の値を掛けて鳴らし直す
+      ``オーディオバッファをクリア`` を切ると、元の音に重ねて鳴る（1 と 0.5 で 1.5）
+    """
+    content = obj.content
+    assert content is not None
+    points = obj.relative_points()
+    buffer = content.name == AUDIO_BUFFER
+    if buffer:
+        if _is_off(content.params.get("オーディオバッファをクリア", "1")):
+            log.note_missing("オーディオバッファをクリアせずに重ねる")
+            return None
+        _note_dropped(content, {"オーディオバッファをクリア"}, log)
+        volume: list[Effect] = []
+    else:
+        _note_dropped(content, {"音量", "左右", REACH_KEY}, log)
+        volume = _loudness(content, points, log)
+    filters: list[Effect] = []
+    for entry in obj.filters():
+        if entry.name in _SOUND_PLACEMENT:
+            _note_dropped(entry, {"音量", "左右"}, log)
+            volume += _loudness(entry, points, log)
+        elif entry.name == _MONAURAL:
+            filters += _monaural(entry, points, log)
+        elif entry.name == "音量調整":
+            _note_dropped(entry, {"音量", "左右"}, log)
+            filters += _loudness(entry, points, log)
+        elif entry.name == "音量フェード":
+            fade = _filter(entry, points, log)
+            if fade is not None:
+                filters.append(fade)
+        else:
+            log.note_missing(f"{content.name}に積んだフィルタ: {entry.name}")
+    return SoundControl(
+        layer=max(1, obj.layer),
+        start=obj.start,
+        end=obj.start + obj.duration,
+        reach=0 if buffer else _target_layers(content, log, 0),
+        buffer=buffer,
+        group_target=obj.group_target,
+        filters=tuple(filters),
+        volume=tuple(volume),
+    )
+
+
+def _loudness(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> list[Effect]:
+    """``音量`` と ``左右`` を音量調整へ 400% を越える分はもう 1 つ重ねる
+
+    AviUtl2 は 500 で 5 倍に鳴った こちらの音量の欄は 400% までなので、1 つでは切られる
+    """
+    level = animated_value(
+        entry.params.get("音量"),
+        points=points,
+        log=log,
+        label=f"{entry.name}の音量",
+        default=100.0,
+    )
+    pan = animated_value(
+        entry.params.get("左右"), points=points, log=log, label=f"{entry.name}の左右"
+    )
+    definition = registry.require("audio_volume")
+    top = max((key.value for key in level.keyframes), default=level.static)
+    if top <= _LOUDEST:
+        return [definition.create(volume=level, pan=pan)]
+    boost = min(top / _LOUDEST, _LOUDEST / 100.0)
+    return [
+        definition.create(volume=_mapped(level, lambda value: value / boost), pan=pan),
+        definition.create(volume=100.0 * boost),
+    ]
+
+
+def _monaural(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> list[Effect]:
+    """モノラル化 を、音量調整とモノラル化の 2 つへ
+
+    AviUtl2 に左だけの音と右だけの音を鳴らさせると、``比率`` 0 はどちらも両側から元の大きさで
+    鳴り（左 + 右）、100 は右だけ、-100 は左だけが両側から鳴った 25 は左が 0.75・右が 1
+    こちらのモノラル化は左右の平均なので、先に 2 倍にし、比率の向きへ振ってから混ぜる
+    """
+    ratio = animated_value(
+        entry.params.get("比率"),
+        points=points,
+        log=log,
+        label="モノラル化の比率",
+        convert=lambda value: min(max(value, -100.0), 100.0),
+    )
+    _note_dropped(entry, {"比率"}, log)
+    return [
+        registry.require("audio_volume").create(volume=200.0, pan=ratio),
+        registry.require("audio_monaural").create(ratio=100.0),
+    ]
+
+
 def map_object(
     obj: ExoObject, rate: FrameRate, *, report: CompatibilityReport | None = None
 ) -> MappedObject | None:
@@ -1416,6 +1578,10 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
     """:func:`map_object` の中身 ``log`` は焼いてみる間は仮の記録先"""
     content = obj.content
     if content is None:
+        return None
+    if content.name in _SOUND_CONTROLS:
+        # 置き物にはならない 受け持つ物へ写すのは :func:`map_objects` ここでは写せない所だけ数える
+        _sound_control(obj, log)
         return None
 
     if content.name in _EFFECT_ONLY:
@@ -1459,9 +1625,8 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
         # グループ制御は自分の項目に位置・拡大率・回転を持つ 標準描画 と同じ名前なので同じく読む
         # AviUtl2 に描かせると、受け持つ四角は画面の中央を支点に拡大・回転してからグループの
         # 位置だけずれた（#595 の ``ogr01``〜``ogr03``） こちらのグループ制御の決まりと同じ
+        # 奥行き（Z）と X・Y 軸の傾きも同じ所に出た（``ogr05``〜``ogr10`` と ``ogr13``）
         placement = _placement(content, points, log)
-        if _moves_off_zero(content.params.get("Z")):
-            log.note_missing("グループ制御の Z")
     # オブジェクト分割 の分け方 切らないうちは 1 マスなので、個別の効果は何も動かさない
     # （AviUtl2 でも分割なしの 個別の拡大 50 は元の絵のままだった）
     grid: dict[str, ParamValue] = {}
@@ -1502,11 +1667,30 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
             blend = _blend_of(entry, log)
             if entry.name == _PLAYBACK_DRAW and with_sound:
                 heard_effects.extend(_playback_sound(entry, points, log))
+            elif entry.name == _PLAYBACK_DRAW and kind == _SCENE:
+                # シーンは絵と音が 1 つのクリップなので、音量もそのクリップに積む 既定のまま
+                # なら欄を増やさない
+                effects.extend(
+                    effect
+                    for effect in _loudness(entry, points, log)
+                    if effect.params != registry.require(effect.kind).default_params()
+                )
             continue
 
         if entry.name == EXTENDED_COLOUR:
             # 中身の色を塗り替える 中身のすぐ後ろでなければ AviUtl2 でも何も変わらなかった（#594）
             source = extended_colour(entry, source, at_head=at_head, log=log)
+            at_head = False
+            continue
+        if entry.name == _MONAURAL:
+            effects.extend(_monaural(entry, points, log))
+            at_head = False
+            continue
+        if entry.name in _SOUND_LEVELS:
+            # 固定の欄にするのは 1 つ目だけ 400% を越える分は、ふつうのエフェクトで重ねる
+            level, *boost = _loudness(entry, points, log)
+            _note_dropped(entry, {"音量", "左右"}, log)
+            effects.extend((replace(level, fixed=entry.name in _SOUND_PLACEMENT), *boost))
             at_head = False
             continue
         effect = _filter(entry, points, log)
@@ -1518,8 +1702,6 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
             if folded is not None:
                 source = replace(source, params={**source.params, **folded})
                 continue
-        if effect is not None and entry.name in _SOUND_PLACEMENT:
-            effect = replace(effect, fixed=True)
         if effect is not None and effect.kind == "split_pieces":
             effect = replace(effect, params={**effect.params, **grid})
             merged = _merge_pieces(effects[-1], effect, log) if effects else None
@@ -1571,6 +1753,11 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
             effects.append(
                 replace(transform.create(**placement, **centred, manner="aviutl"), fixed=True)
             )
+    if with_sound:
+        # 動画に積んだ音のフィルタは音の側へ 絵の側に残すと、絵と音を分けて置く方式で
+        # 絵のクリップに付いて鳴らない（音量調整 50 の動画が元の大きさで鳴った #595）
+        heard_effects = [e for e in effects if _changes_sound(e)] + heard_effects
+        effects = [e for e in effects if not _changes_sound(e)]
     # 固定の欄（配置・音量）は列の末尾へ集める AviUtl も フィルタを掛けた絵を最後に
     # 標準描画 で置き、音声再生 で鳴らす 先頭や途中に残すと、読み込んだフィルタが
     # 欄の後ろに閉じ込められ、あとで足したエフェクトと並べ替えられない
@@ -1603,6 +1790,11 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
     )
 
 
+def _changes_sound(effect: Effect) -> bool:
+    definition = registry.get(effect.kind)
+    return definition is not None and definition.audio_process is not None
+
+
 def _with_sound(content: ExoEntry) -> bool:
     """動画ファイル が自分の音も鳴らすか（AviUtl2 の ``音声付き=1``）
 
@@ -1629,8 +1821,8 @@ def _playback_sound(
         params={key: entry.params[key] for key in ("音量", "左右") if key in entry.params},
         generation=entry.generation,
     )
-    effect = _filter(sound, points, log)
-    return [] if effect is None else [replace(effect, fixed=True)]
+    level, *boost = _loudness(sound, points, log)
+    return [*boost, replace(level, fixed=True)]
 
 
 def _split_grid(
@@ -2218,15 +2410,6 @@ def _content(
         # 範囲は :func:`map_object` がエフェクトの列の頭に積む 後ろに積んだフィルタ効果は、
         # 下のレイヤーを重ねた絵の範囲の中にだけ掛かる（#595 の ``opf01``〜``opf05``）
         return FILTER.create(), "", FILTER.kind
-    if entry.name == _SOUND_GROUP:
-        # 受け持つレイヤーの音の大きさと左右を掛け直す 音量 100・左右 0（AviUtl2 の既定）は
-        # 掛けても音を変えない ほかの値は、AviUtl2 の音を書き出して測る道具が無く確かめて
-        # いないので数えて残す（測れるのは絵だけ tools/aviutl2_export）
-        volume = entry.params.get("音量", "100")
-        pan = entry.params.get("左右", "0")
-        if not (_equal_setting(volume, "100") and _equal_setting(pan, "0")):
-            log.note_missing(f"オブジェクト: {entry.name}（音量・左右を既定から動かした物）")
-        return None, "", entry.name
     if entry.name in _SCENERY_ITEMS:
         source = _scenery(entry, points, log)
         return source, "", source.kind
@@ -2444,17 +2627,17 @@ def _camera_layers(entry: ExoEntry, log: CompatibilityReport) -> int:
     return max(0, int(number))
 
 
-def _target_layers(entry: ExoEntry, log: CompatibilityReport) -> int:
+def _target_layers(entry: ExoEntry, log: CompatibilityReport, default: int = 1) -> int:
     """``対象レイヤー数`` 0 は手前のすべて（AviUtl2 で 0 のグループ制御が 2 本とも動かした）"""
     motion = entry.motion("対象レイヤー数")
     if motion is None:
-        return max(0, entry.integer("対象レイヤー数", 1))
+        return max(0, entry.integer("対象レイヤー数", default))
     if _varies(motion):
         log.note_missing(f"{entry.name}の対象レイヤー数が動く（最初の値で止める）")
     # 動きの書かれた値（``2,3,直線移動,0``）は整数として読めず、``entry.integer`` だと既定の 1 へ
     # 落ちる 記録した「最初の値で止める」と違い、2 本目が対象から外れる
     first = motion.first
-    return max(0, int(first)) if math.isfinite(first) and abs(first) < 1e9 else 1
+    return max(0, int(first)) if math.isfinite(first) and abs(first) < 1e9 else default
 
 
 def _group_control(entry: ExoEntry, log: CompatibilityReport) -> GeneratedSource:
@@ -2465,14 +2648,6 @@ def _group_control(entry: ExoEntry, log: CompatibilityReport) -> GeneratedSource
         log,
     )
     return GROUP.create(**{GROUP_LAYERS: _target_layers(entry, log)})
-
-
-def _moves_off_zero(raw: str | None) -> bool:
-    """項目が 0 のまま動かないのでなければ真 書いていなければ偽"""
-    if raw is None:
-        return False
-    motion = parse_motion(raw)
-    return motion is None or _varies(motion) or any(v != 0.0 for v in motion.values)
 
 
 def _still_time_control(entry: ExoEntry) -> bool:
@@ -2504,45 +2679,53 @@ def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: Compatibility
     - マスクの反転 で範囲の外に掛かる
     """
     track = _tracks_of(entry, points, log)
-    with unkept() as sized:
-        # サイズ・縦横比・ぼかしは先頭の値だけを使う 動きの点は作品に残らないので、残る点に
-        # 数えない 数えると、捨てる点のせいで残せる X や Y の動きまで止まる
+    with unkept() as read:
+        # 読んだ値の点は作品に残らず、組み直した欄の点が残る（:func:`_combined` が数える）
         size = track("サイズ", 100.0)
+        blur = track("ぼかし", 0.0)
         aspect = animated_value(
             entry.params.get("縦横比"), points=points, log=log, label="部分フィルタの縦横比"
         )
-    # 止めて写し直したときは値に動きが残らない 止めたかどうかも見ないと、動きを捨てた記録が消える
-    if aspect.is_animated or size.is_animated or sized.held:
-        log.note_missing("部分フィルタの大きさが動く（最初の値で止める）")
-    ratio = min(max(aspect.static, -100.0), 100.0) / 100.0
-    across, down = 1.0 - max(ratio, 0.0), 1.0 - max(-ratio, 0.0)
-    with unkept() as blurred:
-        blur = track("ぼかし", 0.0)
-    if blur.is_animated or blurred.held:
-        log.note_missing("部分フィルタのぼかしが動く（最初の値で止める）")
+    if read.held:
+        # 焼く点が枠に入らず止めて写し直した 値に動きが残らないので、ここで書かないと気付けない
+        log.note_missing("部分フィルタの範囲が動く（焼く点が多すぎるので最初の値で止める）")
+
+    def region(value: Callable[[float, float, float, float], float]) -> AnimatedValue:
+        """サイズ・ぼかし・横と縦の縮みから 1 つの欄を作る 動きもそのまま持つ"""
+
+        def at(size: float, blur: float, aspect: float) -> float:
+            ratio = min(max(aspect, -100.0), 100.0) / 100.0
+            return value(size, max(blur, 0.0), 1.0 - max(ratio, 0.0), 1.0 - max(-ratio, 0.0))
+
+        return _combined(at, size, blur, aspect, log)
+
     # AviUtl2 は ぼかし を境目の内と外へ同じだけ広げ（サイズ 400 の円の ぼかし 50 は半径 150〜250 で
     # 移った）、縦横比で縮めると、ぼけ幅も同じ向きに縮んだ（``opf05`` 横 ±25・縦 ±50）
     # こちらのなじませ幅は境目から内側へ取るので、範囲を ぼかし だけ広げ、幅を 2 倍にする
-    spread = max(blur.static, 0.0)
-    width = (size.static + 2.0 * spread) * across
-    height = (size.static + 2.0 * spread) * down
+    width = region(lambda size, blur, across, _down: (size + 2.0 * blur) * across)
+    height = region(lambda size, blur, _across, down: (size + 2.0 * blur) * down)
     name = entry.params.get("マスクの種類", "円").strip()
     shape = _PARTIAL_SHAPES.get(name)
     if shape is None:
         log.note_missing(f"部分フィルタのマスクの種類: {name}")
         shape = "ellipse"
-    if not _is_off(entry.params.get("シーンの長さを合わせる", "0")):
-        log.note_missing("部分フィルタのシーンの長さを合わせる")
+    # シーンの長さを合わせる は写さなくても同じ絵 保存された区間（``frame=``）の間だけ掛かり、
+    # 立てても外のフレームには掛からなかった（``opf11``）
     # なじませ幅は横を 2 x ぼかし x 横の縮み、縦を 2 x ぼかし x 縦の縮みにする
     # 楕円は半径 1 の円に直して短い方の半径で割るので、短い方の幅を 1 つ渡せば縦と横の
     # どちらも縮みに合う 四角は縦と横の境目を別に測るので、縦の幅を倍率で渡す
-    feather = 2.0 * spread * min(across, down)
-    feather_aspect = 100.0
+    feather = region(lambda _size, blur, across, down: 2.0 * blur * min(across, down))
+    feather_aspect = AnimatedValue(100.0)
     if shape == "rect":
-        feather = 2.0 * spread * across
-        if across > 0.0:
+        feather = region(lambda _size, blur, across, _down: 2.0 * blur * across)
+        if blur.is_animated or blur.static > 0.0 or not aspect.is_animated:
+            # ぼかさないときの倍率は何にも効かない 動く縦横比の点をそこへ残さない
             # 縦横比 99.99 で 1 万倍になる 切ると縦のぼかしが AviUtl2 より狭くなる
-            feather_aspect = min(down / across * 100.0, FEATHER_ASPECT_LIMIT)
+            feather_aspect = region(
+                lambda _size, _blur, across, down: (
+                    min(down / across * 100.0, FEATHER_ASPECT_LIMIT) if across > 0.0 else 100.0
+                )
+            )
     _note_dropped(
         entry,
         {
@@ -2573,6 +2756,49 @@ def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: Compatibility
         feather_aspect=feather_aspect,
         invert=not _is_off(entry.params.get("マスクの反転", "0")),
     )
+
+
+def _combined(
+    value: Callable[[float, float, float], float],
+    size: AnimatedValue,
+    blur: AnimatedValue,
+    aspect: AnimatedValue,
+    log: CompatibilityReport,
+) -> AnimatedValue:
+    """部分フィルタの サイズ・ぼかし・縦横比 から作る値 動く項目があれば動きも持つ
+
+    サイズ と ぼかし は足し合わせるだけなので、動く点と動き方がそろっていれば、点の値を
+    作り直せば途中も合う 縦横比 は掛かり、0 で縮む向きが入れ替わるので、点の値だけでは
+    途中がずれる フレームごとの値で持つ
+    """
+    moving = [item for item in (size, blur, aspect) if item.is_animated]
+    if not moving:
+        return AnimatedValue(value(size.static, blur.static, aspect.static))
+
+    def shape_of(item: AnimatedValue) -> list[Keyframe]:
+        return [replace(key, value=0.0) for key in item.keyframes]
+
+    def at(frame: int) -> float:
+        return value(size.at(frame), blur.at(frame), aspect.at(frame))
+
+    first = moving[0].keyframes
+    if (
+        not aspect.is_animated
+        and all(shape_of(item) == shape_of(moving[0]) for item in moving)
+        and all(key.value >= 0.0 for key in blur.keyframes)
+    ):
+        if not take_keyframes(len(first), log, "部分フィルタの範囲"):
+            return AnimatedValue(at(first[0].frame))
+        keys = tuple(replace(key, value=at(key.frame)) for key in first)
+    else:
+        low = min(item.keyframes[0].frame for item in moving)
+        high = max(item.keyframes[-1].frame for item in moving)
+        if not take_keyframes(high - low + 1, log, "部分フィルタの範囲"):
+            return AnimatedValue(at(low))
+        keys = tuple(Keyframe(frame, at(frame)) for frame in range(low, high + 1))
+    if all(key.value == keys[0].value for key in keys):
+        return AnimatedValue(keys[0].value)
+    return AnimatedValue(static=keys[0].value, keyframes=keys)
 
 
 def _equal_setting(value: str, expected: str) -> bool:

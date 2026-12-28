@@ -881,6 +881,18 @@ def _take(count: int) -> bool:
     return True
 
 
+def take_keyframes(count: int, log: CompatibilityReport, label: str) -> bool:
+    """読んだ値から作り直したキーフレーム ``count`` 個を作品に残してよいか 駄目なら数えて ``False``
+
+    1 つの値を何本ものクリップへ写す所（音のグループ）と、式で組み直してフレームごとに持つ所
+    （部分フィルタの範囲）が使う 読むときの枠に数えないと、点が受け持つ物の数だけ増えても止まらない
+    """
+    if count == 0 or _take(count):
+        return True
+    _too_many(log, label)
+    return False
+
+
 def _scrap(count: int) -> None:
     """作って捨てた ``count`` 個を、焼いてみる枠からだけ引く 出力に残る点には数えない
 

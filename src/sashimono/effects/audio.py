@@ -108,8 +108,9 @@ def _fade(samples: np.ndarray, values: dict[str, float], context: AudioContext) 
 def _monaural(samples: np.ndarray, values: dict[str, float], _context: AudioContext) -> np.ndarray:
     """モノラル化 ``比率`` は左右を混ぜる量（0 で混ぜない 100 で完全にモノラル）
 
-    AviUtl の ``比率`` は **0 が元のまま** 逆に読むと、既定のままで
-    ステレオが潰れる
+    AviUtl2 の ``比率`` とは意味が違う あちらは 0 で左 + 右を両側から鳴らし、正負でどちらの
+    側を残すかを選ぶ 読み込みは音量調整と組み合わせて写す（``compat/aviutl/mapping.py`` の
+    ``_monaural`` #595）
     """
     amount = np.clip(values.get("ratio", 0.0) / 100.0, 0.0, 1.0)
     if amount <= 0.0 or samples.shape[1] < 2:

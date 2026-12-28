@@ -223,6 +223,8 @@ class ExoObject:
     group: int = 0
     overlay: int = 1
     camera: int = 0
+    #: グループ制御に動かされるか（AviUtl2 の見出しの ``group.control`` 外した物だけ 0 と書く）
+    group_target: bool = True
     entries: tuple[ExoEntry, ...] = ()
     #: ファイルが区間を書いていたか エイリアスは書かないことがある
     span_given: bool = True
@@ -409,6 +411,7 @@ def build_objects(
                 group=_as_int(header.get("group"), 0),
                 overlay=_as_int(header.get("overlay"), 1),
                 camera=_as_int(header.get("camera"), 0),
+                group_target=_as_int(header.get("group.control"), 1) != 0,
                 entries=entries,
                 span_given=bool(header.keys() & {"frame", "start", "end", "length"}),
             )

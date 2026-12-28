@@ -709,10 +709,10 @@ class TestObjectBaking:
         assert tally.stopped == 1
         assert any("縦横比が動く" in line for line in report.lines())
 
-    @pytest.mark.parametrize(("room", "kept"), [(60, True), (59, False)])
-    def test_a_partial_filter_counts_only_its_position(self, room: int, kept: bool) -> None:
-        # サイズ と ぼかし は先頭の値だけを使う 捨てる点まで数えると、X の 60 点が入る枠でも
-        # X が止まる 止めて写し直したときも、大きさとぼかしの動きを捨てた記録は残す
+    @pytest.mark.parametrize(("room", "kept"), [(240, True), (239, False)])
+    def test_a_partial_filter_counts_the_points_it_leaves(self, room: int, kept: bool) -> None:
+        # サイズ と ぼかし は幅・高さ・なじませ幅へ組み直す 残るのは X と合わせて 60 点が 4 つ
+        # 読んだ点まで数えると入る枠でも止まり、組み直した点を数えないと枠を越えて残る
         body = (
             "[Object]\nframe=0,59\n[Object.0]\neffect.name=部分フィルタ\n"
             "X=-300,300,反復移動,0|15\nY=0\nサイズ=0,100,反復移動,0|15\n縦横比=0\n"
@@ -723,8 +723,11 @@ class TestObjectBaking:
         (region,) = (effect for effect in item.clip.effects if effect.kind == "partial_filter")
         assert len(_animated(region.params["center_x"]).keyframes) == (60 if kept else 0)
         assert tally.stopped == (0 if kept else 1)
-        assert "部分フィルタの大きさが動く（最初の値で止める）" in report.missing
-        assert "部分フィルタのぼかしが動く（最初の値で止める）" in report.missing
+        assert len(_animated(region.params["region_width"]).keyframes) == (60 if kept else 0)
+        assert len(_animated(region.params["feather"]).keyframes) == (60 if kept else 0)
+        # 止めて写し直したときも、範囲の動きを捨てた記録は残す
+        held = "部分フィルタの範囲が動く（焼く点が多すぎるので最初の値で止める）"
+        assert (held in report.missing) == (not kept)
 
     @pytest.mark.parametrize(("room", "kept"), [(3, True), (2, False)])
     def test_particle_values_held_at_their_first_value_are_not_counted(
