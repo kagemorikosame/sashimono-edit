@@ -1118,6 +1118,11 @@ def _spun(
     else:
         length = math.sqrt(own * own + other * other)
         origin_angle = crt.atan2(own, -other)
+    if not math.isfinite(length):
+        # 差は有限でも二乗だけがあふれると半径が無限になり、動きが全部捨てられる そのときだけ
+        # あふれない hypot で求める 端数がそろうのは二乗があふれない値だけで足りる（AviUtl2 の
+        # 位置は ±100000 で止まる） AviUtl1 の位置は止めないので届く（PR #670 の CodeRabbit の指摘）
+        length = math.hypot(own, other)
 
     def spin_value(progress: float, degrees: float) -> float:
         turn = math.pi * progress * degrees / 180.0

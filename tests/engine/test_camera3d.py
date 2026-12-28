@@ -337,3 +337,28 @@ def test_a_very_narrow_aviutl2_camera_keeps_a_depth_range(fov: float) -> None:
     assert view.near < FAR
     matrix = view.clip_matrix()
     assert np.isfinite(matrix).all()
+
+
+def test_an_aviutl2_camera_beyond_single_precision_keeps_a_direction() -> None:
+    # 壊れると、単精度に入らない位置（.exo の 40 桁の値）で向きが無限になり、画素の座標が
+    # 数でなくなる
+    # （PR #670 の CodeRabbit の指摘） 単精度の上限へ寄せると、位置と目標が重なって向きを失う
+    view = replace(_aviutl((0.0, 0.0, -1e39)), target=(0.0, 0.0, -2e39))
+    assert np.isfinite(view.basis()).all()
+    assert view.basis()[2] == pytest.approx((0.0, 0.0, -1.0))
+
+
+@pytest.mark.parametrize(("fov", "ahead"), [(0.01, 10.0), (0.01, -5.0), (60.0, 0.5), (0.0, 30.0)])
+def test_a_shot_is_put_back_where_the_scene_can_draw_it(fov: float, ahead: float) -> None:
+    # 壊れると、近い面をまたいで撮った立体の絵を戻すとき、視野角がとても狭いと画面までの距離が
+    # 遠い側の限りを越え、撮った絵が丸ごと消える（PR #670 の CodeRabbit の指摘）
+    view = replace(_aviutl((0.0, 0.0, -1000.0)), fov=fov)
+    depth = view.shot_depth(ahead)
+    assert view.near < depth < FAR
+
+
+def test_a_made_camera_puts_a_shot_back_as_before() -> None:
+    # 壊れると、作った作品で撮った物を戻す奥行きが変わり、ほかの板との前後が入れ替わる
+    view = _camera()
+    assert view.shot_depth(300.0) == 300.0
+    assert view.shot_depth(0.5) == view.focal

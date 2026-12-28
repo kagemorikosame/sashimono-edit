@@ -292,6 +292,19 @@ class TestSpinAndTurn:
         )
         assert all(math.isfinite(float(value.at(frame))) for frame in (0, 1))
 
+    @pytest.mark.parametrize("axis", [0, 1])
+    def test_a_spin_whose_radius_squared_overflows_still_moves(self, axis: int) -> None:
+        # 壊れると、差は有限でも二乗だけがあふれて半径が無限になり、動きが全部捨てられて止まる
+        # （PR #670 の CodeRabbit の指摘 AviUtl1 の位置は範囲で止めないので届く）
+        line = "0," + "1" + "0" * 155 + ",回転,0|90"
+        group = (line, line, "0")
+        value = animated_value(
+            group[axis], points=(0, 1), log=CompatibilityReport(), label="", group=group, axis=axis
+        )
+        assert value.is_animated
+        assert all(math.isfinite(float(value.at(frame))) for frame in (0, 1))
+        assert float(value.at(0)) == pytest.approx(0.0, abs=1e141)
+
     def test_spin_values_keep_their_bits(self) -> None:
         # 壊れると、長さと始めの角を外へ出したときに端数のビットが変わり、AviUtl2 と違う向きを写す
         group = ("0,100,回転,0|360", "0,50,回転,0|360", "0")

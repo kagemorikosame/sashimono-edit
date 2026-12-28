@@ -114,11 +114,18 @@ class CameraView:
         重なったときと同じ奥を写した（#664 の r10 sx_10_110 など 7 本） 単精度の 10 の刻みは
         1e-6 ほどで、端数は丸めで消える
         """
-        if self.manner == "aviutl":
-            eye = np.asarray(self.eye, dtype=np.float32).astype(np.float64)
-            target = np.asarray(self.target, dtype=np.float32).astype(np.float64)
-            return target - eye
-        return np.asarray(self.target, dtype=np.float64) - np.asarray(self.eye, dtype=np.float64)
+        exact = np.asarray(self.target, dtype=np.float64) - np.asarray(self.eye, dtype=np.float64)
+        if self.manner != "aviutl":
+            return exact
+        bounds = float(np.finfo(np.float32).max)
+        if any(abs(value) > bounds for value in (*self.eye, *self.target)):
+            # 単精度に入らない位置（.exo の 40 桁の値）は無限になり、向きと画素の座標が数でなく
+            # なる そのときは倍精度のまま引く 上限へ寄せると位置と目標が重なり、向きを失う
+            # （PR #670 の CodeRabbit の指摘 AviUtl2 の位置は ±100000 で止まるので届かない）
+            return exact
+        eye = np.asarray(self.eye, dtype=np.float32).astype(np.float64)
+        target = np.asarray(self.target, dtype=np.float32).astype(np.float64)
+        return target - eye
 
     @property
     def near(self) -> float:
@@ -132,6 +139,22 @@ class CameraView:
             # 限りをそれより先へ置けば、届く物はどれも写らず、AviUtl2 で写る物も変わらない
             return min(near, _AVIUTL_FARTHEST_NEAR)
         return NEAR
+
+    def shot_depth(self, ahead: float) -> float:
+        """撮り終えた絵を戻す板の奥行き ``ahead`` は撮った物の中心の奥行き
+
+        カメラの後ろや近すぎる所は画面の面の距離に置く（写り方は同じ 前後だけが変わる）
+        近い側の限り（AviUtl2 と同じ効き方は画面までの距離の 1/20）より手前に置くと切れる
+        視野角がとても狭いと画面の面が遠い側の限りを越え、絵が丸ごと消えるので、その時は
+        近い側と遠い側の間に置く（PR #670 の CodeRabbit の指摘）
+        """
+        near = self.near
+        if ahead > near:
+            return ahead
+        focal = self.focal
+        if focal < FAR:
+            return focal
+        return (near + FAR) / 2.0
 
     @property
     def focal(self) -> float:
