@@ -49,6 +49,9 @@ FAR = 1_000_000.0
 #: 90 度で 8.9 と 9.0 どれも距離の 1/20 の前後） 遠い側は ±10 万の端から端の斜め（約 35 万）
 #: でも写ったので、:data:`FAR` のままでよい
 _AVIUTL_NEAR = 1.0 / 20.0
+#: AviUtl2 と同じ効き方の近い側の限りの上限 止まる範囲の端から端の斜め（約 35 万）より先で、
+#: :data:`FAR` より手前
+_AVIUTL_FARTHEST_NEAR = FAR / 2.0
 
 #: 目標サイズ固定視野角で狭められる下限（度） 0 にすると距離が無限になる
 _NARROWEST = 0.1
@@ -123,7 +126,11 @@ class CameraView:
         if self.manner == "aviutl":
             # 丸めの分だけ手前へ寄せる 視野角 90 は tan の端数で限りが 9 の 2e-15 先になり、
             # AviUtl2 が写したちょうど 9 の物を消す
-            return max(NEAR, self.focal * _AVIUTL_NEAR * (1.0 - 1e-9))
+            near = max(NEAR, self.focal * _AVIUTL_NEAR * (1.0 - 1e-9))
+            # 視野角がとても狭いと遠い側の限りを越え、奥行きの区間が裏返る（PR #670 の CodeRabbit
+            # の指摘） AviUtl2 の位置は ±100000 で止まるので、カメラから届く物は遠くても約 35 万
+            # 限りをそれより先へ置けば、届く物はどれも写らず、AviUtl2 で写る物も変わらない
+            return min(near, _AVIUTL_FARTHEST_NEAR)
         return NEAR
 
     @property
@@ -249,9 +256,11 @@ def _orbit(view: CameraView, params: Mapping[str, ParamValue], frame: int) -> Ca
     length = float(np.linalg.norm(offset))
     if length < 1e-9:
         return view
-    if offset[0] == 0.0 and offset[2] == 0.0 and vertical == 0.0:
+    if view.manner == "aviutl" and offset[0] == 0.0 and offset[2] == 0.0 and vertical == 0.0:
         # 真上か真下から横にだけ回すときは、縦の軸の上から動かさない 経度と緯度を通すと
         # cos(90 度) の端数で横へずれ、AviUtl2 が何も描かない真上のコマ（#664 の k06 k07）を描く
+        # 標準の効き方は端数に残る経度が次の目標中心回転へ効くので、今までどおり経度を通す
+        # （PR #670 の CodeRabbit の指摘）
         length = max(1.0, length + _number(params, "distance", frame, 0.0))
         eye = target + offset * (length / float(np.linalg.norm(offset)))
         return replace(view, eye=(float(eye[0]), float(eye[1]), float(eye[2])))

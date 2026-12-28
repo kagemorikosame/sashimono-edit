@@ -1865,7 +1865,13 @@ def _aviutl2_rounded(line: str | None, *, position: bool = False) -> str | None:
         # 偶数への丸め（Python の round）にすると 0.025 が 0.02 になり、AviUtl2 の 0.03 と食い違う
         if position:
             number = max(-_POSITION_LIMIT, min(_POSITION_LIMIT, number))
-        parts[index] = str(number.quantize(_DRAWN_STEP, rounding=ROUND_HALF_UP))
+        try:
+            parts[index] = str(number.quantize(_DRAWN_STEP, rounding=ROUND_HALF_UP))
+        except InvalidOperation:
+            # 桁が多すぎて 2 桁へ丸められない値は書いたまま渡す 移動方法を読む所が数でない値を
+            # 記録して既定の値で読む ここで止めると作品全体が読めない
+            # （PR #670 の CodeRabbit の指摘）
+            continue
     return ",".join(parts)
 
 

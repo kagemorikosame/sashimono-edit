@@ -264,6 +264,47 @@ class TestSpinAndTurn:
         assert (value > 0) - (value < 0) == sign
         assert abs(value) < 1e-9
 
+    @pytest.mark.parametrize("axis", [0, 1, 2])
+    def test_a_one_frame_spin_reads_on_every_axis(self, axis: int) -> None:
+        # 壊れると、1 コマの素材の 回転 で組の Z が同じフレームのキーを 2 つ返し、.aup2 の読み込み
+        # 全体が例外で止まる（PR #670 の CodeRabbit の指摘）
+        group = ("0,100,回転,0|360", "0,50,回転,0|360", "200,500,回転,0|360")
+        value = animated_value(
+            group[axis], points=(5, 5), log=CompatibilityReport(), label="", group=group, axis=axis
+        )
+        # X と Y は回す前の値（端数ごと） 組の Z は 0
+        expected = [0.0, -7.105427357601002e-15, 0.0][axis]
+        assert float(value.at(0)) == expected
+
+    def test_a_spin_with_points_in_reverse_is_noted(self) -> None:
+        # 壊れると、逆順の中間点で組の Z が区間の確かめを通らずに点を返す
+        group = ("0,100,回転,0|360", "0,50,回転,0|360", "200,500,回転,0|360")
+        report = CompatibilityReport()
+        value = animated_value(group[2], points=(5, 3), log=report, label="Z", group=group, axis=2)
+        assert float(value.at(0)) == pytest.approx(200.0)
+        assert any("設定値" in line for line in report.lines())
+
+    def test_a_huge_spin_angle_does_not_stop_the_reading(self) -> None:
+        # 壊れると、π と進みと度を掛けた途中が無限になり、三角関数の例外で読み込みが止まる
+        # （PR #670 の CodeRabbit の指摘 前の math.radians は有限で返した）
+        value = animated_value(
+            "0,100,回転,0|1e308", points=(0, 1), log=CompatibilityReport(), label="X"
+        )
+        assert all(math.isfinite(float(value.at(frame))) for frame in (0, 1))
+
+    def test_spin_values_keep_their_bits(self) -> None:
+        # 壊れると、長さと始めの角を外へ出したときに端数のビットが変わり、AviUtl2 と違う向きを写す
+        group = ("0,100,回転,0|360", "0,50,回転,0|360", "0")
+        x = animated_value(
+            group[0], points=(0, 30), log=CompatibilityReport(), label="X", group=group, axis=0
+        )
+        y = animated_value(
+            group[1], points=(0, 30), log=CompatibilityReport(), label="Y", group=group, axis=1
+        )
+        assert float(x.at(0)) == 0.0
+        assert float(x.at(7)) == 139.27324844164832
+        assert float(y.at(7)) == -54.678612700209996
+
     def test_turned_positions_go_the_short_way_round(self) -> None:
         # 直線移動(回転) は X Y Z を角度の組と見て短い向きで回す X は -120 から ±180 をまたいで 120
         params, _ = _transform(

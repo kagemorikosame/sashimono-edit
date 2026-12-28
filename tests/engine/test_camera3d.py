@@ -14,7 +14,7 @@ import pytest
 from sashimono.core.model import AnimatedValue, Effect
 from sashimono.effects import registry
 from sashimono.effects.sources import CAMERA
-from sashimono.engine.camera3d import CameraView, camera_view, flat_effects, plane_pose
+from sashimono.engine.camera3d import FAR, CameraView, camera_view, flat_effects, plane_pose
 from sashimono.engine.gpu.projection import CAMERA_DISTANCE
 
 _SIZE = (640, 360)
@@ -311,3 +311,29 @@ def test_aviutl2_aims_with_single_precision(eye_x: float, target_x: float, ahead
     view = replace(_aviutl((eye_x, 0.0, 0.0)), target=(target_x, 0.0, 0.0))
     forward = view.basis()[2]
     assert bool(abs(forward[2] - 1.0) < 1e-12) is ahead
+
+
+def test_turning_a_made_camera_above_the_target_keeps_its_old_look() -> None:
+    # 壊れると、作った作品の真上のカメラを目標中心回転で 2 度回したときの行き先が変わる
+    # （前は横に回した経度が次の回転へ残った PR #670 の CodeRabbit の指摘）
+    from sashimono.effects.space import ORBIT
+
+    definition = registry.get(ORBIT)
+    assert definition is not None
+    params = dict(CAMERA.create().params)
+    params.update(pos_y=AnimatedValue(-100.0), pos_z=AnimatedValue(0.0))
+    first = definition.create(horizontal=90.0, vertical=0.0, distance=0.0)
+    second = definition.create(horizontal=0.0, vertical=45.0, distance=0.0)
+    view = camera_view(params, 0, _SIZE, (first, second))
+    assert view.eye == pytest.approx((-70.71, 70.71, 0.0), abs=0.01)
+
+
+@pytest.mark.parametrize("fov", [0.01, 1e-6])
+def test_a_very_narrow_aviutl2_camera_keeps_a_depth_range(fov: float) -> None:
+    # 壊れると、視野角がとても狭いと近い側の限りが遠い側の限りを越え、奥行きの区間が裏返って
+    # 何も写らない（PR #670 の CodeRabbit の指摘） AviUtl2 の位置は ±100000 で止まるので、
+    # カメラから届く物は遠くても約 35 万 それより先に近い側の限りを置いても写る物は変わらない
+    view = replace(_aviutl((0.0, 0.0, -1000.0)), fov=fov, height=4320.0)
+    assert view.near < FAR
+    matrix = view.clip_matrix()
+    assert np.isfinite(matrix).all()

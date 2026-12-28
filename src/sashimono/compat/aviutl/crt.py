@@ -137,5 +137,6 @@ def atan2(y: float, x: float) -> float:
         if math.copysign(1.0, x) < 0.0:
             angle = _pi(_DIGITS + 10) - angle
         if math.copysign(1.0, y) < 0.0:
-            angle = -angle
+            # 単項の - は 0 の符号を落とし、-0 の角が +0 になる（PR #670 の CodeRabbit の指摘）
+            angle = angle.copy_negate()
         return float(angle)

@@ -1076,35 +1076,60 @@ def _spun(
     if partner is not None and partner.method == _SPIN and len(partner.values) > 1:
         other = partner.values[0] - partner.values[1]
 
-    def spin_value(progress: float, degrees: float) -> float:
-        # 式の形は cos と sin で書いた上の 2 つと同じだが、差の長さと向きの角で回す 端数まで
-        # AviUtl2 にそろえるため 始めの値へ戻るコマ（回す前と 1 周した所）は、cos と sin の形
-        # ではちょうど始めの値になるのに、AviUtl2 では長さの丸めの分だけ外れる（X を 0 から 100
-        # は負へ、3 はちょうど 0 #664 の r10 の 54 本と r11 の 16 本が全部この形の符号と合った）
-        # カメラが目標の真上や目標そのものに来るコマは、この端数で向きが決まる
-        # 三角関数は OS の C ライブラリだと最後のビットが OS ごとに違い、端数の符号が変わる
-        # （#670 の CI で Linux だけ外れた） 平方根は IEEE で正しく丸めると決まっているので math で
-        turn = math.pi * progress * degrees / 180.0
-        if axis == 1:
-            # hypot は丸めが違い、端数がそろわない
-            length = math.sqrt(other * other + own * own)
-            return end - length * crt.cos(crt.atan2(other, -own) + turn)
-        length = math.sqrt(own * own + other * other)
-        return end + length * crt.sin(crt.atan2(own, -other) + turn)
-
     if not (math.isfinite(own) and math.isfinite(other)):
         # 値どうしの差が無限になると、点の値が数でなくなる（PR #647 の CodeRabbit の指摘）
         log.note_missing(f"AviUtl の回る動きの値が大きすぎる（先頭の値で止めた）: {label}")
         return None
-    if group is not None and axis >= 2:
+    if len(points) < 2 or any(b < a for a, b in itertools.pairwise(points)):
+        # 区間を確かめてから組の Z へ進む 先に Z を返すと、逆順の区間でも点を出してしまう
+        # （PR #670 の CodeRabbit の指摘）
+        log.note_missing(f"AviUtl の移動方法の設定値: {motion.method} {motion.extra}")
+        return None
+    third = group is not None and axis >= 2
+    if points[-1] == points[0]:
+        # 1 コマだけの物は回す前の値（AviUtl2 も端数の付いた始めの値で撮った #664 の f06）
+        # 組の Z の 2 点を返すと同じフレームのキーが重なり、読み込みが例外で止まる
+        # （PR #670 の CodeRabbit の指摘）
+        if third:
+            return [(0, 0.0)]
+    elif any(b == a for a, b in itertools.pairwise(points)):
+        log.note_missing(f"AviUtl の移動方法の設定値: {motion.method} {motion.extra}")
+        return None
+    if third:
         # 組の 3 番目は回らず 0 になる（Z軸回転 を 0 から 90 へ 回転 にしても 0 のままだった
         # m6rt06 始めの値が 0 でない物も 0 だった カメラ制御の Z -1024 から -500・標準描画の
         # Z 200 から 500 と -300 から 200 #592 の probe10 probe11）
         # 回るときの点の数で枠を確かめると、2 点しか出さない軸のせいでほかの動きまで止まる
         # ので、枠を見る前に返す（PR #647 の CodeRabbit の指摘）
         return [(0, 0.0), (points[-1] - points[0], 0.0)]
-    if len(points) >= 2 and points[-1] == points[0]:
-        # 1 コマだけの物は回す前の値（AviUtl2 も端数の付いた始めの値で撮った #664 の f06）
+
+    # 式の形は cos と sin で書いた上の 2 つと同じだが、差の長さと向きの角で回す 端数まで
+    # AviUtl2 にそろえるため 始めの値へ戻るコマ（回す前と 1 周した所）は、cos と sin の形
+    # ではちょうど始めの値になるのに、AviUtl2 では長さの丸めの分だけ外れる（X を 0 から 100
+    # は負へ、3 はちょうど 0 #664 の r10 の 54 本と r11 の 16 本が全部この形の符号と合った）
+    # カメラが目標の真上や目標そのものに来るコマは、この端数で向きが決まる
+    # 三角関数は OS の C ライブラリだと最後のビットが OS ごとに違い、端数の符号が変わる
+    # （#670 の CI で Linux だけ外れた） 平方根は IEEE で正しく丸めると決まっているので math で
+    # 長さと始めの角はコマによらないので 1 度だけ求める（多い桁の atan2 は重い）
+    if axis == 1:
+        # hypot は丸めが違い、端数がそろわない
+        length = math.sqrt(other * other + own * own)
+        origin_angle = crt.atan2(other, -own)
+    else:
+        length = math.sqrt(own * own + other * other)
+        origin_angle = crt.atan2(own, -other)
+
+    def spin_value(progress: float, degrees: float) -> float:
+        turn = math.pi * progress * degrees / 180.0
+        if not math.isfinite(turn):
+            # 設定値がとても大きいと、π を先に掛けた途中が無限になる そのときだけ度を先に
+            # 割る（いつもこの順にすると、測った端数のビットが変わる PR #670 の CodeRabbit の指摘）
+            turn = math.pi * (progress * degrees / 180.0)
+        if axis == 1:
+            return end - length * crt.cos(origin_angle + turn)
+        return end + length * crt.sin(origin_angle + turn)
+
+    if points[-1] == points[0]:
         return [(0, spin_value(0.0, 0.0))]
     degrees = _spin_degrees(motion, points)
     if degrees is None:

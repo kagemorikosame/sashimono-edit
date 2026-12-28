@@ -61,3 +61,9 @@ def test_values_that_are_not_numbers_behave_like_math() -> None:
     with pytest.raises(ValueError):
         crt.sin(math.inf)
     assert math.copysign(1.0, crt.sin(-0.0)) < 0.0
+
+
+@pytest.mark.parametrize(("y", "x"), [(-0.0, 1.0), (0.0, 1.0), (-0.0, 0.0), (-1e-300, 1.0)])
+def test_atan2_keeps_the_sign_of_zero(y: float, x: float) -> None:
+    # 壊れると、-0 の角が +0 になり、math.atan2 と符号が食い違う（PR #670 の CodeRabbit の指摘）
+    assert math.copysign(1.0, crt.atan2(y, x)) == math.copysign(1.0, math.atan2(y, x))

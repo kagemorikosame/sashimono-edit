@@ -599,3 +599,15 @@ def test_positions_are_read_like_aviutl2(tmp_path: Path, written: str, read: flo
     assert _number(camera.source.params["pos_x"]) == read
     shot = next(clip for clip in _clips(project) if not clip.is_camera)
     assert _number(_transform(shot)["pos_z"]) == read
+
+
+def test_a_value_too_long_to_round_is_noted_and_the_rest_reads(tmp_path: Path) -> None:
+    # 壊れると、桁が多すぎて 2 桁へ丸められない値 1 つで、.aup2 の読み込み全体が例外で止まる
+    # （PR #670 の CodeRabbit の指摘 前は数でない値として記録し、既定の値で残りを読んだ）
+    text = (
+        HEAD
+        + _camera_object(0)
+        + _text_object(1, layer=1).replace("Z軸回転=0.00", "Z軸回転=" + "9" * 310)
+    )
+    project = place(text, project_with(LayerMode.MIXED), tmp_path)
+    assert any(not clip.is_camera for clip in _clips(project))
