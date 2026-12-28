@@ -358,6 +358,83 @@ class TestTransparentSurroundings:
         assert image[CENTRE, CENTRE + 60, 1] == pytest.approx(89, abs=25)
 
 
+class TestColourShiftOverOne:
+    """色ずれの B の組は 1 を越える色を出し、合成がそれを受け取る（#648）
+
+    見本は f5cs22_over（灰 128 の板の上の白い四角 ずれ幅 20 角度 90）と f5cs21・f5cs20
+    赤を右へ、緑を左へ 20 画素ずらすので、四角の左の縁の外 20 画素は緑だけ（不透明度 1/3）、
+    内 20 画素は緑と青（2/3）になる
+    """
+
+    LEFT = CENTRE - 100
+
+    def test_the_b_pair_lights_up_over_grey(self, draw: Callable[..., np.ndarray]) -> None:
+        # AviUtl2 は緑だけの所を (85, 255, 85)、緑と青の所を (43, 255, 255) に描いた
+        # 前は合成で色を 1 に切り、(85, 170, 85) と (43, 213, 213) に沈んでいた
+        effect, _ = _mapped("色ずれ", SHIFT, 色ずれの種類="赤緑B", ずれ幅="20.0")
+        image = draw(_square(200), (effect,), below=GREY_PLATE)
+        assert tuple(image[CENTRE, self.LEFT - 10]) == pytest.approx((85, 255, 85), abs=3)
+        assert tuple(image[CENTRE, self.LEFT + 10]) == pytest.approx((43, 255, 255), abs=3)
+
+    def test_the_b_pair_stops_at_its_opacity_over_black(
+        self, draw: Callable[..., np.ndarray]
+    ) -> None:
+        # 透明な所では色が 1 で止まり、不透明度の分だけ光る（AviUtl2 で 85 と 170）
+        # 越えた分を透明な所に溜めると、黒の上で 255 まで明るく飛ぶ
+        effect, _ = _mapped("色ずれ", SHIFT, 色ずれの種類="赤緑B", ずれ幅="20.0")
+        image = draw(_square(200), (effect,))
+        assert tuple(image[CENTRE, self.LEFT - 10]) == pytest.approx((0, 85, 0), abs=3)
+        assert tuple(image[CENTRE, self.LEFT + 10]) == pytest.approx((0, 170, 170), abs=3)
+
+    def test_the_a_pair_over_grey_is_unchanged(self, draw: Callable[..., np.ndarray]) -> None:
+        # A は色が 1 を越えないので、前と同じふつうの重ね方で描く（AviUtl2 も同じ値）
+        effect, _ = _mapped("色ずれ", SHIFT, ずれ幅="20.0")
+        image = draw(_square(200), (effect,), below=GREY_PLATE)
+        assert tuple(image[CENTRE, self.LEFT - 10]) == pytest.approx((85, 170, 85), abs=3)
+
+    def test_the_b_pair_keeps_coloured_amounts(self, draw: Callable[..., np.ndarray]) -> None:
+        # 色の量は sRGB の値で数える 緑 128 の 3 倍が 1 で止まり 85 になる（f5cs21 の升も AviUtl2 で
+        # 85） リニアで数えると 70 に沈む
+        effect, _ = _mapped("色ずれ", SHIFT, 色ずれの種類="赤緑B", ずれ幅="20.0")
+        image = draw(_square(200, (0.0, 0.5, 0.0, 1.0)), (effect,))
+        assert image[CENTRE, self.LEFT - 10, 1] == pytest.approx(85, abs=3)
+
+    @pytest.mark.parametrize(
+        ("pair", "manner", "blend", "expected"),
+        [
+            ("rg_b", "aviutl", "normal", "over_unit"),
+            ("gb_b", "aviutl", "normal", "over_unit"),
+            ("rg_a", "aviutl", "normal", "normal"),
+            ("rg_b", "native", "normal", "normal"),
+            ("rg_b", "aviutl", "add", "add"),
+        ],
+    )
+    def test_only_the_b_pair_takes_the_slower_way(
+        self, pair: str, manner: str, blend: str, expected: str
+    ) -> None:
+        # 下の絵を写す重ね方は遅いので、1 を越える色を出す物だけが通る
+        from sashimono.engine.render.renderer import _blend_of
+
+        effect, _ = _mapped("色ずれ", SHIFT)
+        effect = Effect(kind=effect.kind, params={**effect.params, "pair": pair, "manner": manner})
+        clip = Clip(
+            timeline_start=0,
+            duration=10,
+            source=_square(10),
+            effects=(effect,),
+            blend_mode=blend,
+        )
+        assert _blend_of(clip) == expected
+        hidden = Clip(
+            timeline_start=0,
+            duration=10,
+            source=_square(10),
+            effects=(Effect(kind=effect.kind, params=effect.params, enabled=False),),
+            blend_mode=blend,
+        )
+        assert _blend_of(hidden) == blend
+
+
 class TestHiddenAndOutOfRange:
     def test_the_light_ignores_a_hidden_light_only(self, draw: Callable[..., np.ndarray]) -> None:
         # グローで 光成分のみ を入れてから発光へ切り替えると欄は隠れる 残った値で元の絵を

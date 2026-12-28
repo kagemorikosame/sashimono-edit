@@ -174,6 +174,22 @@ class EffectDefinition:
         default=None, compare=False
     )
 
+    #: 今の値で、straight の色が 1 を越える絵を出すかを返す（#648） 無ければいつも偽
+    #:
+    #: 真のとき、エンジンは通常の重ね方を
+    #: :attr:`~sashimono.engine.gpu.compositor.BlendMode.OVER_UNIT` に替えて描く
+    #: 不透明度より多い色の量を下の絵へ足し、不透明度で止める（AviUtl2 の色ずれの B の組）
+    #: GL の係数の重ね方は 1 を越えた分を合成の前に切るか、切らずに透明な所へ溜めて
+    #: 黒の上で明るく出すかのどちらかになる 越えない物は今の重ね方のまま描く
+    #: （下の絵を写す分だけ遅くなるので、越える物だけに立てる）
+    exceeds_unit: Callable[[Mapping[str, ParamValue]], bool] | None = field(
+        default=None, compare=False, kw_only=True
+    )
+
+    def exceeds_unit_with(self, params: Mapping[str, ParamValue]) -> bool:
+        """``params`` のときに 1 を越える色を出すか :attr:`exceeds_unit` が無ければ偽"""
+        return self.exceeds_unit is not None and self.exceeds_unit(params)
+
     def unused_names(self, params: Mapping[str, ParamValue]) -> frozenset[str]:
         """``params`` のときに設定パネルへ出さない項目 :attr:`unused` が無ければ空"""
         return self.unused(params) if self.unused is not None else frozenset()

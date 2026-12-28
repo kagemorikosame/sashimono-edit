@@ -850,6 +850,25 @@ def _keeps_shape(effects: tuple[Effect, ...]) -> bool:
     return True
 
 
+def _blend_of(clip: Clip) -> str:
+    """クリップを重ねる合成 通常の重ね方で 1 を越える色を出すエフェクトを持てば
+    :attr:`BlendMode.OVER_UNIT` に替える（#648）
+
+    係数の重ね方は 1 を越えた色を合成の前に切り、AviUtl2 の色ずれの B の組が灰の上で暗く
+    沈む 越える物を持たないクリップは今の重ね方のまま（下の絵を写さないので速い） 通常
+    以外の合成は越えた分の混ぜ方が決まっていないので、今の切る道のまま描く
+    """
+    if clip.blend_mode != BlendMode.NORMAL:
+        return clip.blend_mode
+    for effect in clip.effects:
+        if not effect.enabled:
+            continue
+        definition = registry.get(effect.kind)
+        if definition is not None and definition.exceeds_unit_with(effect.params):
+            return BlendMode.OVER_UNIT
+    return clip.blend_mode
+
+
 def _extent(
     corners: tuple[tuple[float, float], ...] | None, target: Compositor
 ) -> tuple[float, float, float, float] | None:
@@ -1883,7 +1902,7 @@ class FrameRenderer:
             # エフェクトが無ければ中間バッファを通さない 全画面のパスが 1 回
             # 増えるだけで、エフェクト無しのクリップでも再生の余裕が削られる
             self._compositor.draw(
-                texture, placement=placement, opacity=opacity, blend=clip.blend_mode
+                texture, placement=placement, opacity=opacity, blend=_blend_of(clip)
             )
             return
 
@@ -1927,7 +1946,7 @@ class FrameRenderer:
             Placement(0.0, 0.0, float(self._compositor.width), float(self._compositor.height)),
             opacity=opacity,
             flip=False,
-            blend=clip.blend_mode,
+            blend=_blend_of(clip),
         )
 
     def _draw_scripted_scenery(
@@ -2028,7 +2047,7 @@ class FrameRenderer:
             ),
             opacity=opacity,
             flip=False,
-            blend=clip.blend_mode,
+            blend=_blend_of(clip),
         )
 
     def _spill_limit(self) -> int:
@@ -2364,7 +2383,7 @@ class FrameRenderer:
         )
         self._see_object(clip, image, placed)
         if not self._effects.has_work(gpu_effects):
-            self._compositor.draw(texture, placement=placed, opacity=opacity, blend=clip.blend_mode)
+            self._compositor.draw(texture, placement=placed, opacity=opacity, blend=_blend_of(clip))
             return
         self._effects.resize(texture.width, texture.height)
         try:
@@ -2383,7 +2402,7 @@ class FrameRenderer:
             )
             self._see_grown(clip, self._effects, placed.left, placed.top)
             self._compositor.draw_handle(
-                result.color, placed, opacity=opacity, flip=False, blend=clip.blend_mode
+                result.color, placed, opacity=opacity, flip=False, blend=_blend_of(clip)
             )
         finally:
             self._effects.resize(screen_width, screen_height)
@@ -3132,7 +3151,7 @@ class FrameRenderer:
                 full,
                 opacity=opacity,
                 flip=False,
-                blend=clip.blend_mode,
+                blend=_blend_of(clip),
                 premultiplied=True,
             )
             return
@@ -3146,7 +3165,7 @@ class FrameRenderer:
             premultiplied=True,
             following=self._following(clip),
         )
-        outer.draw_handle(result.color, full, opacity=opacity, flip=False, blend=clip.blend_mode)
+        outer.draw_handle(result.color, full, opacity=opacity, flip=False, blend=_blend_of(clip))
 
     def _draw_framebuffer(
         self,
@@ -3239,7 +3258,7 @@ class FrameRenderer:
                 Placement(0.0, 0.0, float(width), float(height)),
                 opacity=clip.opacity.at(local_frame),
                 flip=False,
-                blend=clip.blend_mode,
+                blend=_blend_of(clip),
                 # エフェクトを通した結果はストレートアルファ 写しただけなら事前乗算のまま
                 premultiplied=source is self._grab,
             )
@@ -3346,7 +3365,7 @@ class FrameRenderer:
                 full,
                 opacity=opacity,
                 flip=False,
-                blend=clip.blend_mode,
+                blend=_blend_of(clip),
                 premultiplied=True,
             )
             return
@@ -3361,7 +3380,7 @@ class FrameRenderer:
             following=self._following(clip),
         )
         self._compositor.draw_handle(
-            result.color, full, opacity=opacity, flip=False, blend=clip.blend_mode
+            result.color, full, opacity=opacity, flip=False, blend=_blend_of(clip)
         )
 
     def _draw_filter(
@@ -3604,7 +3623,7 @@ class FrameRenderer:
                     local_frame,
                     rate,
                     alpha,
-                    clip.blend_mode,
+                    _blend_of(clip),
                     clip.duration,
                     _content_box(call.image) if combined else None,
                 )
@@ -3629,7 +3648,7 @@ class FrameRenderer:
                     local_frame,
                     rate,
                     alpha,
-                    clip.blend_mode,
+                    _blend_of(clip),
                     clip.duration,
                     _content_box(call.image) if combined else None,
                 )
@@ -3651,7 +3670,7 @@ class FrameRenderer:
                     texture,
                     placement=placement,
                     opacity=opacity * call.alpha,
-                    blend=clip.blend_mode,
+                    blend=_blend_of(clip),
                     matrix=matrix,
                 )
                 continue
@@ -3672,7 +3691,7 @@ class FrameRenderer:
                 Placement(0.0, 0.0, float(self._compositor.width), float(self._compositor.height)),
                 opacity=opacity * call.alpha,
                 flip=False,
-                blend=clip.blend_mode,
+                blend=_blend_of(clip),
                 matrix=matrix,
             )
 
@@ -3768,7 +3787,7 @@ class FrameRenderer:
             full,
             opacity=opacity * call.alpha,
             flip=False,
-            blend=clip.blend_mode,
+            blend=_blend_of(clip),
         )
 
     def _moved_corners(

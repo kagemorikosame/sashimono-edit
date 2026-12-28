@@ -154,6 +154,44 @@ class TestShaderBlends:
         assert _mix(gl_context, 100, 100, BlendMode.HARD_MIX) <= 1
 
 
+class TestOverUnit:
+    """1 を越える色を受け取る重ね方（#648）は、1 以下の色ならふつうの重ね方と同じ絵になる
+
+    1 を越える絵は素材からは作れないので、越えた分の効き方は色ずれの B の組を描く試験
+    （tests/compat/test_aviutl_glow_noise_shift.py）で見る
+    """
+
+    @staticmethod
+    def _draw(gl_context: OffscreenGLContext, blend: str, *, encoded: bool) -> np.ndarray:
+        rng = np.random.default_rng(648)
+        # 下も上も半透明の色の絵 透明な所・不透明な所・半端な所が混ざる
+        below = rng.integers(0, 256, (16, 16, 4), dtype=np.uint8)
+        above = rng.integers(0, 256, (16, 16, 4), dtype=np.uint8)
+        above[:4, :, 3] = 0
+        above[4:8, :, 3] = 255
+        with gl_context:
+            compositor = Compositor(16, 16, encoded=encoded)
+            base = Texture.from_array(below)
+            top = Texture.from_array(above)
+            compositor.begin()
+            compositor.draw(base)
+            compositor.draw(top, opacity=0.7, blend=blend)
+            result = compositor.read(straight=True)
+            compositor.release()
+            base.release()
+            top.release()
+        return result.astype(int)
+
+    @pytest.mark.parametrize("encoded", [False, True], ids=["linear", "srgb"])
+    def test_colours_up_to_one_look_the_same(
+        self, gl_context: OffscreenGLContext, encoded: bool
+    ) -> None:
+        # 下の絵を写して混ぜる道へ替えても、今の作品の見た目は変えない
+        normal = self._draw(gl_context, BlendMode.NORMAL, encoded=encoded)
+        over = self._draw(gl_context, BlendMode.OVER_UNIT, encoded=encoded)
+        assert np.abs(normal - over).max() <= 1
+
+
 class TestProjection:
     def test_nothing_moves_when_flat(self) -> None:
         # 平らな板の四隅が動くと、今までの見た目が変わる
