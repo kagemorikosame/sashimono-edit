@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import numpy as np
 import pytest
 
 from sashimono.compat.aviutl.aup2 import Aup2Project, parse_aup2
+from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import map_object, map_objects
 from sashimono.compat.aviutl.motion import bake_budget
 from sashimono.compat.aviutl.report import CompatibilityReport
@@ -242,6 +244,89 @@ class TestMonaural:
             right=0.0,
         )
         assert heard[15] == pytest.approx((0.0, 1.0))
+
+
+def _first_generation(
+    *objects: tuple[int, tuple[str, ...]],
+) -> tuple[list[MappedObject], list[str]]:
+    """AviUtl1 の .exo として読んだ物 ``(レイヤー, 要素)`` の並び"""
+    lines = ["[exedit]", "width=160", "height=90", "rate=30", "scale=1", "length=30"]
+    for number, (layer, blocks) in enumerate(objects):
+        lines += [f"[{number}]", "start=1", "end=30", f"layer={layer}"]
+        for index, block in enumerate(blocks):
+            lines += [f"[{number}.{index}]", f"_name={block}"]
+    exo = parse_exo("\n".join(lines) + "\n")
+    assert exo.generation == 1
+    report = CompatibilityReport()
+    return map_objects(exo, RATE, report=report), sorted(report.missing)
+
+
+class TestFirstGeneration:
+    """AviUtl1 の音とグループは測っていない AviUtl2 の決まりを当てると、今まで読めていた .exo の
+    音と絵が理由なく変わるので、前の読み方のままにする"""
+
+    @pytest.mark.parametrize(
+        ("ratio", "expected"), [("0", (1.0, 0.0)), ("50", (0.75, 0.25)), ("100", (0.5, 0.5))]
+    )
+    def test_the_ratio_still_means_the_amount(
+        self, ratio: str, expected: tuple[float, float]
+    ) -> None:
+        # AviUtl2 の決まり（0 は左 + 右）を当てると、0 のままの音まで両側から鳴り出す
+        sound = ("音声ファイル\nfile=a.wav", f"モノラル化\n比率={ratio}", "標準再生\n音量=100.0")
+        (item,), missing = _first_generation((1, sound))
+        assert not missing
+        assert _levels(item.clip, right=0.0)[15] == pytest.approx(expected)
+
+    def test_a_volume_over_the_limit_stays_one_effect(self) -> None:
+        # 足した 1 つで 400% を越えさせると、確かめていない大きさで鳴る
+        (item,), _ = _first_generation((1, ("音声ファイル\nfile=a.wav", "標準再生\n音量=500.0")))
+        assert [(e.kind, e.fixed) for e in item.clip.effects] == [("audio_volume", True)]
+        assert _levels(item.clip)[15, 0] == 4.0
+
+    def test_groups_are_read_one_by_one(self) -> None:
+        # 広げると、前は動かなかったレイヤーまで動く 音のグループは数えるだけで音を変えない
+        items, missing = _first_generation(
+            (1, (_picture_group(1),)),
+            (2, (_picture_group(1),)),
+            (3, (_group("50"),)),
+            (4, ("音声ファイル\nfile=a.wav", "標準再生\n音量=100.0")),
+        )
+        reaches = [i.clip.source.params[GROUP_LAYERS] for i in items[:2] if i.clip.source]
+        assert reaches == [1, 1]
+        assert missing == ["オブジェクト: グループ制御(音声)（音量・左右を既定から動かした物）"]
+        assert _levels(items[-1].clip)[15, 0] == 1.0
+
+    def test_a_moving_region_still_stops_at_its_first_value(self) -> None:
+        # 動かすと、前は止まっていた範囲が動き出す 止めたことは今までどおり数える
+        (item,), missing = _first_generation(
+            (1, ("部分フィルタ\nサイズ=100,200,直線移動,0\nマスクの種類=円", "単色化\n強さ=100"))
+        )
+        (region,) = (e for e in item.clip.effects if e.kind == "partial_filter")
+        width = region.params["region_width"]
+        assert isinstance(width, AnimatedValue) and not width.is_animated
+        assert width.static == 100.0
+        assert "部分フィルタの大きさが動く（最初の値で止める）" in missing
+
+
+class TestOwnSound:
+    """グループを使わない .aup2 でも、AviUtl2 と違って鳴っていた 3 つ（音は測った）"""
+
+    def test_a_scene_keeps_its_own_volume(self) -> None:
+        # 読み飛ばすと、シーンごと下げた BGM が元の大きさで鳴る
+        scene = ("シーン\nシーン=1", "映像再生\n音量=50\n左右=0")
+        (item,), _ = _items(parse_aup2(_text((0, FULL, scene))))
+        assert _levels(item.clip)[15, 0] == 0.5
+
+    def test_a_filter_on_a_movie_goes_to_its_sound(self) -> None:
+        """絵の側に残すと、絵と音を分けて置く方式で音量調整が鳴らない"""
+        movie = (
+            "動画ファイル\nファイル=C:\\素材\\動画.mp4\n音声付き=1",
+            "音量調整\n音量=50\n左右=0",
+            "映像再生\n音量=100\n左右=0",
+        )
+        (item,), _ = _items(parse_aup2(_text((0, FULL, movie))))
+        assert not [e for e in item.clip.effects if e.kind == "audio_volume"]
+        assert _levels(replace(item.clip, effects=item.audio_effects))[15, 0] == 0.5
 
 
 class TestAudioBuffer:
