@@ -37,6 +37,8 @@
     "exe の隣のスクリプトを移す…": "Move Scripts Next to exe…",
     "{changed}（測った音量 {lufs:.1f} LUFS）{notes}": "{changed} (measured loudness {lufs:.1f} LUFS){notes}",
     "{count} 件は消せなかったので残した": "{count} item(s) could not be deleted and were kept",
+    "（前に取り消す途中で残った物が {place} にある）": " (items left over from an earlier interrupted withdrawal are at {place})",
+    "（照らして消す途中で残った物を {places} に残した）": " (items left over from an interrupted checked removal were kept at {places})",
     "照らした後に替わって元の名前へ戻せなかった物を {places} に残した": "items that changed after being checked could not be put back and were kept at {places}",
     "{count} 件を素材一覧へ読み込んだ": "Imported {count} item(s) into the media list",
     "{count} 件を読み込んだ": "Imported {count} item(s)",

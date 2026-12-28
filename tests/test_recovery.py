@@ -1914,3 +1914,71 @@ class TestLeftoverShelters:
         done = discard_items(plan_prune(1, state), left=left)
         assert len(done) == 2
         assert left == [full] and (full / "x").read_bytes() == b"kept"
+
+    def test_discarding_looks_for_them_once_per_shelf(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、同じ棚の項目の数だけ棚を並べ直し、片付けが項目の数の 2 乗で重くなる
+        # （#667 の 2 回目の講評） 消すのは項目ごとに照らす
+        state = tmp_path / "state"
+        self._backups(state, 4)
+        plan = plan_prune(1, state)
+        assert len(plan) == 3
+        swept: list[Path] = []
+        plain = Folder.sweep_withdrawing
+
+        def counted(self: Folder) -> list[Path]:
+            swept.append(self.path)
+            return plain(self)
+
+        monkeypatch.setattr(Folder, "sweep_withdrawing", counted)
+        assert len(discard_items(plan)) == 3
+        assert len(swept) == 1
+
+    def test_one_that_was_not_removed_is_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、空の残りを消す所が断った時（排他の改名が使えない Linux と macOS）に、
+        # 残りを知らせずに黙る（#667 の 2 回目の講評）
+        state = tmp_path / "state"
+        made = self._backups(state, 2)
+        empty = _old_shelter(made[0].parent, ".sashimono-7a.withdrawing", None)
+        monkeypatch.setattr(Folder, "remove_empty", lambda *_: False)
+        failed: list[Path] = []
+        recovery.trim_backups(state.parent / "本編.sme", state, keep=1, failed=failed)
+        assert empty.is_dir() and failed == [empty]
+
+    def test_age_is_taken_from_the_opened_folder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、名前で見た古さと開いた物が別になりうる 名前で古く見えても、開いた物が
+        # 新しければ触らない（#667 の 2 回目の講評）
+        state = tmp_path / "state"
+        made = self._backups(state, 2)
+        fresh = made[0].parent / ".sashimono-8b.withdrawing"
+        fresh.mkdir()
+        plain = Folder.stat
+
+        def aged(self: Folder, name: str) -> NameStatus:
+            found = plain(self, name)
+            if name == fresh.name:
+                return found._replace(mtime_ns=0)
+            return found
+
+        monkeypatch.setattr(Folder, "stat", aged)
+        failed: list[Path] = []
+        recovery.trim_backups(state.parent / "本編.sme", state, keep=1, failed=failed)
+        assert fresh.is_dir() and failed == []
+
+    def test_a_name_left_by_removing_an_empty_folder_is_picked_up(self, tmp_path: Path) -> None:
+        # 壊れると、空のフォルダを消す所が照らす間の名前（``.emptied``）から戻せずに残した物を
+        # 次の整理でも拾わず、中身のある物が知らされないまま隠れる（#667 の 2 回目の講評）
+        state = tmp_path / "state"
+        made = self._backups(state, 2)
+        shelf = made[0].parent
+        empty = _old_shelter(shelf, ".sashimono-9c.emptied", None)
+        full = _old_shelter(shelf, ".sashimono-9d.emptied", b"kept")
+        failed: list[Path] = []
+        recovery.trim_backups(state.parent / "本編.sme", state, keep=1, failed=failed)
+        assert not empty.exists()
+        assert failed == [full] and (full / "x").read_bytes() == b"kept"

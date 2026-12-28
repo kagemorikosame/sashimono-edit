@@ -113,7 +113,11 @@ def _remember_placed(
     made.append(PlacedCopy(copy, folder, mark_of(written)))
 
 
-def withdraw_copies(made: list[PlacedCopy], left: list[Path] | None = None) -> list[Path]:
+def withdraw_copies(
+    made: list[PlacedCopy],
+    left: list[Path] | None = None,
+    leftovers: list[Path] | None = None,
+) -> list[Path]:
     """この保存で新しく作った写し（``made``）を取り消す 消した物を返す
 
     本体の確かめ（許した後に書く先やフォルダが替わった）で保存を断った時に呼ぶ 断った保存の写しを
@@ -124,6 +128,9 @@ def withdraw_copies(made: list[PlacedCopy], left: list[Path] | None = None) -> l
     照らした後に名前が替わり、替わった物を元の名前へ戻せずに仮のフォルダへ残した時は、残した
     場所を ``left`` へ足す 呼ぶ側は断りの文に添える 元の名前に今ある物は写しではないので、
     写しとして案内しない（#667 の CodeRabbit の指摘）
+    前に照らして消す途中で落ちて残った仮のフォルダ（:meth:`Folder.sweep_withdrawing`）の場所は
+    ``leftovers`` へ分けて足す ``left`` に混ぜると、今回の写しを消せずに元の名前へ残した時も
+    呼ぶ側が写しの案内を抑え、今ある写しの場所が知らされない（2 回目の講評）
     """
     gone: list[Path] = []
     for placed in made:
@@ -132,8 +139,9 @@ def withdraw_copies(made: list[PlacedCopy], left: list[Path] | None = None) -> l
                 if held.identity() != placed.folder:
                     continue
                 # 前に照らして消す途中で落ちて残った物があれば、場所を断りの文へ渡す（#667）
-                if left is not None:
-                    left.extend(path for path in held.sweep_withdrawing() if path not in left)
+                if leftovers is not None:
+                    found = held.sweep_withdrawing()
+                    leftovers.extend(path for path in found if path not in leftovers)
                 # 照らすのと消すのは 1 つの手で行う 照らしてから名前で消すと、その間に同じ名前へ
                 # 替えられた別の物（人の写し）を消す（#662）
                 if not held.remove_verified(placed.path.name, placed.mark):

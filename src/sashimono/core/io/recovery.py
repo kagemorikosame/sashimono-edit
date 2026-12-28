@@ -1787,6 +1787,9 @@ def discard_items(
     seen: set[str] = set()
     # 同じフォルダの物は、片付けのたびに同じ残りを見つける 1 度だけ知らせる
     stranded: list[Path] = []
+    # 残った仮のフォルダを探すのは 1 回の片付けで棚ごとに 1 度 項目ごとに探すと、同じ棚の
+    # 一覧を項目の数だけ並べ直し、片付けが項目の数の 2 乗で重くなる（#667 の 2 回目の講評）
+    swept: set[tuple[int, int]] = set()
     for item in items:
         keys = [_root_key(path) for path in item.paths]
         if all(key in seen for key in keys):
@@ -1796,7 +1799,7 @@ def discard_items(
             if item.folder is None:
                 _remove_files(item.paths)
             else:
-                _remove_counted(item, stranded)
+                _remove_counted(item, stranded, swept)
         except OSError as exc:
             if isinstance(exc, LeftInShelterError):
                 stranded.append(Path(exc.filename))
@@ -1809,7 +1812,9 @@ def discard_items(
     return done
 
 
-def _remove_counted(item: TrimItem, stranded: list[Path]) -> None:
+def _remove_counted(
+    item: TrimItem, stranded: list[Path], swept: set[tuple[int, int]] | None = None
+) -> None:
     """数えた時の身元を持つ ``item`` を、数えた時のフォルダの手から消す
 
     フォルダを開いて数えた時と同じ身元かを照らし、違えば何も消さずに ``OSError``（消せなかった
@@ -1824,14 +1829,18 @@ def _remove_counted(item: TrimItem, stranded: list[Path]) -> None:
     先頭の後のファイルで、替わった物を元の名前へ戻せずに仮のフォルダへ残した時は、その場所を
     ``stranded`` へ足す（先頭なら :class:`LeftInShelterError` のまま上げる 場所は ``filename``）
     前に照らして消す途中で落ちて残った仮のフォルダ（:meth:`Folder.sweep_withdrawing`）の場所も
-    消す前に足す（先頭で上げても失わない）
+    消す前に足す（先頭で上げても失わない） ``swept`` に身元がある棚は探し終えたので探さない
+    探した棚の身元をそこへ足す（:func:`discard_items` が 1 回の片付けで持ち回る）
     """
     parent = item.paths[0].parent
     with folder_of(parent, steady=True) as held:
         if held.identity() != item.folder:
             raise FolderSwappedError(f"数えた後にフォルダが替わったので消しません: {parent}")
         # 前に照らして消す途中で落ちて残った物があれば、その場所も知らせる（#667）
-        stranded.extend(held.sweep_withdrawing())
+        if swept is None or item.folder not in swept:
+            stranded.extend(held.sweep_withdrawing())
+            if swept is not None and item.folder is not None:
+                swept.add(item.folder)
         for index, (path, mark) in enumerate(zip(item.paths, item.marks, strict=True)):
             try:
                 removed = held.remove_verified(path.name, mark)

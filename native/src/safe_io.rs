@@ -274,6 +274,13 @@ mod os {
         Ok((held.st_dev as u64, held.st_ino as u64))
     }
 
+    /// 開いたフォルダの更新時刻（1970 年からのナノ秒） O_PATH の記述子でも fstat は通る
+    #[allow(clippy::unnecessary_cast)] // 型の幅は OS ごとに違う
+    pub fn folder_written(handle: Handle) -> io::Result<i64> {
+        let held = status(descriptor(handle)?)?;
+        Ok((held.st_mtime as i64) * 1_000_000_000 + held.st_mtime_nsec as i64)
+    }
+
     /// 開いたフォルダの本当の場所は照らさない 書く所はすべて記述子が基準なので、場所の文字が
     /// どう変わっても書く先は変わらない（身元は `folder_is` で照らす）
     pub fn real_path(_handle: Handle) -> io::Result<Option<OsString>> {
@@ -736,9 +743,16 @@ mod os {
                 return Ok(true);
             }
             let error = io::Error::last_os_error();
-            // 戻せなくても中身は隠れた名前のまま残る（消さない）
-            let _ = exclusive_rename(folder, &hidden, folder, &name);
-            return Err(error);
+            // 戻せなくても中身は隠れた名前のまま残る（消さない） その時は残した名前を言葉に
+            // 添える 呼ぶ側が元の名前を探しても見つからず、中身の場所を知らせられない
+            if exclusive_rename(folder, &hidden, folder, &name).unwrap_or(false) {
+                return Err(error);
+            }
+            let left = String::from_utf8_lossy(hidden.to_bytes()).into_owned();
+            return Err(io::Error::new(
+                error.kind(),
+                format!("{error}（{left} に残した）"),
+            ));
         }
         let _ = exclusive_rename(folder, &hidden, folder, &name);
         Ok(false)
@@ -2756,6 +2770,11 @@ mod os {
         ))
     }
 
+    /// 開いたフォルダの更新時刻（1970 年からのナノ秒）
+    pub fn folder_written(handle: Handle) -> io::Result<i64> {
+        Ok(nanoseconds(&information(raw(handle))?.written))
+    }
+
     pub fn real_path(handle: Handle) -> io::Result<Option<OsString>> {
         if handle == 0 {
             return Ok(None);
@@ -3771,6 +3790,13 @@ fn safe_io_folder_identity(handle: Handle) -> PyResult<(u64, u64)> {
     os::folder_identity(handle).map_err(|error| PyOSError::new_err(error.to_string()))
 }
 
+/// 持っているフォルダの更新時刻（1970 年からのナノ秒） 名前で見ずに、開いた物その物の時刻を
+/// 取る 照らして消す途中で残った仮のフォルダの古さを、消す身元と同じ手から決めるのに使う
+#[pyfunction]
+fn safe_io_folder_written(handle: Handle) -> PyResult<i64> {
+    os::folder_written(handle).map_err(|error| PyOSError::new_err(error.to_string()))
+}
+
 /// 持っているフォルダの中の名前の付け替えを書き切る（Linux と macOS は fsync Windows は何もしない）
 #[pyfunction]
 fn safe_io_sync_folder(py: Python<'_>, handle: Handle) -> PyResult<()> {
@@ -4236,6 +4262,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_folder_is, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_folder_real_path, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_folder_identity, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_folder_written, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_sync_folder, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_create, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_list, module)?)?;

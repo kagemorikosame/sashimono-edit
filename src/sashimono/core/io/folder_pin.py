@@ -49,6 +49,7 @@ __all__ = [
     "PinnedFolder",
     "Placed",
     "folder_of",
+    "in_shelter",
     "is_pinned",
     "mark_of",
     "owner_only_access",
@@ -104,7 +105,21 @@ BETWEEN_CHECK_AND_REMOVE: Callable[[str], object] | None = None
 
 #: 照らして消す所（:meth:`Folder.remove_verified` Linux と macOS）が作る仮のフォルダの名前の形
 #: 印は Rust の側（``native/src/safe_io.rs`` の ``remove_verified``）が 16 進の数字で作る
-_WITHDRAWING = re.compile(r"\.sashimono-[0-9a-f]+\.withdrawing")
+#: 空のフォルダを消す所（:meth:`Folder.remove_empty` Linux と macOS）が照らす間に移す名前
+#: （``.emptied``）も拾う 空でなかった時に元へ戻せないとその名前のまま残り、拾わないと中身の
+#: ある物が知らされないまま隠れる（#667 の CodeRabbit の 2 回目の講評）
+_WITHDRAWING = re.compile(r"\.sashimono-[0-9a-f]+\.(?:withdrawing|emptied)")
+_EMPTIED = re.compile(r"\.sashimono-[0-9a-f]+\.emptied")
+
+
+def in_shelter(path: Path) -> bool:
+    """``path`` が照らして消す途中で残った仮のフォルダか、その中の物か
+
+    :meth:`Folder.sweep_withdrawing` が返す場所と、:class:`LeftInShelterError` の場所を、消せ
+    なかった普通の控えと見分けて知らせるのに使う
+    """
+    return any(_WITHDRAWING.fullmatch(part) for part in (path.name, path.parent.name))
+
 
 #: 照らして消す途中の仮のフォルダを、落ちて残った物と見なすまでの時間（秒） 移してから消すか
 #: 戻すまでは一瞬だが、ほかの窓やプロセスが今まさに使っている物には触らないよう十分に取る
@@ -307,14 +322,18 @@ class Folder:
         消さずに場所を記録に書いて返す 呼ぶ側が知らせる（#667 の CodeRabbit の指摘） 空なら
         消す 名前の形（:data:`_WITHDRAWING`）が合い、リンクでないフォルダで、十分に古い物
         （:data:`WITHDRAWING_STALE_SECONDS`）だけを見る 今まさに使っている物には触らない
-        消すのは並べた時の身元のままの空のフォルダだけ（:meth:`remove_empty`） 並べられなければ
-        何もせずに空を返す（消す所そのものは続ける）
+
+        古さ・身元・中身は 1 度開いた同じ手から取る 名前で古さを見てから開くと、その間に替えられた
+        新しい物を古いと見て扱う（2 回目の講評） 中身を見てから空の物だけを消す所
+        （:meth:`remove_empty`）へ渡す 渡してから空でないと分かると、Linux と macOS では照らす
+        ための名前（``.emptied``）から戻せずに残りうる 消せなかった物はどれも場所を返す
+        並べられなければ何もせずに空を返す（消す所そのものは続ける）
         """
         try:
             names = self.names()
         except OSError:
             return []
-        limit = (time.time() - WITHDRAWING_STALE_SECONDS) * 1_000_000_000
+        limit = time.time_ns() - WITHDRAWING_STALE_SECONDS * 1_000_000_000
         left: list[Path] = []
         for name in names:
             if _WITHDRAWING.fullmatch(name) is None:
@@ -323,20 +342,53 @@ class Folder:
                 found = self.stat(name)
             except OSError:
                 continue
-            if found.regular or found.link or found.mtime_ns >= limit:
+            if found.regular or found.link:
                 continue
+            place = self.path / name
             try:
                 # 身元は :meth:`identity` と同じ形で取る（Windows は ``os.stat`` と形が違う）
-                # 開いた後に替えられても、消す所が身元を照らすので別の物は消さない
-                with folder_of(self.path / name) as shelter:
+                with folder_of(place) as shelter:
+                    if shelter.written_ns() >= limit:
+                        continue
                     identity = shelter.identity()
-                self.remove_empty(name, identity)
+                    inside = shelter.names()
+            except FileNotFoundError:
+                continue
             except OSError:
-                # 空でない（または消せない） 中の物は元の名前から消えた物なので残して知らせる
-                place = self.path / name
-                _log.warning("照らして消す途中で残った物を %s に残しています", place)
-                left.append(place)
+                # 開けない物は中を確かめられない 消さずに場所を知らせる
+                left.append(self._left_behind(place))
+                continue
+            if inside:
+                # 中の物は元の名前から消えた物なので残して知らせる
+                left.append(self._left_behind(place))
+                continue
+            try:
+                # 開いた後に替えられても、消す所が身元を照らすので別の物は消さない
+                if self.remove_empty(name, identity):
+                    continue
+            except OSError:
+                pass
+            # 空を見た後に物が入ったか、照らす名前へ移せない所（排他の改名が無い Linux と macOS）
+            # 残った物は元の名前か、戻せなかった時の照らす名前にある
+            left.append(self._left_behind(self._where_now(name, names)))
         return left
+
+    def _where_now(self, name: str, before: list[str]) -> Path:
+        """消し損ねた空のフォルダ ``name`` の今の場所 戻せずに照らす名前のまま残れば、その名前"""
+        try:
+            now = self.names()
+        except OSError:
+            return self.path / name
+        if name in now:
+            return self.path / name
+        seen = set(before)
+        moved = [other for other in now if _EMPTIED.fullmatch(other) and other not in seen]
+        return self.path / moved[0] if len(moved) == 1 else self.path / name
+
+    @staticmethod
+    def _left_behind(place: Path) -> Path:
+        _log.warning("照らして消す途中で残った物を %s に残しています", place)
+        return place
 
     def remove_verified(self, name: str, mark: tuple[int, int, int, int]) -> bool:
         """普通のファイル ``name`` を、印（:meth:`NameStatus.mark`）が ``mark`` の時だけ消す
@@ -409,6 +461,14 @@ class Folder:
     def identity(self) -> tuple[int, int]:
         """開いたフォルダの身元（装置・番号） 人が許したときのフォルダと比べるのに使う"""
         return native.safe_io_folder_identity(self._handle)
+
+    def written_ns(self) -> int:
+        """開いたフォルダその物の更新時刻（1970 年からのナノ秒）
+
+        名前で見ると、見た物と後で開いた物が替えられて別になりうる 古さと身元を同じ手から取る
+        （:meth:`sweep_withdrawing`）
+        """
+        return native.safe_io_folder_written(self._handle)
 
     def delete_if_unheld(self, name: str, expected: NameStatus) -> bool:
         """誰も開いていないときだけ消す 消せたら真

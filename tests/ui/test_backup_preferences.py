@@ -610,6 +610,37 @@ class TestTheBackups:
         finally:
             created.close()
 
+    def test_a_leftover_from_a_checked_removal_is_named_when_generations_turn(
+        self, qt_application: QApplication, tmp_path: Path
+    ) -> None:
+        # 壊れると、世代の入れ替えで見つけた照らして消す途中の残り（中身のある仮のフォルダ）を
+        # 本数でしか知らせず、どこにあるかが分からない 容量の上限を切っていても出す
+        # （#667 の CodeRabbit の 2 回目の講評）
+        import time
+
+        from sashimono.core.io import folder_pin
+
+        del qt_application
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        assert created._preferences.state_limit_mb == 0
+        try:
+            created._path = tmp_path / "本編.sme"
+            for number in range(3):
+                created.execute(RenameProject(f"{number} 回目"))
+                assert created.save_project()
+            shelter = backup_folder(created._path, root) / ".sashimono-5e.withdrawing"
+            shelter.mkdir()
+            (shelter / "x").write_bytes(b"kept")
+            old = time.time() - folder_pin.WITHDRAWING_STALE_SECONDS - 60
+            os.utime(shelter, (old, old))
+            created.execute(RenameProject("残りのある回"))
+            assert created.save_project()
+            assert str(shelter) in created.statusBar().currentMessage()
+            assert (shelter / "x").read_bytes() == b"kept"
+        finally:
+            created.close()
+
     def test_a_save_not_synced_without_backups_keeps_the_previous_project(
         self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

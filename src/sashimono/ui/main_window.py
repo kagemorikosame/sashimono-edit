@@ -192,7 +192,7 @@ from sashimono.core.io.atomic import (
     find_aside,
     write_atomic_bytes,
 )
-from sashimono.core.io.folder_pin import folder_of, verify_pinned
+from sashimono.core.io.folder_pin import folder_of, in_shelter, verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
 from sashimono.core.io.pre_upgrade import (
@@ -3938,10 +3938,13 @@ class MainWindow(QMainWindow):
                 save_project(self._document.project, path, expect=approved, make_parents=False)
             except OSError as exc:
                 left: list[Path] = []
+                leftovers: list[Path] = []
                 if isinstance(exc, TargetChangedError):
                     # 許した後に書く先やフォルダが替わって断った 新しく作った写しを残すと、
                     # 替わった後の書く先の隣に前の版の中身が残る（#652 の CodeRabbit の講評）
-                    withdraw_copies(made, left)
+                    # 前に落ちて残った物は今回の写しと分けて受け取る 混ぜると、今回の写しを
+                    # 消せずに元の名前へ残した時も写しの案内が消える（2 回目の講評）
+                    withdraw_copies(made, left, leftovers)
                 # 保存は断られても、前の版で開ける写しは置いた 黙ると、人は写しがどこにあるかを
                 # 知らない（PR #638 の CodeRabbit の指摘） 知らせるのは今ある物だけ 写しが
                 # 無くなっていれば、残した前の作品（同じ中身）の場所を知らせる
@@ -3966,6 +3969,14 @@ class MainWindow(QMainWindow):
                         tr(
                             "（置き換える前の作品は {name} として残した）",
                             name=approved.kept[-1].name,
+                        ),
+                    )
+                if leftovers:
+                    _add_to_message(
+                        exc,
+                        tr(
+                            "（前に取り消す途中で残った物が {place} にある）",
+                            place="、".join(str(path) for path in leftovers),
                         ),
                     )
                 raise
@@ -4334,6 +4345,15 @@ class MainWindow(QMainWindow):
         note = ""
         if stuck:
             note += tr("（古いバックアップ {count} 本は消せなかったので残した）", count=len(stuck))
+            # 照らして消す途中で残った物（仮のフォルダ）は、本数だけでは見つけられない 場所を
+            # 添える 容量の上限を切っていても、この知らせは世代の入れ替えのたびに出る
+            # （#667 の CodeRabbit の 2 回目の講評）
+            shelters = [path for path in stuck if in_shelter(path)]
+            if shelters:
+                note += tr(
+                    "（照らして消す途中で残った物を {places} に残した）",
+                    places="、".join(str(path) for path in shelters),
+                )
         if private:
             return note
         # 控えを足したぶん上限を超えうる 超えたら古い物から片付けて、何を消したかを添える

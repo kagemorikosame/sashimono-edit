@@ -14,6 +14,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ from sashimono.cli import commands
 from sashimono.cli import host as host_module
 from sashimono.cli.commands import Context, Exit, Outcome, execute, main, refusal_for
 from sashimono.cli.host import HEADLESS_REFUSAL
-from sashimono.core.io import atomic, locks, pre_upgrade, serialize
+from sashimono.core.io import atomic, folder_pin, locks, pre_upgrade, serialize
 from sashimono.core.io.locks import hold_new
 from sashimono.core.io.recovery import project_presence_dir
 from sashimono.core.io.serialize import load_project
@@ -355,6 +356,34 @@ class TestNew:
         assert not copy.exists()
         assert str(copy) not in outcome.message
         assert made.read_text(encoding="utf-8") == eleven
+
+    def test_a_copy_that_stayed_is_named_beside_an_old_leftover(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """前に照らして消す途中で落ちて残った物があっても、取り消せずに元の名前へ残った今回の写しの
+        場所を断りの文に出す 壊れると、残りの場所だけを出して写しの案内を抑え、前の版で開ける写し
+        がどこにあるかが分からない（#667 の CodeRabbit の 2 回目の講評）
+        """
+        copy = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
+
+        def refused(*_args: object, **_options: object) -> None:
+            # 写しの中身を替えて印と合わなくする 取り消しは写しを消さずに残す
+            copy.write_bytes(copy.read_bytes() + b"+")
+            raise atomic.TargetChangedError("試験: 書く先が替わった")
+
+        shelter = made.parent / ".sashimono-5e.withdrawing"
+        shelter.mkdir()
+        (shelter / "x").write_bytes(b"kept")
+        old = time.time() - folder_pin.WITHDRAWING_STALE_SECONDS - 60
+        os.utime(shelter, (old, old))
+        arguments = json.dumps({"kind": "rain"})
+        with monkeypatch.context() as failing:
+            failing.setattr(commands, "save_project", refused)
+            outcome = cli("run", made, "add_scenery", "--args", arguments, "--overwrite")
+        assert outcome.status != "ok"
+        assert copy.exists()
+        assert str(copy) in outcome.message
+        assert str(shelter) in outcome.message
 
     def test_the_copy_is_placed_only_in_the_approved_folder(
         self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch

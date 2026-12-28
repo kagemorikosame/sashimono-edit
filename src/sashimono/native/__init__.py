@@ -47,6 +47,7 @@ __all__ = [
     "safe_io_folder_identity",
     "safe_io_folder_is",
     "safe_io_folder_real_path",
+    "safe_io_folder_written",
     "safe_io_has_acl",
     "safe_io_hold_problem",
     "safe_io_inherited_mode",
@@ -275,6 +276,13 @@ def safe_io_folder_identity(handle: int) -> tuple[int, int]:
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_folder_identity(handle)
+
+
+def safe_io_folder_written(handle: int) -> int:
+    """持っているフォルダの更新時刻（1970 年からのナノ秒） 開いた物その物の時刻"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_folder_written(handle)
 
 
 def safe_io_sync_folder(handle: int) -> None:

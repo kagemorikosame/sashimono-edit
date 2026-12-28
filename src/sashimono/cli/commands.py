@@ -476,6 +476,14 @@ def _left_in_shelter(left: list[Path]) -> str:
     )
 
 
+def _leftovers(found: list[Path]) -> str:
+    """前に照らして消す途中で落ちて残った物の場所を添える文 無ければ空"""
+    if not found:
+        return ""
+    places = "、".join(str(path) for path in found)
+    return f" 前に取り消す途中で残った物が {places} にある"
+
+
 def _write(host: HeadlessHost, target: _Target) -> None:
     """画面の保存と同じ書き方（書いてから名前を付ける）で書く 前の作品は横に残す"""
     # 許した時のフォルダの身元も渡す 身元だけで作り直すと、読んだ後に親の行き先を替えられた時、
@@ -506,9 +514,13 @@ def _write(host: HeadlessHost, target: _Target) -> None:
         # いた） 使い回した写しと、消せなかった写しは残し、今ある物の場所を知らせる
         # 取り消す間に名前が替わって戻せなかった物は、残した場所を知らせ、元の名前の物を写しと
         # して案内しない（#667 の CodeRabbit の指摘）
+        # 前に落ちて残った物は今回の写しと分けて知らせる 混ぜると、今回の写しを消せずに元の
+        # 名前へ残した時も写しの案内が消える（2 回目の講評）
         left: list[Path] = []
-        withdraw_copies(made, left)
+        leftovers: list[Path] = []
+        withdraw_copies(made, left, leftovers)
         note = _left_in_shelter(left) if left else _copy_left(copy)
+        note += _leftovers(leftovers)
         raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}{note}") from exc
     except OSError as exc:
         raise InputError(f"保存できませんでした: {target.path} ({exc}){_copy_left(copy)}") from exc
