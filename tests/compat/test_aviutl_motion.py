@@ -169,16 +169,65 @@ class TestInterpolatedMove:
         first = _animated(params["pos_x"]).keyframes[0]
         assert first.interpolation is Interpolation.BEZIER
 
-    def test_mid_points_come_close_and_say_so(self) -> None:
-        # 中間点のある物は測った形に寄せた近似 折り返す中間点で止まり、前後は 20 画素ほどまで寄る
-        params, report = _transform("X=-300,300,-300,補間移動,0", frame="0,20,59")
+    @pytest.mark.parametrize(
+        ("line", "frame", "measured"),
+        [
+            # フレーム 5 10 15 25 40 50 での X（#605 の m6hk02 と #661 の m9hk の測った値）
+            (
+                "-300,300,-300,補間移動,0",
+                "0,20,59",
+                (-99.0, 108.0, 252.0, 267.0, 32.0, -139.0),
+            ),
+            (
+                "-300,-200,300,補間移動,0",
+                "0,30,59",
+                (-296.0, -286.0, -271.0, -229.0, -64.0, 134.0),
+            ),
+        ],
+    )
+    def test_mid_points_follow_the_measured_curve(
+        self, line: str, frame: str, measured: tuple[float, ...]
+    ) -> None:
+        # 前は測った形に寄せた近似で、折り返しのそばで 20 画素ほどずれた（#661）
+        # AviUtl2 と同じ式で写すので 1 画素の内に重なり、近似の記録も出ない
+        params, report = _transform(f"X={line}", frame=frame)
         moving = _animated(params["pos_x"])
-        assert len(moving.keyframes) == 3
-        # 測った値 フレーム 10 で 108、40 で 32（中間点のある物は 20 画素の内）
-        assert float(moving.at(10)) == pytest.approx(108.0, abs=20.0)
-        assert float(moving.at(20)) == pytest.approx(300.0)
-        assert float(moving.at(40)) == pytest.approx(32.0, abs=20.0)
-        assert any("補間移動の中間点" in line for line in report.lines())
+        for at, expected in zip((5, 10, 15, 25, 40, 50), measured, strict=True):
+            assert float(moving.at(at)) == pytest.approx(expected, abs=1.0)
+        middle = int(frame.split(",")[1])
+        assert float(moving.at(middle)) == pytest.approx(float(line.split(",")[1]))
+        assert not any("補間移動" in text for text in report.lines())
+
+    def test_mid_points_stay_editable_beziers(self) -> None:
+        # 焼いた値（1 フレームずつの点）にすると、読み込んだ後に画面から曲線を直せない
+        params, _ = _transform("X=-300,300,-300,補間移動,0", frame="0,20,59")
+        moving = _animated(params["pos_x"])
+        assert len(moving.keyframes) < 40
+        assert moving.keyframes[0].interpolation is Interpolation.BEZIER
+        assert moving.keyframes[-1].frame == 59
+
+    def test_a_pair_turns_a_corner_together(self) -> None:
+        # AviUtl2 は X と Y が両方 補間移動 で旗も同じなら、両方の値で中間点の速さを決める
+        # 1 行ずつ決めると、直角の角で止まってしまい 15 画素ずれる（#661 の m9hk38）
+        params, _ = _transform("X=-300,0,0,補間移動,3\nY=0,0,200,補間移動,3", frame="0,30,59")
+        across = _animated(params["pos_x"])
+        down = _animated(params["pos_y"])
+        # Sashimono の Y は上が正 AviUtl2 の Y=200 は -200 になり、角の手前で少し上へ膨らむ
+        for at, x, y in (
+            (10, -226.0, 8.0),
+            (25, -37.0, 12.0),
+            (40, 14.0, -72.0),
+            (50, 7.0, -158.0),
+        ):
+            assert float(across.at(at)) == pytest.approx(x, abs=1.0)
+            assert float(down.at(at)) == pytest.approx(y, abs=1.0)
+
+    def test_a_pair_with_other_flags_moves_alone(self) -> None:
+        # 旗の違う相手は混ぜない AviUtl2 も 1 行ずつ決め、角で止まった（#661 の m9hk54）
+        params, _ = _transform("X=-300,0,0,補間移動,3\nY=0,0,200,補間移動,0", frame="0,30,59")
+        across = _animated(params["pos_x"])
+        for at, x in ((10, -219.0), (25, -26.0), (40, 0.0), (50, 0.0)):
+            assert float(across.at(at)) == pytest.approx(x, abs=1.0)
 
     def test_a_flat_segment_stays_flat(self) -> None:
         # AviUtl2 は値の同じ区間で 1 画素も動かなかった 曲線にすると行き過ぎて戻る
@@ -788,15 +837,27 @@ class TestObjectBaking:
         assert tally.stopped == 0
 
     def test_an_endless_curve_handle_becomes_a_line(self) -> None:
-        # 値がすべて有限でも、ごく小さい差で割ると制御点が無限になる 作品を開くときは無限の
-        # 制御点を断るので、そのまま置くと保存できた作品を開き直せない
+        # 値がすべて有限でも、1e308 ほどの両側を行き来すると差が溢れて曲線が無限になる
+        # 作品を開くときは無限の値を断るので、そのまま置くと保存できた作品を開き直せない
+        huge = "17" + "0" * 307
+        report = CompatibilityReport()
+        value = animated_value(
+            f"0,{huge},-{huge},補間移動,0", points=(0, 1, 2), log=report, label="X"
+        )
+        for keyframe in value.keyframes:
+            assert math.isfinite(keyframe.value)
+            if keyframe.control_points is not None:
+                assert all(math.isfinite(part) for part in keyframe.control_points)
+        assert any("直線にした" in line for line in report.lines())
+
+    def test_a_tiny_step_keeps_finite_handles(self) -> None:
+        # ごく小さい差（5e-324）で割る所があっても、制御点は有限のまま（PR #647 の指摘）
         tiny = "0." + "0" * 323 + "5"
         report = CompatibilityReport()
         value = animated_value(f"0,{tiny},1,補間移動,0", points=(0, 1, 2), log=report, label="X")
         for keyframe in value.keyframes:
             if keyframe.control_points is not None:
                 assert all(math.isfinite(part) for part in keyframe.control_points)
-        assert any("直線にした" in line for line in report.lines())
 
 
 class TestMeasuredScriptMoves:
