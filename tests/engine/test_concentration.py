@@ -26,7 +26,8 @@ def _drawn(**params: object) -> np.ndarray:
     image = render_source(GeneratedSource(kind="shape", params=values), WIDTH, HEIGHT)  # type: ignore[arg-type]
     assert image is not None
     lit = image[:, :, :3].max(axis=2).astype(np.float32)
-    return lit * (image[:, :, 3].astype(np.float32) / 255.0)
+    weighted: np.ndarray = lit * (image[:, :, 3].astype(np.float32) / 255.0)
+    return weighted
 
 
 def _radius(image: np.ndarray) -> np.ndarray:

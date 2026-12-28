@@ -73,7 +73,20 @@ def draw(gl: OffscreenGLContext) -> Callable[..., np.ndarray]:
 
 
 def _lit(image: np.ndarray) -> np.ndarray:
-    return image[:, :, :3].max(axis=2) > 24
+    lit: np.ndarray = image[:, :, :3].max(axis=2) > 24
+    return lit
+
+
+def _centre(image: np.ndarray) -> tuple[float, ...] | None:
+    """光った所の真ん中（小数 1 桁） 光った所が無ければ ``None``"""
+    lit = _lit(image)
+    if not lit.any():
+        return None
+    # numpy 2.6 の型は np.mean に軸を指定しても 1 つの数と見るので、配列の平均を使う
+    # （np.mean も中で同じ配列を作る）
+    spots = np.asarray(np.where(lit))
+    centre: np.ndarray = np.round(spots.mean(axis=1), 1)
+    return tuple(centre)
 
 
 def _middle(image: np.ndarray) -> float | None:
@@ -260,12 +273,7 @@ class TestRandomDirection:
 
     def test_the_seed_changes_the_direction(self, draw: Callable[..., np.ndarray]) -> None:
         # 向きが種で変わらないと、並べたときに全部同じ方向から飛んでくる
-        middles = {
-            tuple(np.round(np.mean(np.where(_lit(draw(self._fly(seed=seed), 20))), axis=1), 1))
-            if _lit(draw(self._fly(seed=seed), 20)).any()
-            else None
-            for seed in (0, 1, 2, 3)
-        }
+        middles = {_centre(draw(self._fly(seed=seed), 20)) for seed in (0, 1, 2, 3)}
         assert len(middles) > 1
 
     def test_the_light_brightens_the_flight(self, draw: Callable[..., np.ndarray]) -> None:

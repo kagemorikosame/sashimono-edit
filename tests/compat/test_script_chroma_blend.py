@@ -49,7 +49,7 @@ def test_chroma_over_nothing_is_the_colour_above() -> None:
     drawn = np.zeros((1, 1, 4), np.uint8)
     above = np.array([[[200, 60, 40, 255]]], np.uint8)
     raster.draw_image(drawn, above, blend="chroma")
-    assert tuple(drawn[0, 0]) == (200, 60, 40, 255)
+    assert drawn[0, 0].tolist() == [200, 60, 40, 255]
 
 
 def test_the_script_draws_with_chroma_without_a_record() -> None:
