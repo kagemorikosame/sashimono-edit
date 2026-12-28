@@ -58,6 +58,13 @@ vec3 srgb_encode(vec3 c) {
 vec3 srgb_decode(vec3 c) {
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
 }
+// 上を切らない符号化 1 を越える色を受け取る重ね方（BlendMode.OVER_UNIT と OVER_UNIT_KEEP #648）
+// だけが使う
+// 1 以下では srgb_encode と同じ値になる
+vec3 srgb_encode_open(vec3 c) {
+    c = max(c, 0.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
 """
 
 _FRAGMENT_SHADER = (
@@ -200,7 +207,10 @@ void main() {
     vec4 source = sampled.a > 0.0001
         ? vec4(sampled.rgb / sampled.a, sampled.a)
         : vec4(0.0, 0.0, 0.0, sampled.a);
-    if (u_encoded && !u_premultiplied) source.rgb = srgb_encode(source.rgb);
+    if (u_encoded && !u_premultiplied) {
+        bool open = u_mode == 302 || u_mode == 303;
+        source.rgb = open ? srgb_encode_open(source.rgb) : srgb_encode(source.rgb);
+    }
     float above_alpha = clamp(source.a * u_opacity, 0.0, 1.0);
     vec4 backdrop = texture(u_backdrop, gl_FragCoord.xy / u_canvas);
     float below_alpha = backdrop.a;
@@ -229,6 +239,31 @@ void main() {
         // sRGB のキャンバスなら上で符号化した色を使う sampled のままだとリニアの値が混ざり暗く沈む
         vec4 upper = u_premultiplied ? sampled : vec4(source.rgb * source.a, source.a);
         frag_color = mix(backdrop, upper, amount);
+        return;
+    }
+
+    if (u_mode == 302 || u_mode == 303) {
+        // 1 を越える色を受け取る通常の重ね方（#648） 色の量は 1 を越えたまま下の絵へ足す
+        // AviUtl2 の色ずれの B の組は、灰の上で越えた分が足されて白く飛び、透明な所では色が 1 で
+        // 止まって不透明度の分だけ光った 302 は重ねた後の不透明度で止め、303 は止めない
+        // （空の一時の画面へ置くとき 止めると、後で本当の下の絵へ足す分が残らない）
+        // 描かない所（不透明度 0）は下の絵に触らない
+        if (above_alpha <= 0.0) {
+            frag_color = backdrop;
+            return;
+        }
+        float alpha = above_alpha + below_alpha * (1.0 - above_alpha);
+        vec3 summed = source.rgb * above_alpha + backdrop.rgb * (1.0 - above_alpha);
+        if (u_mode == 303) {
+            frag_color = vec4(summed, alpha);
+            return;
+        }
+        // 止めるのは上の絵の越えた分だけ ふつうの重ね方（上の色を 1 で切る）の値より下へは
+        // 止めないので、下の絵に溜まった 1 を越える値は残り、上の色が 1 以下なら
+        // ふつうの重ね方と同じ値になる 下の絵まで止めると、効果の強さが 0 でも道が替わるだけで
+        // 見た目が変わる
+        vec3 plain = min(source.rgb, vec3(1.0)) * above_alpha + backdrop.rgb * (1.0 - above_alpha);
+        frag_color = vec4(min(summed, max(vec3(alpha), plain)), alpha);
         return;
     }
 
@@ -311,6 +346,16 @@ class BlendMode:
     #: 通常の重ね方だと、掛けた後の絵の透明な所から掛ける前の絵が透けて残る（縮めたり
     #: 動かしたりするエフェクトで、元の絵が後ろに居残る）
     REPLACE = "replace"
+    #: 通常の重ね方で、straight の色が 1 を越える絵を受け取る（#648） 選べる合成ではなく、
+    #: 1 を越える色を出すエフェクト
+    #: （:attr:`~sashimono.effects.definition.EffectDefinition.exceeds_unit`）を掛けた
+    #: クリップをレンダラが通常の代わりに描く 係数の重ね方は 1 を越えた分を
+    #: 合成の前に切るので、灰の上で足して光る絵が暗く沈む 下の絵を写すので通常より遅い
+    OVER_UNIT = "over_unit"
+    #: :attr:`OVER_UNIT` と同じく 1 を越える色を足すが、不透明度で止めない 選べる合成ではなく、
+    #: 回すか四隅で置く台本の描画を空の一時の画面へ置くときにレンダラが使う 止めるのは
+    #: 一時の画面を本当の下の絵へ重ねる最後の 1 回（:attr:`OVER_UNIT`）
+    OVER_UNIT_KEEP = "over_unit_keep"
 
 
 def _encode(value: float) -> float:
@@ -329,7 +374,13 @@ _SHADER_BLENDS: dict[str, int] = {
     **{mode: 100 + blend_index(mode) for mode in BlendMode.ALL if mode != BlendMode.NORMAL},
     BlendMode.SRGB_MIX: 300,
     BlendMode.REPLACE: 301,
+    BlendMode.OVER_UNIT: 302,
+    BlendMode.OVER_UNIT_KEEP: 303,
 }
+
+
+#: 1 を越える色を受け取る重ね方（#648） sRGB のキャンバスだけがシェーダで混ぜる
+_OVER_UNIT_BLENDS = frozenset({BlendMode.OVER_UNIT, BlendMode.OVER_UNIT_KEEP})
 
 
 #: 合成方法ごとの ``glBlendFuncSeparate`` の設定
@@ -738,6 +789,11 @@ class Compositor:
         係数で書ける合成は GL の合成に任せる シェーダで混ぜる合成は、下の絵を
         写してから GL の合成を切って描く（混ぜた結果をそのまま書き込むため）
         """
+        if blend in _OVER_UNIT_BLENDS and not self.encoded:
+            # リニアのキャンバスは、ふつうの重ね方でも 1 を越える色を切らずに足している 下の絵を
+            # 写して混ぜる道へ替えると、遅くなるうえに前の版の絵（越えた分が透明な所に溜まる）が
+            # 変わる
+            blend = BlendMode.NORMAL
         mode = _SHADER_BLENDS.get(blend)
         if mode is None:
             self._canvas.bind()
