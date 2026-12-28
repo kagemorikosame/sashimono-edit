@@ -1,0 +1,404 @@
+"""パーティクル出力 自分の絵を粒にして放つ（AviUtl2 の同じ名前の置き方と同じ動き）
+
+``particles``（YMM4 のパーティクルに合わせた物）と分けて持つ あちらは今のフレームの値 1 組で
+すべての粒を描くが、こちらは粒ごとに**生まれた時の値**で動く 放つ所を横へ動かすと、放った粒は
+その場に残って跡を引く シェーダの項目は今の値しか受け取れないので、粒の位置と向きを CPU で
+表にしてから四角として描く（:class:`~sashimono.effects.definition.Quads`）
+
+動き方は AviUtl2 v2.1.6a に描かせた絵から測った（#595 ``tools/aviutl_generator_probes.py`` の
+``xpt`` ``ypt`` ``zpt`` ``wpt`` ``vpt``） 乱数で決まる物は 1 粒ずつは合わせられないので、
+散らばり方で合わせる
+"""
+
+from __future__ import annotations
+
+import functools
+import math
+from collections.abc import Mapping
+
+import numpy as np
+
+from sashimono.core.i18n import tr_later
+from sashimono.core.model import AnimatedValue, ParamValue
+from sashimono.effects.builtin import PRELUDE
+from sashimono.effects.definition import EffectDefinition, QuadMoment, Quads, registry
+from sashimono.effects.edges import CAMERA_DISTANCE
+from sashimono.effects.spec import CheckSpec, TrackSpec
+
+__all__ = ["MAX_DRAWN", "PARTICLE_OUTPUT", "particle_table", "register_particle_output"]
+
+PARTICLE_OUTPUT = "particle_output"
+
+#: 1 枚に描く粒の上限 画面に掛かる粒だけを数える 越えたら古い粒から描かない
+#: ``particles`` の上限と同じ数 重さは粒の面積の合計なので、小さい粒ならこの数でも軽い
+MAX_DRAWN = 4096
+
+#: 1 枚で動きを計算する粒の上限 寿命 0 の粒は消えないので、長いクリップでは数が増え続ける
+#: 上限が無いと、数分のクリップの終わりで 1 枚の計算だけで秒の単位になる
+_MAX_ALIVE = 65536
+
+_VERTEX = """
+#version 430 core
+layout(location = 0) in vec2 a_position;
+out vec2 v_uv;
+out vec2 v_source;
+flat out float v_alpha;
+
+uniform vec2 u_size;
+uniform vec4 u_content;
+uniform float u_pixel_scale;
+// 粒 1 つに 3 つ (位置 xyz, 不透明度) (絵の横の向き xyz) (絵の縦の向き xyz)
+uniform vec4 u_quads[QUAD_BATCH * 3];
+
+void main() {
+    // 粒の中心は、絵の範囲の中央ではなく合成先の真ん中（変形の支点の既定と同じ）
+    // 三角形は範囲の中央と回る中心がずれるので、範囲で決めると回した粒が 10 画素ずれる
+    vec2 centre = u_size * 0.5;
+    // 絵の中身の外へ 1 画素広げる 広げないと、回した粒の縁が四角の端で切れてぎざぎざになる
+    vec2 middle = (u_content.xy + u_content.zw) * 0.5;
+    vec2 extent = (u_content.zw - u_content.xy) * 0.5 + 1.0;
+    v_source = middle + a_position * extent;
+    vec2 local = v_source - centre;
+    vec4 place = u_quads[gl_InstanceID * 3];
+    vec3 at = place.xyz + u_quads[gl_InstanceID * 3 + 1].xyz * local.x
+            + u_quads[gl_InstanceID * 3 + 2].xyz * local.y;
+    v_alpha = place.w;
+    // 奥行きは w に入れる GL が四角の中を遠近に合わせて補うので、傾けた粒の絵も正しく縮む
+    // カメラより手前へ来た所は w が 0 以下になり、GL が切り落とす
+    float w = 1.0 + at.z / (CAMERA_DISTANCE * u_pixel_scale);
+    vec2 pixel = centre * w + at.xy;
+    v_uv = vec2(0.0);
+    gl_Position = vec4(pixel / u_size * 2.0 - vec2(w), 0.0, w);
+}
+""".replace("CAMERA_DISTANCE", repr(CAMERA_DISTANCE))
+
+_FRAGMENT = (
+    PRELUDE
+    + """
+in vec2 v_source;
+flat in float v_alpha;
+
+void main() {
+    vec4 c = sample_pixel(v_source);
+    // AviUtl2 は重なった半透明の粒を sRGB の値のまま混ぜる 符号化した値で重ね、描き終えてから
+    // エンジンがリニアへ戻す（Quads.encoded）
+    vec3 rgb = clamp(c.rgb, 0.0, 1.0);
+    rgb = mix(rgb * 12.92, 1.055 * pow(rgb, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, rgb));
+    float alpha = c.a * v_alpha;
+    frag_color = vec4(rgb * alpha, alpha);
+}
+"""
+)
+
+
+def _random(index: np.ndarray, salt: int, seed: int) -> np.ndarray:
+    """粒の番号ごとの 0..1 の乱数 同じ番号と種ならいつも同じ値
+
+    順に引く乱数にすると、フレームごとに数え始めの番号が変わり、同じ粒の値が入れ替わる
+    番号から直に作る（64 ビットの混ぜ合わせ splitmix64 の形）
+    """
+    with np.errstate(over="ignore"):
+        x = index.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+        x += np.uint64((salt * 0xD1342543DE82EF95 + seed * 0xA0761D6478BD642F) % (1 << 64))
+        x = (x ^ (x >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+        x = (x ^ (x >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+        x ^= x >> np.uint64(31)
+    result: np.ndarray = (x >> np.uint64(11)).astype(np.float64) / float(1 << 53)
+    return result
+
+
+@functools.lru_cache(maxsize=64)
+def _walked(value: AnimatedValue, step: float, offset: float, count: int) -> np.ndarray:
+    """``step`` フレームおきに生まれる粒 ``count`` 個の、生まれた時の値（先頭の粒から）
+
+    出力頻度が動かなければ粒の生まれる時刻は変わらないので、クリップで 1 度だけ引けばよい
+    毎フレーム引き直すと、寿命の無い粒の数だけ補間を解くことになる
+    """
+    return np.array([value.at(i * step + offset) for i in range(count)], dtype=np.float64)
+
+
+@functools.lru_cache(maxsize=16)
+def _scattered(
+    value: AnimatedValue, length: int, offset: float, count: int, seed: int
+) -> np.ndarray:
+    """動く道筋の時刻を粒ごとに乱数で選んだときの値（移動範囲の座標からランダムに出力）"""
+    moments = _random(np.arange(count), 1, seed) * max(length - 1, 0)
+    return np.array([value.at(float(m) + offset) for m in moments], dtype=np.float64)
+
+
+class _Births:
+    """いま居る粒の番号と、生まれた時刻 値は生まれた時のフレームで引く"""
+
+    def __init__(self, params: Mapping[str, ParamValue], moment: QuadMoment) -> None:
+        self._params = params
+        self._moment = moment
+        fps = moment.fps if moment.fps > 0.0 else 60.0
+        now = moment.frame / fps
+        rate = params["rate"]
+        assert isinstance(rate, AnimatedValue)
+        spec = _SPECS["rate"]
+        per_second = max(spec.scaled_at(rate, moment.frame, 1.0), 0.0)
+        self.seed = round(self.now("seed"))
+        self._steady = not rate.is_animated
+        self._step = fps / per_second if per_second > 0.0 else 0.0
+        if per_second <= 0.0 or moment.frame < 0:
+            self.index = np.zeros(0, dtype=np.int64)
+            self.age = np.zeros(0)
+            self.frame = np.zeros(0)
+            return
+        # k 番目の粒は k / 出力頻度 秒に生まれる 頻度が動くと、今の頻度で全部の粒の時刻が
+        # 決まり直す（5 から 40 へ動かすと、半ばの粒の間隔はどこも今の頻度の間隔だった）
+        # 端数で 1 粒遅れないよう、ごく小さい幅を足して切り捨てる
+        newest = math.floor(now * per_second + 1e-6)
+        oldest = max(newest - _MAX_ALIVE + 1, 0)
+        index = np.arange(newest, oldest - 1, -1, dtype=np.int64)
+        born = index / per_second
+        # 終わりの 出力終了調整 秒は放たない 境目の時刻ちょうどの粒は出る
+        last = moment.duration / fps - self.now("stop_before")
+        kept = born <= last + 1e-6
+        self.index = index[kept]
+        self.frame = born[kept] * fps
+        self.age = np.maximum(now - born[kept], 0.0)
+
+    def now(self, name: str) -> float:
+        """動かさずに使う項目の、クリップの頭の値"""
+        value = self._params[name]
+        assert isinstance(value, AnimatedValue)
+        return _SPECS[name].scaled_at(value, 0, 1.0)
+
+    def keep(self, mask: np.ndarray) -> None:
+        self.index, self.age, self.frame = self.index[mask], self.age[mask], self.frame[mask]
+
+    def _tidy(self, name: str, numbers: np.ndarray) -> np.ndarray:
+        # 壊れた数は既定へ戻す 1 粒の NaN が四角の頂点へ渡ると、画面のどこへ描かれるか決まらない
+        spec = _SPECS[name]
+        fine = np.isfinite(numbers) & (np.abs(numbers) < 1e9)
+        return np.where(fine, numbers, spec.default)
+
+    def at_birth(self, name: str, *, offset: float = 0.0, scattered: bool = False) -> np.ndarray:
+        """粒ごとの、生まれた時の値 ``scattered`` なら道筋の乱数の時刻の値"""
+        value = self._params[name]
+        assert isinstance(value, AnimatedValue)
+        if not value.is_animated or not len(self.index):
+            return self._tidy(name, np.full(len(self.index), value.at(0)))
+        top = int(self.index[0]) + 1
+        if scattered:
+            count = _rounded_up(top)
+            found = _scattered(value, self._moment.duration, offset, count, self.seed)
+            return self._tidy(name, found[self.index])
+        if self._steady:
+            found = _walked(value, self._step, offset, _rounded_up(top))
+            return self._tidy(name, found[self.index])
+        return self._tidy(name, np.array([value.at(float(f) + offset) for f in self.frame]))
+
+
+def _rounded_up(count: int) -> int:
+    """覚えておく表の長さ 粒が 1 つ増えるたびに作り直さないよう、2 倍ずつ広げる"""
+    return 1 << max(count - 1, 63).bit_length()
+
+
+def _moving(births: _Births, *, scattered: bool) -> tuple[np.ndarray, np.ndarray]:
+    """生まれた時に、放つ所が 1 フレームで動く量（右と上が正） 止まっていれば 0
+
+    先のフレームとの差で見る 動いて止まる道筋では、止まったちょうどの粒から動かなくなった
+    """
+
+    def change(name: str) -> np.ndarray:
+        here = births.at_birth(name, scattered=scattered)
+        moved: np.ndarray = births.at_birth(name, offset=1.0, scattered=scattered) - here
+        return moved
+
+    return change("emitter_x"), change("emitter_y")
+
+
+def _tumble(births: _Births, spin: np.ndarray) -> np.ndarray:
+    """3D ランダム回転 粒ごとの乱数の軸で乱数の角だけ回す行列（粒の数 x 3 x 3）
+
+    四角を 40 粒描かせた面積の平均は等倍の 0.62 倍で、向きの一様な軸で一様な角だけ回した
+    ときの 0.61 と合う 回転の速さを付けると、0 からその速さまでの一様な乱数の速さで、その軸の
+    周りに回り続ける（1 秒 10 回転の 75 粒で、1 フレーム 0.7〜59.5 度・平均 31.2 度）
+    """
+    index, seed = births.index, births.seed
+    up = _random(index, 4, seed) * 2.0 - 1.0
+    around = _random(index, 5, seed) * 2.0 * math.pi
+    flat = np.sqrt(np.maximum(1.0 - up * up, 0.0))
+    x, y, z = flat * np.cos(around), flat * np.sin(around), up
+    speed = _random(index, 7, seed) * spin
+    angle = np.radians(_random(index, 6, seed) * 360.0 + speed * births.age)
+    c, s = np.cos(angle), np.sin(angle)
+    t = 1.0 - c
+    rows = [
+        [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+        [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+        [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
+    ]
+    return np.stack([np.stack(row, axis=-1) for row in rows], axis=-2)
+
+
+def particle_table(params: Mapping[str, ParamValue], moment: QuadMoment) -> np.ndarray:
+    """いま描く粒の表（粒の数 x 12） 新しい粒から並べ、古い粒ほど手前へ重なる
+
+    1 粒は (位置 xyz, 不透明度) (絵の横の向き xyz, 0) (絵の縦の向き xyz, 0) 位置は画面の中央からの
+    合成の画素（右と上と奥が正）、向きは大きさを掛けた後の物
+    """
+    births = _Births(params, moment)
+    life = births.at_birth("lifetime")
+    births.keep((life <= 0.0) | (births.age <= life + 1e-6))
+    if not len(births.index):
+        return np.zeros((0, 12), dtype=np.float32)
+    age = births.age
+    zoom = (births.at_birth("size") + births.at_birth("growth") * age) * 0.01
+    fading = births.at_birth("transparency") + births.at_birth("fade_speed") * age
+    alpha = np.clip(1.0 - fading * 0.01, 0.0, 1.0)
+
+    scattered = params["random_place"] is True
+    x = births.at_birth("emitter_x", scattered=scattered)
+    y = births.at_birth("emitter_y", scattered=scattered)
+    z = births.at_birth("emitter_z", scattered=scattered)
+    across = np.zeros(len(age))
+    upward = np.zeros(len(age))
+    follow, turn_along = params["follow_direction"] is True, params["follow_rotation"] is True
+    if follow or turn_along:
+        across, upward = _moving(births, scattered=scattered)
+    heading = np.arctan2(across, upward)
+
+    spread = births.at_birth("spread")
+    aim = births.at_birth("emit_angle") + (_random(births.index, 2, births.seed) - 0.5) * spread
+    aim = np.radians(aim)
+    travelled = births.at_birth("speed") * age + 0.5 * births.at_birth("acceleration") * age * age
+    if follow:
+        # 向き 0 は動きの逆へ 動いていない間に生まれた粒は、放つ向きが無く、その場に残る
+        aim = aim + heading
+        travelled = np.where((across == 0.0) & (upward == 0.0), 0.0, travelled)
+    x = x - np.sin(aim) * travelled
+    y = y - np.cos(aim) * travelled - 0.5 * births.at_birth("gravity") * age * age
+
+    spin = births.at_birth("spin")
+    tumbling = params["tumble"] is True
+    # 3D ランダム回転のときの回転の速さは、粒ごとの軸の周りに効く
+    turned = births.at_birth("rotation") + (0.0 if tumbling else spin * age)
+    angle = np.radians(turned) + (heading if turn_along else 0.0)
+    c, s = np.cos(angle), np.sin(angle)
+    none = np.zeros(len(age))
+    # 時計回りが正（画面で見て） 上が正の座標では (横, 縦) の向きがこうなる
+    wide = np.stack([c, -s, none], axis=-1)
+    tall = np.stack([s, c, none], axis=-1)
+    if tumbling:
+        matrix = _tumble(births, spin)
+        wide = np.einsum("nij,nj->ni", matrix, wide)
+        tall = np.einsum("nij,nj->ni", matrix, tall)
+
+    scale = moment.scale
+    place = np.stack([x, y, z], axis=-1) * scale
+    seen = (zoom > 1e-4) & (alpha > 0.0) & _on_screen(place, zoom, moment)
+    place, wide, tall = place[seen], wide[seen], tall[seen]
+    table = np.zeros((len(place), 12), dtype=np.float32)
+    table[:, 0:3] = place
+    table[:, 3] = alpha[seen]
+    table[:, 4:7] = wide * zoom[seen, None]
+    table[:, 8:11] = tall * zoom[seen, None]
+    return table[:MAX_DRAWN]
+
+
+def _on_screen(place: np.ndarray, zoom: np.ndarray, moment: QuadMoment) -> np.ndarray:
+    """画面に掛かりうる粒か 画面の外の粒は消えずに飛び続け（戻っても来る）ので、描く数から外す
+
+    向きに関わらず収まる円で見る 傾けた粒は円の手前の端ほど大きく映るので、その奥行きで測る
+    """
+    camera = CAMERA_DISTANCE * moment.scale
+    radius = moment.reach * zoom
+    near = 1.0 + (place[:, 2] - radius) / camera
+    far = 1.0 + (place[:, 2] + radius) / camera
+    x = np.abs(place[:, 0])
+    y = np.abs(place[:, 1])
+    close = near > 1e-3
+    width, height = moment.half_width, moment.half_height
+    inside = (x - radius <= width * far) & (y - radius <= height * far)
+    # 奥行きがカメラの近くをまたぐ粒は、円で測れないので描く側に任せる 全部が後ろなら描かない
+    seen: np.ndarray = np.where(close, inside, far > 0.0)
+    return seen
+
+
+_DEGREES = tr_later("度")
+
+_PARAMETERS: tuple[TrackSpec | CheckSpec, ...] = (
+    TrackSpec("rate", tr_later("1 秒の数"), 0, 2000, 20, step=0.1),
+    TrackSpec("speed", tr_later("速さ"), -10000, 10000, 400, unit=tr_later("px/秒"), pixels=False),
+    TrackSpec(
+        "acceleration",
+        tr_later("加速度"),
+        -100000,
+        100000,
+        0,
+        unit=tr_later("px/秒²"),
+        pixels=False,
+    ),
+    TrackSpec("emit_angle", tr_later("放つ角度（0 で下・90 で左）"), -3600, 3600, 0, unit=_DEGREES),
+    TrackSpec("spread", tr_later("広がり"), 0, 360, 30, unit=_DEGREES),
+    TrackSpec(
+        "gravity",
+        tr_later("重力"),
+        -100000,
+        100000,
+        0,
+        unit=tr_later("px/秒²"),
+        pixels=False,
+    ),
+    TrackSpec(
+        "lifetime",
+        tr_later("寿命（0 で消えない）"),
+        0,
+        3600,
+        0,
+        step=0.01,
+        unit=tr_later("秒"),
+    ),
+    TrackSpec(
+        "stop_before",
+        tr_later("終わりの放たない時間"),
+        0,
+        3600,
+        0,
+        step=0.01,
+        unit=tr_later("秒"),
+    ),
+    # 位置は画面の画素のまま受け取り、表を作り終えてから合成の画素へ縮める（QuadMoment.scale）
+    TrackSpec(
+        "emitter_x", tr_later("放つ位置 X"), -10000, 10000, 0, step=1, unit="px", pixels=False
+    ),
+    TrackSpec(
+        "emitter_y", tr_later("放つ位置 Y"), -10000, 10000, 0, step=1, unit="px", pixels=False
+    ),
+    TrackSpec(
+        "emitter_z", tr_later("放つ位置 Z"), -10000, 10000, 0, step=1, unit="px", pixels=False
+    ),
+    TrackSpec("size", tr_later("大きさ"), 0, 10000, 100, unit="%"),
+    TrackSpec("growth", tr_later("拡大の速さ"), -10000, 10000, 0, unit=tr_later("%/秒")),
+    TrackSpec("rotation", tr_later("回転"), -3600, 3600, 0, unit=_DEGREES),
+    TrackSpec("spin", tr_later("回転の速さ"), -36000, 36000, 0, unit=tr_later("度/秒")),
+    TrackSpec("transparency", tr_later("透明度"), 0, 100, 0, unit="%"),
+    TrackSpec("fade_speed", tr_later("透明になる速さ"), -10000, 10000, 0, unit=tr_later("%/秒")),
+    CheckSpec("random_place", tr_later("動く道筋のどこかから放つ"), False),
+    CheckSpec("follow_direction", tr_later("放つ角度を動く向きに合わせる"), False),
+    CheckSpec("follow_rotation", tr_later("回転を動く向きに合わせる"), False),
+    CheckSpec("tumble", tr_later("粒ごとに 3D でばらばらに回す"), False),
+    TrackSpec("seed", tr_later("乱数の種"), 0, 100000, 0, step=1),
+)
+
+_SPECS: dict[str, TrackSpec] = {s.name: s for s in _PARAMETERS if isinstance(s, TrackSpec)}
+
+
+def register_particle_output() -> None:
+    """一覧へ登録する 何度呼んでも 1 回だけ"""
+    if PARTICLE_OUTPUT in registry:
+        return
+    registry.register(
+        EffectDefinition(
+            kind=PARTICLE_OUTPUT,
+            label=tr_later("パーティクル出力"),
+            category=tr_later("動き"),
+            parameters=_PARAMETERS,
+            fragment_shader=_FRAGMENT,
+            quads=Quads(vertex_shader=_VERTEX, table=particle_table, encoded=True),
+        )
+    )

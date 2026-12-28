@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import math
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -773,11 +774,15 @@ class TestTurnedEdges:
         assert any("焼く点が多すぎる" in entry for entry in report.lines())
 
 
-def _in_budget(room: int | None, body: str) -> tuple[MappedObject, CompatibilityReport, BakeTally]:
+def _in_budget(
+    room: int | None, body: str, *, generation: int = 2
+) -> tuple[MappedObject, CompatibilityReport, BakeTally]:
     """1 つのオブジェクトを、焼く枠 ``room`` の読み込みとして写す"""
     report = CompatibilityReport()
+    parsed = parse_exo(body).objects[0]
+    entries = tuple(replace(entry, generation=generation) for entry in parsed.entries)
     with bake_budget(room) as tally:
-        item = map_object(parse_exo(body).objects[0], RATE, report=report)
+        item = map_object(replace(parsed, entries=entries), RATE, report=report)
     assert item is not None
     return item, report, tally
 
@@ -1068,7 +1073,8 @@ class TestObjectBaking:
             "出力頻度=20\n生存時間=1,5,反復移動,0|15\n出力速度=400,800,反復移動,0|15\n"
             "重力=0,50,反復移動,0|15\n"
         )
-        item, report, tally = _in_budget(room, body)
+        # 先頭の値で止めるのは AviUtl1 の物だけ AviUtl2 の物は生まれた時の値を全部使う
+        item, report, tally = _in_budget(room, body, generation=1)
         assert len(_param(item, "pos_x").keyframes) == (3 if kept else 0)
         assert tally.stopped == (0 if kept else 1)
         assert tally.baked == (3 if kept else 0)

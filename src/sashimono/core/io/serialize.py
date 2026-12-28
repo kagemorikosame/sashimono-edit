@@ -223,6 +223,8 @@ NEWER_KINDS: frozenset[str] = frozenset(
         "lens_flare",
         "scanlines",
         "vignette",
+        # AviUtl2 の パーティクル出力（#595） 粒が生まれた時の値で動く
+        "particle_output",
         # カメラ制御（#592） 10 を読む本体はカメラを知らず、受け持つ物を平らに並べて描く
         CAMERA_KIND,
         # 3D の光・ブルーム・カメラの動き・材質・カメラ制御オプション・立体と変形と、

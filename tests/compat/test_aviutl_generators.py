@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping
+from dataclasses import replace
 
 import pytest
 
@@ -19,14 +20,20 @@ from sashimono.core.io.presets import Preset
 from sashimono.core.model import AnimatedValue, Clip, Effect, Keyframe, ParamValue
 from sashimono.core.model.timeline import GROUP_LAYERS
 from sashimono.core.timebase import FrameRate
+from sashimono.effects.particle_output import PARTICLE_OUTPUT
 from sashimono.effects.scenery import VIGNETTE
 from sashimono.effects.sources import FILTER, GROUP
 
 RATE = FrameRate(60)
 
 
-def _map(*blocks: str, frames: str = "0,59") -> tuple[Clip | None, CompatibilityReport]:
-    """``blocks`` を積んだ 1 つのオブジェクト 各要素は ``名前\\n項目=値`` の形"""
+def _map(
+    *blocks: str, frames: str = "0,59", generation: int = 2
+) -> tuple[Clip | None, CompatibilityReport]:
+    """``blocks`` を積んだ 1 つのオブジェクト 各要素は ``名前\\n項目=値`` の形
+
+    ``generation=1`` は同じ中身を AviUtl1 の物として読む
+    """
     lines = ["[Object]", f"frame={frames}"]
     for index, block in enumerate(blocks):
         name, _, body = block.partition("\n")
@@ -34,7 +41,9 @@ def _map(*blocks: str, frames: str = "0,59") -> tuple[Clip | None, Compatibility
         lines.append(f"effect.name={name}")
         lines.extend(line for line in body.splitlines() if line)
     report = CompatibilityReport()
-    item = map_object(parse_exo("\n".join(lines) + "\n").objects[0], RATE, report=report)
+    parsed = parse_exo("\n".join(lines) + "\n").objects[0]
+    entries = tuple(replace(entry, generation=generation) for entry in parsed.entries)
+    item = map_object(replace(parsed, entries=entries), RATE, report=report)
     return (item.clip if item is not None else None), report
 
 
@@ -70,15 +79,92 @@ class TestScenery:
         assert _value(clip.source.params, "direction_y") == -300.0
         assert not report.missing
 
-    def test_items_we_do_not_draw_are_counted_only_when_moved(self) -> None:
-        """既定のままでも数えると、全部入りの .aup2 で写せない所が消えない
+    @pytest.mark.parametrize("name", ["雲", "水面"])
+    def test_the_position_is_kept(self, name: str) -> None:
+        """位置補正 を落とすと、地平線と水平線がどの作品でも同じ高さになる"""
+        clip, report = _map(f"{name}\n位置補正=60.0", DRAW)
+        assert clip is not None and clip.source is not None
+        assert _value(clip.source.params, "position") == 60.0
+        assert not report.missing
 
-        動かした物を数えないと違う絵に気付けない
-        """
-        clip, report = _map("雲\n位置補正=25.0", DRAW)
-        assert clip is not None and not report.missing
-        _, report = _map("雲\n位置補正=60.0", DRAW)
-        assert "雲の項目: 位置補正" in report.missing
+    @pytest.mark.parametrize(
+        ("written", "shape"),
+        [("四角形", "square"), ("三角形", "triangle"), ("六角形", "hexagon"), ("星型", "star")],
+    )
+    def test_grain_and_halo_shapes(self, written: str, shape: str) -> None:
+        """形を落とすと、四角い紙吹雪も丸い雪になる"""
+        clip, report = _map(f"雪\n形状={written}", DRAW)
+        assert clip is not None and clip.source is not None
+        assert clip.source.params["shape"] == shape
+        assert not report.missing
+        clip, report = _map(f"レンズフレア\n形状={written}", DRAW)
+        assert clip is not None and clip.source is not None
+        assert clip.source.params["halo_shape"] == shape
+        assert not report.missing
+
+    def test_an_unknown_shape_is_counted(self) -> None:
+        """知らない名前を黙って円にすると、違う形で描いたのに気付けない"""
+        clip, report = _map("雪\n形状=ハート", DRAW)
+        assert clip is not None and clip.source is not None
+        assert clip.source.params["shape"] == "circle"
+        assert "雪の形状: ハート" in report.missing
+
+    @pytest.mark.parametrize("name", ["雪", "雨"])
+    def test_grains_are_scaled_one_by_one(self, name: str) -> None:
+        """変形で縮めると、画面いっぱいの雪が真ん中の四角に縮む 粒の大きさへ移せば散らばりは残る"""
+        draw = DRAW.replace("拡大率=100.000", "拡大率=50.000") + "\nZ軸回転=30.00"
+        clip, report = _map(f"{name}\n単一オブジェクト化=0", draw)
+        assert clip is not None and clip.source is not None
+        assert _value(clip.source.params, "each_scale") == 50.0
+        assert _value(clip.source.params, "each_angle") == 30.0
+        assert not [effect for effect in clip.effects if effect.kind == "transform"]
+        assert not report.missing
+
+    def test_a_single_object_is_scaled_as_a_picture(self) -> None:
+        """単一オブジェクト化 を入れた雪まで粒ごとに縮めると、散らばりの幅が AviUtl2 と違う"""
+        draw = DRAW.replace("拡大率=100.000", "拡大率=50.000")
+        clip, report = _map("雪\n単一オブジェクト化=1", draw)
+        assert clip is not None and clip.source is not None
+        assert _value(clip.source.params, "each_scale") == 100.0
+        (placed,) = (effect for effect in clip.effects if effect.kind == "transform")
+        assert _value(placed.params, "scale") == 50.0
+        assert not report.missing
+
+    @pytest.mark.parametrize(
+        ("name", "scale"), [("雪", "2000.000"), ("雨", "50.000,100.000,直線移動,0")]
+    )
+    def test_grains_we_cannot_scale_are_counted(self, name: str, scale: str) -> None:
+        """粒の欄の範囲の外と、雨の動く拡大率（升目が変わって筋が跳ぶ）は描けない 黙ると違いに
+        気付けない"""
+        _, report = _map(
+            f"{name}\n単一オブジェクト化=0", DRAW.replace("拡大率=100.000", f"拡大率={scale}")
+        )
+        assert report.missing
+
+    def test_lens_flare_parts(self) -> None:
+        """1 つでも落とすと、輪の数や光輪の大きさが既定のままのレンズフレアになる"""
+        clip, report = _map(
+            "レンズフレア\n光芒拡大率=2.0\n虹輪開閉率=1.5\n虹輪数=3\n形状角度=45.00\n"
+            "光輪ｽｸﾘｰﾝ合成=1",
+            DRAW,
+        )
+        assert clip is not None and clip.source is not None
+        params = clip.source.params
+        assert params["manner"] == "aviutl"
+        assert params["halo_screen"] is True
+        names = ("ray_scale", "ring_open", "ring_count", "halo_angle")
+        assert [_value(params, name) for name in names] == [2.0, 1.5, 3.0, 45.0]
+        assert not report.missing
+
+    @pytest.mark.parametrize("name", ["フレア", "レンズフレア"])
+    def test_lights_are_added_to_the_picture_below(self, name: str) -> None:
+        """光を普通に重ねると、明るい絵の上で周りが暗くなる 選んだ合成モードは変えない"""
+        clip, _ = _map(name, DRAW)
+        assert clip is not None and clip.blend_mode == "add"
+        clip, _ = _map(name, DRAW.replace("合成モード=通常", "合成モード=乗算"))
+        assert clip is not None and clip.blend_mode == "multiply"
+        clip, _ = _map("雪", DRAW)
+        assert clip is not None and clip.blend_mode == "normal"
 
     def test_scanlines(self) -> None:
         """走査線を読めないと、AviUtl2 の作品の線が消える"""
@@ -105,35 +191,106 @@ class TestVignette:
         assert effect.params["aspect"] is True
         assert not report.missing
 
-    def test_a_moved_light_strength_is_counted(self) -> None:
-        # 光の強さ は一様な灰の上で 100 まで上げても明るさが変わらなかった 測れていないので数える
-        _, report = _map("周辺ボケ光量\n光の強さ=100.0", DRAW)
+    def test_the_light_strength_is_kept(self) -> None:
+        """光の強さ を落とすと、点の光が円に広がらず、ただのぼけになる"""
+        clip, report = _map("周辺ボケ光量\n光の強さ=30.0", DRAW)
+        assert clip is not None
+        (effect,) = (effect for effect in clip.effects if effect.kind == VIGNETTE)
+        assert effect.params["manner"] == "aviutl"
+        assert _value(effect.params, "light_power") == 30.0
+        assert not report.missing
+
+    def test_an_aviutl1_vignette_keeps_the_previous_look(self) -> None:
+        """AviUtl1 の物は測っていない 新しい効き方を当てると、今まで読めた .exo の絵が変わる"""
+        clip, report = _map("周辺ボケ光量\n光の強さ=30.0", DRAW, generation=1)
+        assert clip is not None
+        (effect,) = (effect for effect in clip.effects if effect.kind == VIGNETTE)
+        assert effect.params["manner"] == "native"
         assert "周辺ボケ光量の項目: 光の強さ" in report.missing
 
 
 class TestPlacements:
     def test_particle_output_turns_the_square_into_particles(self) -> None:
-        """向きの換算を間違えると、粒が真下ではなく右へ飛ぶ 生存時間 0 を 0 秒にすると粒が出ない"""
+        """項目を取り違えると違う動きになる X を変形へ渡すと、放った粒まで一緒に動く"""
         clip, report = _map(
             "図形\n図形の種類=四角形\nサイズ=40\n色=ffffff",
-            "パーティクル出力\nX=100.00\nY=0.00\nZ=0.00\n出力頻度=20.0\n出力速度=400.0\n"
-            "加速度=0.0\n出力方向=90.00\n拡散角度=30.00\n透過率=0.00\n透過速度=0.00\n"
-            "拡大率=100.000\n拡大速度=0.000\n回転角=0.00\n回転速度=0.00\n重力=0.00\n"
-            "生存時間=0.0\n出力終了調整=0.0\n合成モード=通常",
+            "パーティクル出力\nX=100.00\nY=50.00\nZ=30.00\n出力頻度=20.0\n出力速度=400.0\n"
+            "加速度=10.0\n出力方向=90.00\n拡散角度=30.00\n透過率=5.00\n透過速度=6.00\n"
+            "拡大率=100.000\n拡大速度=7.000\n回転角=8.00\n回転速度=0.50\n重力=9.00\n"
+            "生存時間=2.0\n出力終了調整=0.5\n合成モード=加算\n"
+            "移動範囲の座標からランダムに出力=1\n出力方向の基準を移動方向にする=1\n"
+            "回転角の基準を移動方向にする=1\n3Dランダム回転=1",
+        )
+        assert clip is not None
+        (particles,) = clip.effects
+        assert particles.kind == PARTICLE_OUTPUT
+        params = particles.params
+        numbers = {
+            "rate": 20.0,
+            "speed": 400.0,
+            "acceleration": 10.0,
+            "emit_angle": 90.0,
+            "spread": 30.0,
+            "gravity": 9.0,
+            "lifetime": 2.0,
+            "stop_before": 0.5,
+            "emitter_x": 100.0,
+            # AviUtl2 の Y は下が正 こちらは上が正
+            "emitter_y": -50.0,
+            "emitter_z": 30.0,
+            "size": 100.0,
+            "growth": 7.0,
+            "rotation": 8.0,
+            # 回転速度 は 1 秒の回転の数
+            "spin": 180.0,
+            "transparency": 5.0,
+            "fade_speed": 6.0,
+        }
+        assert {name: _value(params, name) for name in numbers} == numbers
+        for name in ("random_place", "follow_direction", "follow_rotation", "tumble"):
+            assert params[name] is True
+        # 合成モード は粒どうしではなく、重ね終えた絵が下へ混ざるときに効いた（xpt_blend）
+        assert clip.blend_mode == "add"
+        assert not report.missing
+
+    def test_the_spin_is_held_inside_ten_turns(self) -> None:
+        """範囲の外の回転速度を通すと、AviUtl2 では 1 秒 10 回転の粒が 90 回転で回る"""
+        clip, _ = _map("図形\nサイズ=40", "パーティクル出力\n回転速度=-90.0,45.0,直線移動,0")
+        assert clip is not None
+        spin = clip.effects[0].params["spin"]
+        assert isinstance(spin, AnimatedValue)
+        assert (spin.at(0), spin.at(59)) == (-3600.0, 3600.0)
+
+    def test_two_outputs_do_not_share_their_random_numbers(self) -> None:
+        """種を固定すると、並べた 2 つの放つ所から同じ形に粒が散る"""
+        seeds = set()
+        for frames in ("0,59", "10,69"):
+            clip, _ = _map("図形\nサイズ=40", "パーティクル出力", frames=frames)
+            assert clip is not None
+            seeds.add(_value(clip.effects[0].params, "seed"))
+        assert len(seeds) == 2
+
+    def test_too_many_measured_particles_are_counted(self) -> None:
+        """描く側は 4096 粒までしか重ねない 黙って通すと古い粒が消えたのに気付けない"""
+        _, report = _map("図形\nサイズ=40", "パーティクル出力\n出力頻度=1000.0\n出力速度=100.0")
+        assert any("同時に居る粒の数" in line for line in report.missing)
+
+    def test_aviutl1_particles_stay_the_previous_effect(self) -> None:
+        """AviUtl1 の物は測っていない 新しい種類へ替えると、今まで読めた .exo の粒の動きが変わる
+
+        向きの換算を間違えると、粒が真下ではなく右へ飛ぶ 生存時間 0 を 0 秒にすると粒が出ない
+        """
+        clip, report = _map(
+            "図形\nサイズ=40",
+            "パーティクル出力\n出力頻度=20.0\n出力速度=400.0\n加速度=400.0\n出力方向=90.00\n"
+            "生存時間=0.0",
+            generation=1,
         )
         assert clip is not None
         (particles,) = (effect for effect in clip.effects if effect.kind == "particles")
         # 出力方向 90 は左 粒の放つ角度は 90 が真下なので 180
         assert _value(particles.params, "emit_angle") == 180.0
-        assert _value(particles.params, "rate") == 20.0
-        assert _value(particles.params, "speed") == 400.0
-        # 生存時間 0 は画面の外へ出るまで 対角線を進む時間より長く持たせる
         assert _value(particles.params, "lifetime") > 2203.0 / 400.0
-        assert not report.missing
-
-    def test_particle_acceleration_is_counted(self) -> None:
-        """写せない項目を黙って捨てると、加速しない粒のまま気付けない"""
-        _, report = _map("図形\nサイズ=40", "パーティクル出力\n加速度=400.0")
         assert "パーティクル出力の項目: 加速度" in report.missing
 
     def test_group_control_and_image_composite(self) -> None:
@@ -195,12 +352,14 @@ PARTICLES = (
 
 def _particles(frames: str = "0,59", **values: str) -> tuple[Clip, CompatibilityReport]:
     fields = {"rate": "20.0", "speed": "400.0", "gravity": "0.00", "life": "0.0", **values}
-    clip, report = _map("図形\nサイズ=40", PARTICLES.format(**fields), frames=frames)
+    clip, report = _map("図形\nサイズ=40", PARTICLES.format(**fields), frames=frames, generation=1)
     assert clip is not None
     return clip, report
 
 
 class TestParticleLimits:
+    """AviUtl1 の パーティクル出力（``particles`` へ読む道）で、描けない分を記録する"""
+
     def test_too_many_particles_at_once_are_counted(self) -> None:
         """描く側は同時に 4096 粒までしか描かない 黙って通すと古い粒が消えたのに気付けない"""
         _, report = _particles(rate="1000.0", life="10.0")
@@ -393,16 +552,16 @@ class TestPresetVersion:
             Preset(name="ぼかし有り", effects=(effect,)).to_dict()["version"] == PRESET_VERSION == 5
         )
 
-    @pytest.mark.parametrize("kind", ["source", "vignette"])
+    @pytest.mark.parametrize("kind", ["source", "vignette", PARTICLE_OUTPUT])
     def test_scenery_needs_the_new_version(self, kind: str) -> None:
-        """版 4 を読む本体は風景を描かず、周辺ボケ光量も掛けずに黙って当てる"""
+        """版 4 を読む本体は風景を描かず、周辺ボケ光量もパーティクル出力も掛けずに黙って当てる"""
         from sashimono.effects import registry
         from sashimono.effects.scenery import SNOW
 
         if kind == "source":
             preset = Preset(name="雪", source=SNOW.create())
         else:
-            preset = Preset(name="周辺", effects=(registry.require(VIGNETTE).create(),))
+            preset = Preset(name="周辺", effects=(registry.require(kind).create(),))
         assert preset.to_dict()["version"] == PRESET_VERSION == 5
 
     def test_a_manner_alone_needs_the_same_version(self) -> None:
@@ -440,8 +599,9 @@ class TestProjectVersion:
         project = project_from_dict(written)
         assert project.timeline.tracks[0].clips[0].source is not None
 
-    def test_a_vignette_is_written_as_12(self) -> None:
-        """11 を読む本体は周辺ボケ光量を知らず、掛けないまま黙って開く"""
+    @pytest.mark.parametrize("kind", [VIGNETTE, PARTICLE_OUTPUT])
+    def test_a_new_effect_is_written_as_12(self, kind: str) -> None:
+        """11 を読む本体は周辺ボケ光量とパーティクル出力を知らず、掛けないまま黙って開く"""
         from sashimono.effects import registry
         from sashimono.effects.sources import FILTER as FILTER_SOURCE
 
@@ -449,7 +609,7 @@ class TestProjectVersion:
             timeline_start=0,
             duration=60,
             source=FILTER_SOURCE.create(),
-            effects=(registry.require(VIGNETTE).create(),),
+            effects=(registry.require(kind).create(),),
         )
         assert self._written(clip)["version"] == 12
 

@@ -37,6 +37,7 @@ from sashimono.effects.spec import (
     CheckSpec,
     ColorSpec,
     ParameterSpec,
+    SelectSpec,
     TrackSpec,
 )
 
@@ -123,6 +124,55 @@ def _shader(body: str) -> str:
     return PRELUDE + _COMMON + body
 
 
+#: 効き方 前からの形と、AviUtl2 に描かせた絵へ合わせた形 番号をシェーダへ渡すので、足すときは後ろへ
+#: 既定を前からの形にするのは、置いてある物の見た目を変えないため（読み込みだけが後ろを選ぶ）
+_MANNERS: tuple[tuple[str, str], ...] = (
+    ("native", tr_later("標準")),
+    ("aviutl", tr_later("AviUtl2 と同じ")),
+)
+
+#: 粒と光輪の形 番号をシェーダ（``shape_edge``）へ渡すので、並びを変えない
+_SHAPES: tuple[tuple[str, str], ...] = (
+    ("circle", tr_later("円")),
+    ("square", tr_later("四角形")),
+    ("triangle", tr_later("三角形")),
+    ("hexagon", tr_later("六角形")),
+    ("star", tr_later("星型")),
+)
+
+#: 形の縁までの距離（内が負 画素） r は外接する円の半径（四角は一辺の半分） 頂点は上に向く
+#: 三角形は 80 の大きさで幅 70・高さ 60 になる AviUtl2 の図形と同じ寸法
+_SHAPE_EDGE = """
+float regular_edge(vec2 p, float r, float sides) {
+    float half_turn = PI / sides;
+    float a = atan(p.x, p.y);
+    a = abs(mod(a, 2.0 * half_turn) - half_turn);
+    return length(p) * cos(a) - r * cos(half_turn);
+}
+float star_edge(vec2 p, float r) {
+    // 五芒星 へこむ頂点の半径は外の 0.382 倍
+    float a = abs(mod(atan(p.x, p.y) + PI * 0.2, PI * 0.4) - PI * 0.2);
+    vec2 q = length(p) * vec2(sin(a), cos(a));
+    vec2 tip = vec2(0.0, r);
+    vec2 dent = 0.381966 * r * vec2(sin(PI * 0.2), cos(PI * 0.2));
+    vec2 edge = normalize(dent - tip);
+    return dot(q - tip, vec2(-edge.y, edge.x));
+}
+float shape_edge(int shape, vec2 p, float r) {
+    if (shape == 1) return max(abs(p.x), abs(p.y)) - r;
+    if (shape == 2) return regular_edge(p, r, 3.0);
+    if (shape == 3) return regular_edge(p, r, 6.0);
+    if (shape == 4) return star_edge(p, r);
+    return length(p) - r;
+}
+vec2 turned_back(vec2 p, float degrees) {
+    // 時計回りに degrees だけ回して描くための、元の座標への戻し
+    float a = radians(degrees);
+    return vec2(p.x * cos(a) - p.y * sin(a), p.x * sin(a) + p.y * cos(a));
+}
+"""
+
+
 #: 落ちる粒の層の数 奥行きを層に分け、層ごとに大きさと速さをそろえる
 #: 層を増やすと奥行きのつながりはなめらかになるが、1 画素の手間が層の数に比例して増える
 _SNOW_LAYERS = 12
@@ -136,6 +186,7 @@ _REACH_LIMIT = 96
 
 _SNOW = _shader(
     f"const int LAYERS = {_SNOW_LAYERS};\nconst int REACH_LIMIT = {_REACH_LIMIT};\n"
+    + _SHAPE_EDGE
     + """
 uniform float count;
 uniform float speed;
@@ -144,7 +195,24 @@ uniform float sway_width;
 uniform float sway_speed;
 uniform float depth;
 uniform float size;
+uniform int shape;
+uniform float each_scale;
+uniform float each_angle;
 uniform vec4 color;
+
+// 粒の濃さ 円の縁のぼけ（半径の 0.35 倍から 1 倍）と同じ幅で、ほかの形の縁もぼかす
+// AviUtl2 の四角は横と縦に別々にぼかした形、三角と星は細い分だけ真ん中も薄かった（xsn_shape）
+float flake(vec2 p, float r) {
+    if (shape == 0) return 1.0 - smoothstep(0.35 * r, r, length(p));
+    p = turned_back(p, each_angle);
+    if (shape == 1) {
+        return (1.0 - smoothstep(0.35 * r, r, abs(p.x)))
+            * (1.0 - smoothstep(0.35 * r, r, abs(p.y)));
+    }
+    float soft = 0.325 * r;
+    float body = 1.0 - smoothstep(-soft, soft, shape_edge(shape, p, 0.675 * r));
+    return body * (shape == 4 ? 0.82 : shape == 2 ? 0.95 : 1.0);
+}
 
 void main() {
     vec2 p = scenery_point();
@@ -165,7 +233,7 @@ void main() {
         // 奥ほど小さく遅い 奥行き 15 で、手前の粒の面積に対する平均の面積が 1/16 ほど（gsn01）
         float scale = 1.0 / (1.0 + max(depth, 0.0) * z);
         // 半径はサイズ 15 で 10 画素 奥行き 0 の画面の平均の明るさ（gsn05 の 24.9）に合わせた
-        float radius = size * 0.67 * scale;
+        float radius = size * 0.67 * scale * max(each_scale, 0.0) * 0.01;
         // 速度 8 で手前の粒が 1 秒に 900 画素落ちた（60fps で 1 フレーム 15 画素 gsn05）
         vec2 travel = heading * speed * 112.5 * scale * u_time;
         float sway = sway_width * 10.0 * scale;
@@ -173,7 +241,8 @@ void main() {
         vec2 base = floor(q / cell);
         // 粒の中心は自分の升目の中にあり、そこから左右へ sway、どの向きへも半径だけ広がる
         // 隣の升目より遠くは、その分の升目の数だけ調べる
-        float r_reach = max(radius, 0.75);
+        // 四角の角は半径の √2 倍まで届く
+        float r_reach = max(radius, 0.75) * (shape == 0 ? 1.0 : 1.4143);
         int reach_y = min(int(floor(r_reach / cell)) + 1, REACH_LIMIT);
         int reach_x = min(int(floor((r_reach + abs(sway)) / cell)) + 1, REACH_LIMIT);
         for (int iy = 0; iy <= 2 * REACH_LIMIT; ++iy) {
@@ -188,11 +257,10 @@ void main() {
                     * cell;
                 float phase = scenery_rand(c, salt + 3.0) * 6.2831853;
                 centre.x += sin(u_time * sway_speed * 1.5 + phase) * sway;
-                float d = length(q - centre);
                 // 1 画素より小さい粒は面積の分だけ薄く描く 縮めて消すと奥の粒が見えなくなる
                 float r = max(radius, 0.75);
                 float peak = radius >= 0.75 ? 1.0 : (radius / 0.75) * (radius / 0.75);
-                alpha = max(alpha, peak * (1.0 - smoothstep(0.35 * r, r, d)));
+                alpha = max(alpha, peak * flake(q - centre, r));
             }
         }
     }
@@ -208,6 +276,9 @@ _RAIN_COUNT_MAX = 20000.0
 _RAIN_SPEED_MAX = 100.0
 _RAIN_LENGTH_MAX = 100.0
 _RAIN_DEPTH_MAX = 100.0
+#: 粒 1 つずつの大きさの範囲（%） 雨は筋の長さで調べる升目の数が決まるので、上限が要る
+_EACH_MIN = 1.0
+_EACH_MAX = 1000.0
 
 #: 雨の筋を傾きで分ける組の数の上限 組ごとに、組の真ん中の傾きへ回した座標で升目を切る
 #: 組の数を増やすと 1 組の傾きの幅が狭まり、粒の減った組の升目は横に広がるので、筋が升目から
@@ -227,6 +298,9 @@ _RAIN_COLUMNS = 1024
 #: 7000 回 小さい絵の 1 回は軽いので、192x108 の 7000 回でも 1 枚数秒で描ける
 #: 上限を置くのは、2x2 のような絵では 3500 万回になり、書き出しが終わらないため
 _RAIN_PASS_CEILING = 16384
+
+#: 雪と雨の、粒 1 つずつの大きさの項目
+EACH_SCALE = "each_scale"
 
 #: 風景の描き方に渡す画面の大きさ（プロジェクトの画素） 描画を分ける回数を決めるのに使う
 SCREEN_WIDTH = "_screen_width"
@@ -264,6 +338,8 @@ _RAIN = _shader(
     f"const float SPEED_MAX = {_RAIN_SPEED_MAX!r};\n"
     f"const float LENGTH_MAX = {_RAIN_LENGTH_MAX!r};\n"
     f"const float DEPTH_MAX = {_RAIN_DEPTH_MAX!r};\n"
+    f"const float EACH_MIN = {_EACH_MIN!r};\n"
+    f"const float EACH_MAX = {_EACH_MAX!r};\n"
     + """
 uniform float count;
 uniform float speed;
@@ -274,6 +350,8 @@ uniform float streak_length;
 uniform float spread_peak;
 uniform float spread_limit;
 uniform float cell_scale;
+uniform float each_scale;
+uniform float each_angle;
 uniform vec4 color;
 
 // 項目の範囲へ収めた値（:func:`_tidy` と同じ） 描く回数の見積もりは範囲の中の値で数えるので、
@@ -282,6 +360,7 @@ float rain_count;
 float rain_speed;
 float rain_length;
 float rain_depth;
+float rain_each;
 
 // 角度 a だけ戻した座標（a の向きがまっすぐ下になる）
 vec2 rain_turn(vec2 v, float a) {
@@ -308,8 +387,8 @@ RainLayer rain_layer(int layer, float area, float dev, float dev_peak) {
     // 速度 4 で奥行き 0 の筋が 1 フレーム 112 画素動いた（60fps grn05）
     l.velocity = rain_speed * 1680.0 * l.scale;
     // 長さ 4 の筋は 1 フレームに動く距離の 2.2 倍（grn05 の縦の筋の長さ 246 画素）
-    l.reach = max(rain_length * 0.55 * l.velocity / 60.0, 2.0 * l.scale + 1.0);
-    l.width = 0.8 + 1.2 * l.scale;
+    l.reach = max(rain_length * 0.55 * l.velocity / 60.0, 2.0 * l.scale + 1.0) * rain_each;
+    l.width = (0.8 + 1.2 * l.scale) * rain_each;
     // 組の数はクリップの中で一番大きい拡散で決める（拡散を動かしても升目と乱数が変わらない）
     // 調べる升目の数（組の数 x 横の升目の数）が一番少ない物を 2 の累乗から選ぶ
     float best = 1e30;
@@ -342,6 +421,11 @@ void main() {
     rain_speed = clamp(speed, 0.0, SPEED_MAX);
     rain_length = clamp(streak_length, 0.0, LENGTH_MAX);
     rain_depth = clamp(depth, 0.0, DEPTH_MAX);
+    rain_each = clamp(each_scale, EACH_MIN, EACH_MAX) * 0.01;
+    // 筋だけをその場で回す 升目も筋の向きへ回し、落ちる向きだけを元のまま残す 回さない
+    // ときは落ちる向きが升目の縦とぴったり重なり、前と同じ絵になる
+    float turn = radians(each_angle);
+    vec2 fall = vec2(-sin(turn), cos(turn));
     float per_layer = rain_count / float(LAYERS);
     if (per_layer < 0.01) { frag_color = vec4(color.rgb, alpha); return; }
     // AviUtl2 の方向 40 は縦から 16 度ほどの傾きの筋になった（grn01）
@@ -373,7 +457,8 @@ void main() {
         // 縦は升目を絵の外へ出るまでの長さで巡らせる 動いた分を巡らせないと、時間とともに
         // 座標が大きくなり、拡散を動かして組を回したときに筋が大きく跳ぶ
         float rows = ceil((diagonal + l.reach) / l.cell.y) + 2.0;
-        float travel = mod(l.velocity * u_time, rows * l.cell.y);
+        float gone = l.velocity * u_time;
+        vec2 travel = vec2(gone * fall.x, mod(gone * fall.y, rows * l.cell.y));
         float bright = 0.35 * mix(0.55, 1.0, l.scale);
         float salt = float(layer) * 5.0 + 40.0;
         for (int i = 0; i < COLUMNS; ++i) {
@@ -384,7 +469,7 @@ void main() {
             // 組の真ん中の傾き 組が 1 つなら 0
             float centre = -dev + (float(b) + 0.5) * band;
             // 筋は組の真ん中の向きへ落ちる 組ごとに回した座標で、まっすぐ下へ動く
-            vec2 q = rain_turn(p, lean + centre) + vec2(0.0, travel);
+            vec2 q = rain_turn(p, lean + centre - turn) + travel;
             vec2 base = floor(q / l.cell);
             float bucket_salt = salt + float(b) * 0.37;
             for (int dy = -1; dy <= 1; ++dy) {
@@ -410,6 +495,10 @@ void main() {
 }
 """
 )
+
+
+#: 描く回数を決める数の並び（:func:`_rain_columns_of` の引数）
+_RainNumbers = tuple[int, int, float, float, float, float, float, float, float, float]
 
 
 def _tidy(number: float, spec: TrackSpec, *, sign_free: bool = False) -> float:
@@ -511,6 +600,7 @@ def _rain_columns_of(
     depth: float,
     spread: float,
     peak: float,
+    each: float,
     cell_scale: float,
 ) -> int:
     """雨を描くのに 1 画素が調べる升目の列の数 シェーダの ``rain_layer`` と同じ式
@@ -527,8 +617,8 @@ def _rain_columns_of(
     for layer in range(_RAIN_LAYERS):
         scale = 1.0 / (1.0 + depth * (layer + 0.5) / _RAIN_LAYERS)
         velocity = speed * 1680.0 * scale
-        reach = max(length * 0.55 * velocity / 60.0, 2.0 * scale + 1.0)
-        line = 0.8 + 1.2 * scale
+        reach = max(length * 0.55 * velocity / 60.0, 2.0 * scale + 1.0) * each * 0.01
+        line = (0.8 + 1.2 * scale) * each * 0.01
         best = math.inf
         columns = 0
         k = 1
@@ -556,7 +646,7 @@ def _passes_of_columns(columns: int) -> int:
 
 def _rain_numbers(
     params: Mapping[str, ParamValue], span: tuple[int, int] | None = None
-) -> tuple[int, int, float, float, float, float, float, float, float]:
+) -> _RainNumbers:
     """描く回数を決める数 :func:`_rain_columns_of` の引数の並び
 
     描くフレームの値なら、そのフレームでシェーダが使う値そのもの 動く値なら、列が一番
@@ -574,6 +664,7 @@ def _rain_numbers(
         _read(params, "depth", lowest=True, span=span),
         spread,
         peak,
+        _read(params, EACH_SCALE, span=span),
         _read(params, CELL_SCALE, span=span),
     )
 
@@ -594,10 +685,8 @@ def rain_passes(params: Mapping[str, ParamValue]) -> int:
 
 
 @functools.lru_cache(maxsize=256)
-def _spread_limit_of(
-    numbers: tuple[int, int, float, float, float, float, float, float, float], passes: int
-) -> float:
-    width, height, count, speed, length, depth, spread, peak, cell_scale = numbers
+def _spread_limit_of(numbers: _RainNumbers, passes: int) -> float:
+    width, height, count, speed, length, depth, spread, peak, each, cell_scale = numbers
     if _passes_of_columns(_rain_columns_of(*numbers)) <= passes:
         return 180.0
     low, high = 0.0, max(peak, spread)
@@ -613,6 +702,7 @@ def _spread_limit_of(
             depth,
             min(spread, middle),
             min(peak, middle),
+            each,
             cell_scale,
         )
         if _passes_of_columns(_rain_columns_of(*narrowed)) <= passes:
@@ -634,9 +724,7 @@ def rain_spread_limit(
 
 
 @functools.lru_cache(maxsize=256)
-def _cell_scale_of(
-    numbers: tuple[int, int, float, float, float, float, float, float, float],
-) -> float:
+def _cell_scale_of(numbers: _RainNumbers) -> float:
     """描く回数を :data:`_RAIN_PASS_CEILING` に収める升目の広げ方（面積の倍率） 収まるなら 1
 
     広げた升目にも粒は 1 つなので、広げた分だけ粒が減る 筋が欠けたり升目の境で切れたりはしない
@@ -654,7 +742,7 @@ def _cell_scale_of(
             high = middle
         else:
             low = middle
-    width, height, count, speed, length, _, spread, _, _ = numbers
+    width, height, count, speed, length, _, spread, _, _, _ = numbers
     _log.warning(
         "雨の描く回数が上限 %d 回を越えるので、升目を %.3g 倍に広げて描く"
         "（画面 %dx%d・個数 %g・速度 %g・長さ %g・拡散 %g）",
@@ -702,11 +790,14 @@ uniform float aerial;
 uniform float detail;
 uniform float change_speed;
 uniform float resolution;
+uniform float position;
 uniform vec4 color;
 
 void main() {
     vec2 p = scenery_point();
     vec2 half_size = scenery_half();
+    // 位置補正 1 につき画面の高さの 1/100 だけ、絵の全体が下へ動く（xcl_pos で測った）
+    p.y += (position - 25.0) * 0.02 * half_size.y;
     float unit = half_size.y / 540.0;
     float x = p.x / half_size.x;
     float from_top = half_size.y - p.y;
@@ -741,11 +832,14 @@ uniform float ripple_position;
 uniform float ripple_speed;
 uniform float horizon_blur;
 uniform float resolution;
+uniform float position;
 uniform vec4 color;
 
 void main() {
     vec2 p = scenery_point();
     vec2 half_size = scenery_half();
+    // 雲とは逆に、増やすと上へ動く（xwt_pos）
+    p.y -= (position - 25.0) * 0.02 * half_size.y;
     float unit = half_size.y / 540.0;
     float x = p.x / half_size.x;
     float from_top = half_size.y - p.y;
@@ -802,8 +896,49 @@ float scenery_rays(vec2 d, float count, float reach, float change) {
 }
 """
 
+#: AviUtl2 と同じ効き方の、フレアとレンズフレアの光 どれも sRGB の値の足し算
+_LIGHT = """
+// 芯とにじみ サイズと 光芒拡大率 の 6 通りの半径ごとの明るさに合わせた（差は平均 1.4/255）
+float light_core(float r, float size) {
+    float x = r / size;
+    return clamp(0.365 * exp(-(x / 0.174) * (x / 0.174)) + 0.698 / (1.0 + pow(x / 0.367, 1.563))
+        - 0.023, 0.0, 1.0);
+}
+
+// 細い光芒 芯の近くでは見えず、長さの 4 割あたりがいちばん明るい（xlf_rays_scale の筋の形）
+float light_rays(vec2 p, float reach, float count, float change) {
+    float r = length(p);
+    if (r < 0.5 || r >= reach) return 0.0;
+    float t = r / reach;
+    float along = 1.98 * pow(t, 0.8) * pow(1.0 - t, 1.2);
+    float angle = atan(p.y, p.x);
+    float sum = 0.0;
+    int n = int(clamp(count, 0.0, 128.0));
+    for (int i = 0; i < 128; ++i) {
+        if (i >= n) break;
+        float a = scenery_rand(vec2(float(i), 3.0), 11.0) * 6.2831853
+            + u_time * change * (scenery_rand(vec2(float(i), 5.0), 13.0) - 0.5);
+        if (cos(angle - a) <= 0.0) continue;
+        float across = r * sin(angle - a);
+        float bright = mix(0.3, 1.0, scenery_rand(vec2(float(i), 7.0), 17.0));
+        sum += exp(-across * across * 0.35) * bright;
+    }
+    return sum * along;
+}
+
+// 足す光（sRGB）を、加算で重ねるクリップの色と不透明度へ直す
+// 加算は「下と色を足して白で切る」後に不透明度で混ぜるので、色を白まで明るくして薄く重ねると
+// 灰の上で足りなくなる（128 に 92 足すはずが 40） 色を暗く、不透明度を濃くして出す
+vec4 light_added(vec3 light) {
+    light = clamp(light, 0.0, 1.0);
+    float alpha = min(4.0 * max(light.r, max(light.g, light.b)), 1.0);
+    return vec4(alpha > 0.0 ? scenery_to_linear(light / alpha) : vec3(0.0), alpha);
+}
+"""
+
 _FLARE = _shader(
     _GLOW
+    + _LIGHT
     + """
 uniform float size;
 uniform float ray_length;
@@ -814,10 +949,39 @@ uniform float streak_length;
 uniform float streak_height;
 uniform float streak_count;
 uniform float blink;
+uniform int manner;
 uniform vec4 color;
+
+// AviUtl2 と同じ効き方 光が白から光芒色へ変わる速さと、横の筋の形を測りに合わせた（wfl gfl）
+vec4 flare_light(vec2 p) {
+    float s = max(size, 1.0);
+    float r = length(p);
+    vec3 hue = scenery_to_srgb(color.rgb);
+    float away = 1.0 - 1.0 / (1.0 + pow(r / (0.18 * s), 2.2));
+    vec3 light = mix(vec3(1.0), hue, away) * light_core(r, s / 1.13);
+    light += hue * light_rays(p, s * ray_length * 0.007, ray_count, ray_change)
+        * clamp(ray_strength, 0.0, 1.0) * 0.06;
+    int lines = int(clamp(streak_count, 0.0, 16.0));
+    for (int i = 0; i < 16; ++i) {
+        if (i >= lines || streak_length <= 0.0) break;
+        float a = PI * float(i) / max(float(lines), 1.0);
+        vec2 along = vec2(cos(a), sin(a));
+        float t = abs(dot(p, along)) / streak_length;
+        float y = dot(p, vec2(-along.y, along.x)) / max(streak_height * 42.0, 0.3);
+        float line = 0.9 * (1.0 - smoothstep(0.0, 1.0, t)) / (1.0 + y * y);
+        vec3 tinted = mix(vec3(1.0), hue, smoothstep(0.0, 0.8, t)) * line;
+        // 筋と芯は、足して白を越えないように重なっていた（どちらも明るい所で足し算より暗い）
+        light = 1.0 - (1.0 - min(light, 1.0)) * (1.0 - tinted);
+    }
+    return light_added(light * scenery_blink(blink) * clamp(color.a, 0.0, 1.0));
+}
 
 void main() {
     vec2 p = scenery_point();
+    if (manner == 1) {
+        frag_color = flare_light(p);
+        return;
+    }
     float r = length(p);
     float glow = scenery_glow(r, size, 0.45);
     // 芯は白く、外へ行くほど光芒色になる サイズの半分の半径で光芒色になりきった（gfl02）
@@ -849,6 +1013,8 @@ void main() {
 
 _LENS_FLARE = _shader(
     _GLOW
+    + _LIGHT
+    + _SHAPE_EDGE
     + """
 uniform float direction_x;
 uniform float direction_y;
@@ -862,6 +1028,13 @@ uniform float ring_scale;
 uniform float halo_strength;
 uniform float halo_scale;
 uniform float blink;
+uniform int manner;
+uniform float ray_scale;
+uniform float ring_open;
+uniform float ring_count;
+uniform int halo_shape;
+uniform float halo_angle;
+uniform bool halo_screen;
 uniform vec4 color;
 
 // 光輪（芯と向きを結ぶ線の上に並ぶ円） 位置は向きの長さに対する割合、大きさはサイズに対する割合
@@ -882,8 +1055,110 @@ vec3 rainbow(float t) {
     return clamp(vec3(abs(h - 3.0) - 1.0, 2.0 - abs(h - 2.0), 2.0 - abs(h - 4.0)), 0.0, 1.0);
 }
 
+// --- AviUtl2 と同じ効き方 ---
+// 光はどれも sRGB の値の足し算（灰 128 の上で、黒の上の値がそのまま足された wlf_gray0）
+
+// 光輪 位置は向きの長さに対する割合、大きさは一辺をサイズで割った物、色は sRGB
+// 1 つずつ離した四角（wlf_box_small ほか）から読んだ 置き方も色も 光芒色 によらない
+const int HALOS = 20;
+const float HALO_AT[HALOS] = float[](-0.2, 0.08, 0.18, 0.29, 0.40, 0.45, 0.56, 0.66, 0.68, 0.82,
+    0.85, 0.97, 1.13, 1.25, 1.30, 1.48, 1.68, 1.88, 2.12, 2.42);
+const float HALO_SIZE[HALOS] = float[](1.04, 1.56, 0.37, 0.205, 0.105, 0.163, 0.125, 0.073, 0.283,
+    0.112, 0.109, 0.167, 0.083, 0.062, 0.174, 0.102, 0.058, 0.116, 0.08, 0.06);
+const vec3 HALO_COLOR[HALOS] = vec3[](vec3(46, 64, 73), vec3(66, 51, 39), vec3(82, 156, 89),
+    vec3(127, 127, 255), vec3(191, 191, 127), vec3(127, 203, 178), vec3(178, 203, 127),
+    vec3(127, 178, 203), vec3(97, 196, 97), vec3(165, 216, 127), vec3(127, 203, 178),
+    vec3(152, 229, 127), vec3(127, 127, 255), vec3(127, 229, 152), vec3(178, 203, 127),
+    vec3(127, 255, 127), vec3(127, 152, 229), vec3(178, 203, 127), vec3(127, 229, 152),
+    vec3(127, 152, 229));
+
+// 虹輪の帯の内から外への色（sRGB 0..255） 9 点を直線でつなぐ（xlf_ring_open4 の切り口）
+const vec3 RAINBOW[9] = vec3[](vec3(1, 1, 6), vec3(5, 6, 40), vec3(11, 27, 74), vec3(17, 76, 75),
+    vec3(30, 119, 45), vec3(56, 94, 18), vec3(63, 39, 11), vec3(38, 8, 5), vec3(6, 1, 1));
+
+vec3 ring_light(vec2 p, vec2 toward, float s) {
+    // 外の円と、芯の側へずれた内の円に挟まれた三日月 開閉率を上げると外の円だけが大きくなり、
+    // 閉じた輪になる 内の円の方が大きい向きは欠ける
+    vec3 light = vec3(0.0);
+    int count = int(clamp(floor(ring_count + 0.5), 0.0, 5.0));
+    float unit = s * max(ring_scale, 0.0);
+    float reach = length(toward);
+    vec2 along = reach > 0.0 ? toward / reach : vec2(1.0, 0.0);
+    for (int i = 0; i < 5; ++i) {
+        if (i >= count) break;
+        // 輪が n 個なら、1 個のときの 2/(n+1), 4/(n+1), … 倍の大きさと位置に並ぶ
+        // 6 個から先は AviUtl2 でも出ない
+        float at = 2.0 * float(i + 1) / float(count + 1);
+        vec2 centre = toward * 0.591 * at;
+        float outer = (0.0362 + 0.5616 * ring_open) * unit * at;
+        float inner = (0.465 + 0.0424 * ring_open) * unit * at;
+        vec2 slip = along * reach * (0.077 + 0.0061 * ring_open) * at;
+        vec2 q = p - centre;
+        float distance = length(q);
+        if (distance < 1e-3 || distance > outer) continue;
+        // 同じ向きへ伸ばした線が内の円を出る所
+        vec2 way = q / distance;
+        float side = dot(way, slip);
+        float square = side * side - dot(slip, slip) + inner * inner;
+        if (square < 0.0) continue;
+        float from = -side + sqrt(square);
+        if (from >= outer || distance < from) continue;
+        float t = (distance - from) / (outer - from) * 8.0;
+        int step_ = int(min(floor(t), 7.0));
+        light += mix(RAINBOW[step_], RAINBOW[step_ + 1], t - float(step_)) / 255.0;
+    }
+    return light * clamp(ring_strength, 0.0, 1.0);
+}
+
+vec3 with_halos(vec3 light, vec2 p, vec2 toward, float s) {
+    float reach = length(toward);
+    vec2 along = reach > 0.0 ? toward / reach : vec2(1.0, 0.0);
+    float strength = clamp(halo_strength, 0.0, 1.0);
+    if (strength <= 0.0) return light;
+    for (int i = 0; i < HALOS; ++i) {
+        vec2 at = toward * HALO_AT[i];
+        float r = 0.5 * HALO_SIZE[i] * s * max(halo_scale, 0.0);
+        vec2 q = p - at;
+        if (r <= 0.0 || dot(q, q) > 2.1 * (r + 1.0) * (r + 1.0)) continue;
+        float cover;
+        if (halo_shape == 0) {
+            // 円だけは、芯から離れるほど芯へ向かう向きに潰れる（画面の高さの半分で 1/2）
+            float flat_ = 540.0 / (540.0 + length(at) * 540.0 / scenery_half().y);
+            q = vec2(dot(q, along) / flat_, dot(q, vec2(-along.y, along.x)));
+            float soft = i < 2 ? 0.12 * r : 1.0;
+            cover = 1.0 - smoothstep(r - soft, r, length(q));
+        } else {
+            cover = clamp(0.5 - shape_edge(halo_shape, turned_back(q, halo_angle), r), 0.0, 1.0);
+        }
+        vec3 added = HALO_COLOR[i] / 255.0 * cover * strength;
+        light += halo_screen ? added * (1.0 - min(light, 1.0)) : added;
+    }
+    return light;
+}
+
+vec4 lens_light(vec2 p) {
+    float s = max(size, 1.0);
+    vec3 light = vec3(0.0);
+    if (ray_scale > 0.0) {
+        // 光芒拡大率 は芯と光芒をまとめて伸ばす 既定の 1.1 が測りの元の大きさ
+        float grown = s * ray_scale / 1.1;
+        light = vec3(light_core(length(p), grown))
+            + light_rays(p, grown * ray_length * 0.8, ray_count, ray_change)
+                * clamp(ray_strength, 0.0, 1.0) * 0.122 * ray_scale;
+        light *= scenery_to_srgb(color.rgb);
+    }
+    vec2 toward = vec2(direction_x, direction_y);
+    light += ring_light(p, toward, s);
+    light = with_halos(light, p, toward, s);
+    return light_added(min(light, 1.0) * scenery_blink(blink) * clamp(color.a, 0.0, 1.0));
+}
+
 void main() {
     vec2 p = scenery_point();
+    if (manner == 1) {
+        frag_color = lens_light(p);
+        return;
+    }
     float s = max(size, 1.0);
     float r = length(p);
     vec4 result = vec4(color.rgb, scenery_glow(r, s, 0.4));
@@ -964,6 +1239,8 @@ uniform float radius;
 uniform float boundary;
 uniform float color_shift;
 uniform bool aspect;
+uniform int manner;
+uniform float light_power;
 
 // 事前乗算で読む 外は透明
 vec4 vignette_read(vec2 pixel) {
@@ -972,12 +1249,109 @@ vec4 vignette_read(vec2 pixel) {
     return premul(texture(u_texture, uv));
 }
 
+// --- AviUtl2 と同じ効き方 ---
+// 画面の全部を同じ強さでぼかした絵を 1 枚作り、縁のなだらかな円の外で元の絵と混ぜる
+// 標準のように外ほどぼけを広げるのではないので、途中では元の絵のくっきりした縁が残る（xvg uvg）
+
+// ぼけの核は、真ん中がいちばん濃い円錐の形 半径は ボケ 1 につき 0.22 画素（200 から先は同じ）
+float bokeh_radius() { return clamp(blur, 0.0, 200.0) * 0.22 * max(u_pixel_scale, 1e-4); }
+
+// 光の強さ は明るい所ほど重く数える平均 exp(q * 明るさ) の平均の対数がいちばん合った
+// q は 5・8・15・30・60 で 1.62・2.12・3.22・5.45・10.1 0 はただの平均で、60 から先は同じ
+float bokeh_power() {
+    float power = clamp(light_power, 0.0, 60.0);
+    return 0.92 * min(power, 1.0) + 0.153 * power;
+}
+
+// 画面の外は、縁の色が続いていると読む 透明と読むと、縁がぼけの半径の分だけ暗くなる
+vec4 bokeh_read(vec2 pixel) {
+    return premul(texture(u_texture, clamp(pixel, vec2(0.5), u_size - 0.5) / u_size));
+}
+
+// 円の中を 64 点で拾うだけだと、小さな明るい点が拾えたり落ちたりしてまだらになる 先に小さな円で
+// ならしてから大きな円で拾う この平均は 2 回重ねても同じ形の平均なので、1 回と同じ絵になる
+// 戻り値の rgb は sRGB
+vec4 bokeh_picture(vec2 pixel) {
+    bool first = u_pass == 0;
+    float radius = bokeh_radius();
+    float power = bokeh_power();
+    // 赤は右へ、緑は左へ、ぼけの半径の 色ずれ量 % だけずれる 向きは画面のどこでも同じ（svg_shift）
+    vec2 shift = first ? vec2(0.0) : vec2(radius * max(color_shift, 0.0) * 0.01, 0.0);
+    // 1 回目の円の広がり（0.2 倍の円）の分だけ、2 回目の円錐を縮める
+    float reach = first ? 0.2 * radius : 0.966 * (radius + max(u_pixel_scale, 1e-4));
+    int taps = radius < 0.05 ? 1 : 64;
+    vec4 sum = vec4(0.0);
+    float total = 0.0;
+    for (int i = 0; i < 64; ++i) {
+        if (i >= taps) break;
+        float r = taps > 1 ? sqrt((float(i) + 0.5) / float(taps)) : 0.0;
+        float a = float(i) * 2.39996323;
+        vec2 at = pixel + vec2(cos(a), sin(a)) * r * reach;
+        float w = first ? 1.0 : 1.0 - r;
+        vec4 here = bokeh_read(at);
+        if (shift.x > 0.0) {
+            vec4 red = bokeh_read(at - shift);
+            vec4 green = bokeh_read(at + shift);
+            // 透けた絵では、ずれた先に元の絵が無い 不透明度も 3 つの大きい方にしないと色が消える
+            here = vec4(red.r, green.g, here.b, max(here.a, max(red.a, green.a)));
+        }
+        vec3 c = scenery_to_srgb(unpremul(here).rgb);
+        // 大きい指数でも桁が落ちないよう、白を 1 として数える
+        if (power > 0.0) c = exp(power * (c - 1.0));
+        sum += vec4(c * here.a, here.a) * w;
+        total += w;
+    }
+    vec3 c = sum.a > 0.0001 ? sum.rgb / sum.a : vec3(0.0);
+    if (power > 0.0 && sum.a > 0.0001) c = log(max(c, 1e-9)) / power + 1.0;
+    return vec4(clamp(c, 0.0, 1.0), sum.a / max(total, 1e-6));
+}
+
+// 周辺の割合 0 で元の絵、1 でぼかした絵 円（半径 100 で画面の幅と高さの平均の半分）を、
+// (1-r)^1.5 の核でぼかした物の外側 1 点ずつ数えずに、核の輪ごとに円の外にある割合を式で出す
+// （半径と境界の組 5 つで、測りとの差が平均 0.003 svg_broad svg_soft）
+float vignette_outside(vec2 p, vec2 half_size) {
+    vec2 q = aspect ? p / half_size : p * 2.0 / (half_size.x + half_size.y);
+    float away = length(q);
+    float inside = max(radius, 0.0) * 0.01;
+    float soft = max(boundary, 0.0) * 0.00593;
+    if (inside <= 0.0) return 1.0;
+    if (soft < 1e-4) return step(inside, away);
+    float sum = 0.0;
+    float total = 0.0;
+    for (int i = 0; i < 24; ++i) {
+        float r = (float(i) + 0.5) / 24.0;
+        float w = r * pow(1.0 - r, 1.5);
+        float d = r * soft;
+        float c = (inside * inside - away * away - d * d) / max(2.0 * away * d, 1e-6);
+        sum += w * acos(clamp(c, -1.0, 1.0)) / PI;
+        total += w;
+    }
+    return sum / total;
+}
+
+vec4 vignette_measured(vec2 pixel, vec2 p, vec2 half_size) {
+    vec4 soft = bokeh_picture(pixel);
+    // 1 回目はならすだけ 混ぜて暗くするのは 2 回目
+    if (u_pass == 0) return vec4(scenery_to_linear(soft.rgb), soft.a);
+    vec4 sharp = texture(u_source, v_uv);
+    float s = vignette_outside(p, half_size);
+    // 光量 はぼかした絵から同じだけ引く（90 なら 0.1 svg_light）
+    vec3 dim = max(soft.rgb - (1.0 - clamp(light, 0.0, 100.0) * 0.01), 0.0);
+    float alpha = mix(sharp.a, soft.a, s);
+    vec3 c = scenery_to_srgb(sharp.rgb) * sharp.a * (1.0 - s) + dim * soft.a * s;
+    return vec4(scenery_to_linear(alpha > 0.0001 ? c / alpha : vec3(0.0)), alpha);
+}
+
 void main() {
     vec2 pixel = v_uv * u_size;
     vec2 centre = 0.5 * u_size;
     float scale = max(u_pixel_scale, 1e-4);
     vec2 p = (pixel - centre) / scale;
     vec2 half_size = centre / scale;
+    if (manner == 1) {
+        frag_color = vignette_measured(pixel, p, half_size);
+        return;
+    }
     // 縦横比補正は画面に合わせた楕円 切ると円（gvg05 と gvg01） 楕円でも画面の角までの
     // 距離は円と同じにそろう（gvg05 の横 880 画素と縦 495 画素が、円の 690 画素と同じ暗さ）
     vec2 q = aspect
@@ -1052,6 +1426,39 @@ def _number(
 
 _DEGREE = tr_later("度")
 
+#: 粒 1 つずつをその場で拡大・回転する項目 変形で拡大すると散らばりごと縮むので、別に持つ
+#: AviUtl2 の雪と雨は、単一オブジェクト化を切った既定で描画の拡大率と回転がこう効く
+_EACH = (
+    _number(EACH_SCALE, tr_later("粒の大きさ"), _EACH_MIN, _EACH_MAX, 100, unit="%"),
+    _number("each_angle", tr_later("粒の回転"), -3600, 3600, 0, unit=_DEGREE),
+)
+
+_LENS_FLARE_MEASURED = frozenset(
+    {
+        "ray_scale",
+        "ring_open",
+        "ring_count",
+        "halo_shape",
+        "halo_angle",
+        "halo_screen",
+    }
+)
+
+
+def _lens_flare_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
+    """標準の効き方で使わない項目 出したままだと、動かしても絵が変わらず壊れて見える"""
+    return frozenset() if params.get("manner") == "aviutl" else _LENS_FLARE_MEASURED
+
+
+def _vignette_unused(params: Mapping[str, ParamValue]) -> frozenset[str]:
+    return frozenset() if params.get("manner") == "aviutl" else frozenset({"light_power"})
+
+
+def _vignette_passes(params: Mapping[str, ParamValue]) -> int:
+    """標準は 1 回 AviUtl2 と同じ効き方だけが、ならしてからぼかす"""
+    return 2 if params.get("manner") == "aviutl" else 1
+
+
 SNOW = SourceDefinition(
     kind="snow",
     label=tr_later("雪"),
@@ -1063,6 +1470,8 @@ SNOW = SourceDefinition(
         _number("sway_speed", tr_later("ゆらぎ速度"), 0, 100, 2),
         _number("depth", tr_later("奥行き"), 0, 100, 15),
         _number("size", tr_later("サイズ"), 0, 500, 15, unit="px"),
+        SelectSpec("shape", tr_later("形"), _SHAPES, "circle"),
+        *_EACH,
         _color("color", tr_later("色"), (255, 255, 255)),
     ),
 )
@@ -1077,6 +1486,7 @@ RAIN = SourceDefinition(
         _number("spread", tr_later("拡散"), 0, 180, 20, unit=_DEGREE),
         _number("depth", tr_later("奥行き"), 0, _RAIN_DEPTH_MAX, 10),
         _number("streak_length", tr_later("長さ"), 0, _RAIN_LENGTH_MAX, 4),
+        *_EACH,
         _color("color", tr_later("色"), (255, 255, 255)),
     ),
 )
@@ -1093,6 +1503,7 @@ CLOUDS = SourceDefinition(
         _number("detail", tr_later("形状"), 1, 8, 4, step=1),
         _number("change_speed", tr_later("変化速度"), 0, 100, 4),
         _number("resolution", tr_later("解像度"), 1, 500, 30),
+        _number("position", tr_later("位置補正"), -500, 500, 25),
         _color("color", tr_later("色"), (255, 255, 255)),
     ),
 )
@@ -1110,6 +1521,7 @@ WATER = SourceDefinition(
         _number("ripple_speed", tr_later("波紋速度"), 0, 500, 20),
         _number("horizon_blur", tr_later("水平境界ぼかし"), 0, 200, 5, unit="px"),
         _number("resolution", tr_later("解像度"), 1, 500, 50),
+        _number("position", tr_later("位置補正"), -500, 500, 25),
         _color("color", tr_later("色"), (0, 90, 180)),
     ),
 )
@@ -1128,6 +1540,7 @@ FLARE = SourceDefinition(
         _number("streak_count", tr_later("水平光芒数"), 0, 16, 1, step=1),
         _number("blink", tr_later("点滅"), 0, 1, 0, step=0.01),
         _color("color", tr_later("光芒色"), (153, 153, 255)),
+        SelectSpec("manner", tr_later("効き方"), _MANNERS, "native"),
     ),
 )
 
@@ -1148,7 +1561,15 @@ LENS_FLARE = SourceDefinition(
         _number("halo_scale", tr_later("光輪拡大率"), 0, 10, 1.0, step=0.01),
         _number("blink", tr_later("点滅"), 0, 1, 0.2, step=0.01),
         _color("color", tr_later("光芒色"), (255, 255, 255)),
+        SelectSpec("manner", tr_later("効き方"), _MANNERS, "native"),
+        _number("ray_scale", tr_later("光芒拡大率"), 0, 10, 1.1, step=0.01),
+        _number("ring_open", tr_later("虹輪開閉率"), 0, 10, 1.1, step=0.01),
+        _number("ring_count", tr_later("虹輪数"), 0, 5, 1, step=1),
+        SelectSpec("halo_shape", tr_later("光輪の形"), _SHAPES, "circle"),
+        _number("halo_angle", tr_later("光輪の角度"), -3600, 3600, 20, unit=_DEGREE),
+        CheckSpec("halo_screen", tr_later("光輪をスクリーンで重ねる"), False),
     ),
+    unused=_lens_flare_unused,
 )
 
 SCANLINES = SourceDefinition(
@@ -1198,6 +1619,8 @@ _VIGNETTE_PARAMETERS: tuple[ParameterSpec, ...] = (
     _number("boundary", tr_later("境界"), 0, 1000, 150),
     _number("color_shift", tr_later("色ずれ量"), 0, 1000, 0),
     CheckSpec("aspect", tr_later("縦横比補正（画面に合わせた楕円にする）"), False),
+    SelectSpec("manner", tr_later("効き方"), _MANNERS, "native"),
+    _number("light_power", tr_later("光の強さ"), 0, 60, 8),
 )
 
 
@@ -1236,6 +1659,9 @@ def register_scenery() -> None:
             category=tr_later("ぼかし"),
             parameters=_VIGNETTE_PARAMETERS,
             fragment_shader=_VIGNETTE,
+            unused=_vignette_unused,
+            passes=2,
+            pass_count=_vignette_passes,
         )
     )
 

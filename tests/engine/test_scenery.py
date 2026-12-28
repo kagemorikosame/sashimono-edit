@@ -43,6 +43,7 @@ from sashimono.effects.scenery import (
     SPREAD_LIMIT,
     SPREAD_PEAK,
     VIGNETTE,
+    WATER,
     drawing_kind,
     rain_passes,
     with_scenery,
@@ -710,3 +711,220 @@ def test_the_light_rain_preference_defaults_on() -> None:
 
     assert Preferences().light_rain_preview is True
     assert PreferenceStore._parse({"light_rain_preview": False}).light_rain_preview is False
+
+
+def _vignette_over(
+    below: GeneratedSource, context: OffscreenGLContext, **values: Any
+) -> np.ndarray:
+    """``below`` に AviUtl2 と同じ効き方の周辺ボケ光量を掛けた絵（赤 緑 青）"""
+    effect = registry.require(VIGNETTE).create(
+        **{"manner": "aviutl", "blur": 0.0, "light": 100.0, "light_power": 0.0, **values}
+    )
+    clips = _clip(below), _clip(FILTER.create(), effects=(effect,))
+    (image,) = _render(_project(*clips, settings=WIDE), context, 0)
+    return image[:, :, :3]
+
+
+def _dot() -> GeneratedSource:
+    """真ん中の 8 画素の白い点"""
+    return GeneratedSource(
+        kind="shape",
+        params={
+            "shape": "rect",
+            "color": (1.0, 1.0, 1.0, 1.0),
+            "width": AnimatedValue(8.0),
+            "height": AnimatedValue(8.0),
+        },
+    )
+
+
+class TestMeasuredVignette:
+    """AviUtl2 と同じ効き方の周辺ボケ光量 半径 0 と 境界 0 は画面の全部が周辺になる"""
+
+    WHOLE: ClassVar[dict[str, float]] = {"radius": 0.0, "boundary": 0.0}
+
+    def test_the_light_is_subtracted(self, gl_context: OffscreenGLContext) -> None:
+        """光量 80 は 51 を引く（svg_light80 で 192 が 141） 掛け算にすると暗い所が残り過ぎる"""
+        image = _vignette_over(_grey(0.8), gl_context, light=80.0, **self.WHOLE)
+        plain = _render(_project(_clip(_grey(0.8)), settings=WIDE), gl_context, 0)[0]
+        assert np.abs(plain[:, :, :3] - 51.0 - image).max() <= 2.0
+
+    def test_the_inside_of_the_circle_is_untouched(self, gl_context: OffscreenGLContext) -> None:
+        """円の半径は幅と高さの平均の半分に掛ける 縦横比補正は画面に合わせた楕円（svg_hard）"""
+        round_one = _vignette_over(_white(), gl_context, light=0.0, radius=80.0, boundary=0.0)
+        wide = _vignette_over(
+            _white(), gl_context, light=0.0, radius=80.0, boundary=0.0, aspect=True
+        )
+        # 960x540 の円は半径 300、楕円は横 384 縦 216
+        lit = [int((picture[270, :, 0] > 127).sum()) for picture in (round_one, wide)]
+        assert lit == [pytest.approx(600, abs=2), pytest.approx(768, abs=2)]
+        assert int((wide[:, 480, 0] > 127).sum()) == pytest.approx(432, abs=2)
+        assert round_one[:, 480, 0].min() > 250.0
+
+    def test_a_large_soft_edge_reaches_the_centre(self, gl_context: OffscreenGLContext) -> None:
+        """境界が半径より広いと真ん中まで暗くなる（svg_soft_wider の 0.52） 滑らかな段だけで
+        作ると、真ん中がいつも元のままになる"""
+        image = _vignette_over(
+            _white(), gl_context, light=0.0, radius=50.0, boundary=200.0, aspect=True
+        )
+        assert image[270, 480, 0] / 255.0 == pytest.approx(0.48, abs=0.03)
+
+    def test_the_light_strength_spreads_bright_points(self, gl_context: OffscreenGLContext) -> None:
+        """光の強さを上げても明るくならないなら、点の光が円に広がらずただのぼけになる"""
+        peaks = [
+            _vignette_over(_dot(), gl_context, blur=60.0, light_power=power, **self.WHOLE).max()
+            for power in (0.0, 8.0, 60.0)
+        ]
+        assert peaks[0] < 80.0
+        assert peaks[0] < peaks[1] < peaks[2]
+
+    def test_the_picture_edge_is_not_darkened(self, gl_context: OffscreenGLContext) -> None:
+        """画面の外を透明と読むと、ぼけの半径の分だけ縁が黒くなる"""
+        image = _vignette_over(_white(), gl_context, blur=200.0, **self.WHOLE)
+        assert image.min() > 252.0
+
+    def test_the_colors_shift_sideways(self, gl_context: OffscreenGLContext) -> None:
+        """赤は右へ、緑は左へ、ぼけの半径の分だけ 外向きにずらすと画面の左右で向きが逆になる"""
+        image = _vignette_over(_dot(), gl_context, blur=60.0, color_shift=100.0, **self.WHOLE)
+        columns = np.arange(960) - 479.5
+        middles = [
+            float((image[:, :, c].sum(axis=0) * columns).sum() / image[:, :, c].sum())
+            for c in range(3)
+        ]
+        assert middles == pytest.approx([13.2, -13.2, 0.0], abs=0.7)
+
+
+class TestMeasuredLights:
+    """AviUtl2 と同じ効き方のフレアとレンズフレア"""
+
+    @staticmethod
+    def _over(level: float, source: GeneratedSource, context: OffscreenGLContext) -> np.ndarray:
+        light = replace(_clip(source), blend_mode="add")
+        project = _project(_clip(_grey(level)), light, settings=SMALL)
+        return _render(project, context, 0)[0][:, :, :3]
+
+    @pytest.mark.parametrize("kind", [FLARE, LENS_FLARE], ids=lambda source: source.kind)
+    def test_the_light_is_added_as_it_is(
+        self, gl_context: OffscreenGLContext, kind: SourceDefinition
+    ) -> None:
+        """灰の上でも、黒の上の明るさがそのまま足される 色を白まで明るくして薄く重ねると、
+        灰の上の光が半分ほどに弱まる（128 に 92 足すはずが 40）"""
+        source = kind.create(manner="aviutl", blink=0.0)
+        black = self._over(0.0, source, gl_context)
+        grey = self._over(0.2, source, gl_context)
+        (plain,) = _render(_project(_clip(_grey(0.2)), settings=SMALL), gl_context, 0)
+        assert np.abs(np.minimum(plain[:, :, :3] + black, 255.0) - grey).max() <= 3.0
+
+    @staticmethod
+    def _parts(**values: Any) -> GeneratedSource:
+        """虹輪と光輪だけのレンズフレア"""
+        quiet = {"blink": 0.0, "ray_scale": 0.0, "ring_strength": 0.0, "halo_strength": 0.0}
+        return LENS_FLARE.create(**{"manner": "aviutl", "size": 120.0, **quiet, **values})
+
+    def test_no_ray_scale_leaves_no_core(self, gl_context: OffscreenGLContext) -> None:
+        """光芒拡大率 0 で芯が残ると、輪だけを出したい作品に光の玉が出る（xlf_rays_scale0）"""
+        assert self._over(0.0, self._parts(), gl_context).max() <= 1.0
+
+    def test_opening_the_ring_makes_it_wider(self, gl_context: OffscreenGLContext) -> None:
+        """虹輪開閉率 が効かないと、いつも細い三日月のままになる"""
+        lit = [
+            self._over(0.0, self._parts(ring_strength=1.0, ring_open=o), gl_context).sum()
+            for o in (0.5, 1.1, 2.0)
+        ]
+        assert lit[0] <= lit[1] < lit[2]
+
+    def test_ring_count_stops_at_five(self, gl_context: OffscreenGLContext) -> None:
+        """数が効かないと、いくつにしても輪が 1 つしか出ない"""
+        one, two = (
+            self._over(0.0, self._parts(ring_strength=1.0, ring_open=2.0, ring_count=n), gl_context)
+            for n in (1.0, 2.0)
+        )
+        assert np.abs(one - two).max() > 10.0
+
+    def test_halo_shapes_and_screen(self, gl_context: OffscreenGLContext) -> None:
+        """形とスクリーン合成が効かないと、どれを選んでも同じ円の光輪になる"""
+        circle, square, screened = (
+            self._over(0.0, self._parts(halo_strength=1.0, **values), gl_context)
+            for values in ({}, {"halo_shape": "square"}, {"halo_screen": True})
+        )
+        assert square.sum() > circle.sum() * 1.1
+        # 重なった所だけがスクリーンで暗くなる
+        assert screened.sum() < circle.sum()
+
+
+class TestGrains:
+    @pytest.mark.parametrize("source", [SNOW, RAIN], ids=lambda source: source.kind)
+    def test_small_grains_keep_their_places(
+        self, gl_context: OffscreenGLContext, source: SourceDefinition
+    ) -> None:
+        """粒を半分にしても散らばる幅は同じ 散らばりごと縮むと、画面の外側に粒が無くなる"""
+        values: dict[str, Any] = {"count": 400.0} if source is SNOW else {"spread": 0.0}
+        plain, small = (
+            _render(_project(_clip(source.create(**values, **each)), settings=WIDE), gl_context, 0)[
+                0
+            ][:, :, 0]
+            for each in ({}, {"each_scale": 50.0})
+        )
+        assert 0.0 < small.sum() < plain.sum() * 0.7
+        rows, columns = np.nonzero(small > 20.0)
+        assert columns.min() < 200 and columns.max() > 760
+        assert rows.min() < 120 and rows.max() > 420
+
+    def test_turned_rain_still_falls_down(self, gl_context: OffscreenGLContext) -> None:
+        """筋だけがその場で回る 落ちる向きまで回すと、雨が横へ流れる"""
+        rain = RAIN.create(
+            count=20.0,
+            speed=1.0,
+            direction=0.0,
+            spread=0.0,
+            depth=0.0,
+            streak_length=40.0,
+            each_angle=90.0,
+        )
+        first, later = _render(_project(_clip(rain), settings=WIDE), gl_context, 0, 1)
+        before, after = (picture[:, :, 0] for picture in (first, later))
+        # 横に寝た筋の行だけが動き、行ごとの明るさの並びが下へずれる
+        rows = before.sum(axis=1), after.sum(axis=1)
+        moved = max(range(-60, 61), key=lambda d: float((np.roll(rows[0], d) * rows[1]).sum()))
+        assert moved == pytest.approx(30, abs=2)
+
+    def test_shapes_change_the_covered_area(self, gl_context: OffscreenGLContext) -> None:
+        """四角は円より広く、三角と星は狭い（xsn_shape の面積比 1.31 .43 .38）"""
+        circle, *others = (
+            _render(
+                _project(
+                    _clip(SNOW.create(count=100.0, size=60.0, depth=0.0, shape=shape)),
+                    settings=WIDE,
+                ),
+                gl_context,
+                0,
+            )[0][:, :, 0].sum()
+            for shape in ("circle", "square", "hexagon", "triangle", "star")
+        )
+        ratios = [other / circle for other in others]
+        assert ratios[0] > 1.1
+        assert ratios[0] > ratios[1] > ratios[2] > ratios[3]
+
+
+@pytest.mark.parametrize(("source", "way"), [(CLOUDS, 1), (WATER, -1)], ids=["clouds", "water"])
+def test_the_position_moves_the_whole_picture(
+    gl_context: OffscreenGLContext, source: SourceDefinition, way: int
+) -> None:
+    """位置補正 1 で高さの 1/100 雲は下へ、水面は上へ 向きを取り違えると地平線が逆へ逃げる"""
+    plain, moved = (
+        _render(_project(_clip(source.create(position=p)), settings=WIDE), gl_context, 0)[0][
+            :, :, 0
+        ]
+        for p in (25.0, 35.0)
+    )
+    shift = 54 * way
+    kept = slice(60, 480)
+    assert np.abs(np.roll(plain, shift, axis=0)[kept] - moved[kept]).mean() < 1.0
+
+
+def test_unused_items_are_hidden() -> None:
+    """標準の効き方で使わない項目を出したままにすると、動かしても絵が変わらず壊れて見える"""
+    vignette = registry.require(VIGNETTE)
+    assert "light_power" in vignette.unused_names(vignette.default_params())
+    assert "ring_open" in LENS_FLARE.unused_names(LENS_FLARE.create().params)
+    assert not LENS_FLARE.unused_names(LENS_FLARE.create(manner="aviutl").params)
