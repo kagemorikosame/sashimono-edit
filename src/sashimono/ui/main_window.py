@@ -3948,12 +3948,13 @@ class MainWindow(QMainWindow):
                 # 写しとして案内しない（#667 の 3 回目の講評）
                 occupied: list[Path] = []
                 gone: list[Path] = []
+                failures: list[tuple[Path, str]] = []
                 if isinstance(exc, TargetChangedError):
                     # 許した後に書く先やフォルダが替わって断った 新しく作った写しを残すと、
                     # 替わった後の書く先の隣に前の版の中身が残る（#652 の CodeRabbit の講評）
                     # 前に落ちて残った物は今回の写しと分けて受け取る 混ぜると、今回の写しを
                     # 消せずに元の名前へ残した時も写しの案内が消える（2 回目の講評）
-                    gone = withdraw_copies(made, left, leftovers, occupied)
+                    gone = withdraw_copies(made, left, leftovers, occupied, failures)
                 # 保存は断られても、前の版で開ける写しは置いた 黙ると、人は写しがどこにあるかを
                 # 知らない（PR #638 の CodeRabbit の指摘） 知らせるのは今ある物だけ 写しが
                 # 無くなっていれば、残した前の作品（同じ中身）の場所を知らせる
@@ -3988,6 +3989,12 @@ class MainWindow(QMainWindow):
                             "（置き換える前の作品は {name} として残した）",
                             name=approved.kept[-1].name,
                         ),
+                    )
+                for path, why in failures:
+                    # 取り消せなかった訳を添える 何を直せば取り消せるのかが分かる（4 回目の講評）
+                    _add_to_message(
+                        exc,
+                        tr("（写し {name} を取り消せなかった: {why}）", name=path.name, why=why),
                     )
                 if leftovers:
                     _add_to_message(

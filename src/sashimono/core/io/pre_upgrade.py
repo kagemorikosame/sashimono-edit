@@ -118,6 +118,7 @@ def withdraw_copies(
     left: list[Path] | None = None,
     leftovers: list[Path] | None = None,
     occupied: list[Path] | None = None,
+    failures: list[tuple[Path, str]] | None = None,
 ) -> list[Path]:
     """この保存で新しく作った写し（``made``）を取り消す 消した物を返す
 
@@ -136,6 +137,8 @@ def withdraw_copies(
     Linux と macOS で元の名前へ戻した）は、消さずにその名前を ``occupied`` へ足す 呼ぶ側は
     その名前の物を前の版で開ける写しとして案内しない 消した写しの名前（返す物）も同じ Windows
     では照らした後に改名された写しを開いた手で消し、元の名前には別の物が残りうる（3 回目の講評）
+    入出力の失敗で取り消せなかった写しは、名前と訳を ``failures`` へ足す 呼ぶ側は写しの案内に
+    訳を添える 黙ると、何を直せば取り消せるのか分からない（4 回目の講評）
     """
     gone: list[Path] = []
     for placed in made:
@@ -157,7 +160,11 @@ def withdraw_copies(
             if left is not None:
                 left.append(Path(exc.filename))
             continue
-        except OSError:
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            if failures is not None:
+                failures.append((placed.path, exc.strerror or str(exc)))
             continue
         gone.append(placed.path)
     return gone

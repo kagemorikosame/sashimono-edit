@@ -1876,8 +1876,9 @@ class TestWhatIsLeftInTheShelterIsReported:
 def _old_shelter(folder: Path, name: str, inside: bytes | None, *, recorded: bool = True) -> Path:
     """照らして消す途中で落ちて残った形の仮のフォルダを作る ``inside`` があれば中に物を置く
 
-    ``recorded`` なら、アプリが移す前に書く控え（:func:`folder_pin.withdrawal_journal`）も
-    古い物として書く 控えの無い物はアプリが作った物と分からないので、空でも消さない
+    ``recorded`` なら、アプリが移す前に仮のフォルダの横へ書く控え（身元と元の名前）も書く
+    控えの無い物はアプリが作った物と分からないので、空でも消さない 古さは控えの無い物だけが
+    見るので、どちらも古くしておく
     """
     shelter = folder / name
     shelter.mkdir()
@@ -1886,10 +1887,27 @@ def _old_shelter(folder: Path, name: str, inside: bytes | None, *, recorded: boo
     old = time.time() - folder_pin.WITHDRAWING_STALE_SECONDS - 60
     os.utime(shelter, (old, old))
     if recorded:
-        with folder_pin.folder_of(folder) as held:
-            entry = folder_pin._record_withdrawal(held, "元の名前.sme", name)
-        os.utime(entry, (old, old))
+        _record(shelter)
     return shelter
+
+
+def _record(shelter: Path, identity: tuple[int, int] | None = None) -> Path:
+    """仮のフォルダ ``shelter`` の横に、Rust の照らして消す所と同じ形の控えを書く"""
+    if identity is None:
+        with folder_pin.folder_of(shelter) as opened:
+            identity = opened.identity()
+    record = shelter.with_name(shelter.name + ".json")
+    record.write_bytes(f"{identity[0]} {identity[1]}\n".encode("ascii") + "元の名前.sme".encode())
+    return record
+
+
+def _index(shelter: Path) -> None:
+    """起動の時に見に行く索引へ、仮のフォルダのあるフォルダを書く"""
+    with folder_pin.folder_of(shelter.parent) as held:
+        identity = held.identity()
+    note = folder_pin._note_in_index(shelter.parent, identity, shelter.name)
+    assert note is not None
+    os.close(note)
 
 
 class TestLeftoverShelters:
@@ -1982,11 +2000,13 @@ class TestLeftoverShelters:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # 壊れると、名前で見た古さと開いた物が別になりうる 名前で古く見えても、開いた物が
-        # 新しければ触らない（#667 の 2 回目の講評）
+        # 新しければ知らせない（#667 の 2 回目の講評） 古さを見るのは控えの無い物だけなので、
+        # 控えの無い中身のある物で確かめる 控えのある物は錠で見分ける（4 回目の講評）
         state = tmp_path / "state"
         made = self._backups(state, 2)
         fresh = made[0].parent / ".sashimono-8b.withdrawing"
         fresh.mkdir()
+        (fresh / "x").write_bytes(b"in use")
         plain = Folder.stat
 
         def aged(self: Folder, name: str) -> NameStatus:
@@ -2044,13 +2064,19 @@ class TestLeftoverShelters:
         failed: list[Path] = []
         recovery.trim_backups(state.parent / "本編.sme", state, keep=1, failed=failed)
         assert empty.is_dir() and failed == [shelf / ".sashimono-5b.emptied"]
+        # 控えは残した名前へ書き換える 元の名前のままだと、次の片付けで仮のフォルダが無いと
+        # 見て控えを消し、残した物を探す手掛かりが無くなる（#667 の 4 回目の講評）
+        assert not (shelf / ".sashimono-5a.withdrawing.json").exists()
+        moved = (shelf / ".sashimono-5b.emptied.json").read_bytes()
+        assert moved.endswith("\n元の名前.sme".encode())
 
 
 class TestRecordedWithdrawals:
-    """照らして消す途中の控え（#667 の 3 回目の講評）
+    """照らして消す途中の控えと索引（#667 の 3 回目と 4 回目の講評）
 
-    移した直後に落ちると、そのフォルダに消す候補が無い限り片付けが起きず、元の名前から外れた
-    物がずっと知らされない 控えから、起動のたびに必ず拾う
+    控えは仮のフォルダの横（同じ置き場の中）に置き、仮のフォルダ自身の身元と元の名前を持つ
+    索引は起動の時にどのフォルダを見に行くかだけを覚える 移した直後に落ちると、そのフォルダに
+    消す候補が無い限り片付けが起きず、元の名前から外れた物がずっと知らされない
     """
 
     def test_a_folder_with_nothing_to_tidy_is_still_looked_at(self, tmp_path: Path) -> None:
@@ -2059,40 +2085,102 @@ class TestRecordedWithdrawals:
         folder.mkdir()
         full = _old_shelter(folder, ".sashimono-6a.withdrawing", b"kept")
         empty = _old_shelter(folder, ".sashimono-6b.withdrawing", None)
+        _index(full)
+        _index(empty)
         assert folder_pin.sweep_recorded_withdrawals() == [full]
         assert not empty.exists() and (full / "x").read_bytes() == b"kept"
-        # 中身のある物の控えは、片付くまで残す（次の起動でもう 1 度知らせる）
+        assert not (folder / ".sashimono-6b.withdrawing.json").exists()
+        # 中身のある物の控えと索引は、片付くまで残す（次の起動でもう 1 度知らせる）
         assert folder_pin.sweep_recorded_withdrawals() == [full]
 
-    def test_a_record_whose_folder_is_gone_is_forgotten(self, tmp_path: Path) -> None:
-        # 壊れると、無くなったフォルダの控えを起動のたびに探し続ける
+    def test_an_index_whose_folder_is_gone_is_forgotten(self, tmp_path: Path) -> None:
+        # 壊れると、無くなったフォルダの索引を起動のたびに探し続ける
         folder = tmp_path / "消えるフォルダ"
         folder.mkdir()
-        _old_shelter(folder, ".sashimono-7c.withdrawing", None)
+        _index(_old_shelter(folder, ".sashimono-7c.withdrawing", None))
         shutil.rmtree(folder)
         assert folder_pin.sweep_recorded_withdrawals() == []
-        assert list(folder_pin.withdrawal_journal().iterdir()) == []
+        assert list(folder_pin.withdrawal_index().iterdir()) == []
 
-    def test_a_fresh_record_is_left_for_the_one_writing_it(self, tmp_path: Path) -> None:
-        # 壊れると、ほかの窓が移す直前に書いた控えを、仮のフォルダがまだ無いので終えた物と見て消す
+    def test_an_index_whose_folder_cannot_be_opened_now_is_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、1 度開けなかっただけで索引を消し、権限が戻っても残った物を知らせない
+        # （#667 の 4 回目の講評）
         folder = tmp_path / "作品のフォルダ"
         folder.mkdir()
+        full = _old_shelter(folder, ".sashimono-7e.withdrawing", b"kept")
+        _index(full)
+        plain = folder_pin.folder_of
+
+        @contextlib.contextmanager
+        def refused(path: Path, *, steady: bool = False) -> Iterator[Folder]:
+            raise PermissionError(13, "今は開けない", str(path))
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(folder_pin, "folder_of", refused)
+        assert folder_pin.sweep_recorded_withdrawals() == []
+        monkeypatch.setattr(folder_pin, "folder_of", plain)
+        assert folder_pin.sweep_recorded_withdrawals() == [full]
+
+    def test_a_record_whose_shelter_was_swapped_leaves_the_folder(self, tmp_path: Path) -> None:
+        # 壊れると、控えを残したまま同じ名前の古い空のフォルダへ差し替えられた時に、アプリが
+        # 作っていないそのフォルダを消す 控えは仮のフォルダ自身の身元と照らす（4 回目の講評）
+        folder = tmp_path / "共有のフォルダ"
+        folder.mkdir()
+        other = _old_shelter(folder, ".sashimono-8a.withdrawing", None, recorded=False)
+        record = _record(other, identity=(1, 2))
         with folder_pin.folder_of(folder) as held:
-            entry = folder_pin._record_withdrawal(held, "写し.sme", ".sashimono-7d.withdrawing")
             assert held.sweep_withdrawing() == []
-        assert entry.exists()
+        assert other.is_dir() and not record.exists()
+
+    def test_the_index_keeps_a_name_that_is_not_utf8(self) -> None:
+        # 壊れると、UTF-8 で読めないバイトを含むフォルダの名前で索引を書く途中に
+        # UnicodeEncodeError で止まる（OSError ではないので取り消しの失敗の扱いにも入らない）
+        # サロゲートのまま書いて同じ名前へ戻す（#667 の 4 回目の講評）
+        odd = Path("bad-\udcff")
+        note = folder_pin._note_in_index(odd, (1, 2), ".sashimono-9a.withdrawing")
+        assert note is not None
+        os.close(note)
+        [indexed] = folder_pin._indexed()
+        assert indexed.folder == odd
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="控えは Linux と macOS だけが書く")
+    def test_a_record_held_by_a_running_withdrawal_is_left_alone(self, tmp_path: Path) -> None:
+        # 壊れると、止まっているだけで進行中の処理の控えを、経過時間だけで消す 錠で見分ける
+        # （#667 の 4 回目の講評）
+        if sys.platform == "win32":  # 型の検査に flock の無い OS を外したと分からせる
+            pytest.skip("控えは Linux と macOS だけが書く")
+        import fcntl
+
+        folder = tmp_path / "作品のフォルダ"
+        folder.mkdir()
+        shelter = _old_shelter(folder, ".sashimono-9b.withdrawing", None)
+        record = shelter.with_name(shelter.name + ".json")
+        with record.open("rb") as held_by_other:
+            fcntl.flock(held_by_other.fileno(), fcntl.LOCK_EX)
+            with folder_pin.folder_of(folder) as held:
+                assert held.sweep_withdrawing() == []
+            assert shelter.is_dir() and record.exists()
+        with folder_pin.folder_of(folder) as held:
+            assert held.sweep_withdrawing() == []
+        assert not shelter.exists() and not record.exists()
 
     @pytest.mark.skipif(sys.platform == "win32", reason="Windows は移さずに開いた手で消す")
-    def test_the_record_is_written_before_moving_and_dropped_after(self, tmp_path: Path) -> None:
-        # 壊れると、移した直後に落ちた時に、どの名前をどこへ移したかの控えが無い
+    def test_the_record_is_written_beside_before_moving_and_dropped_after(
+        self, tmp_path: Path
+    ) -> None:
+        # 壊れると、移した直後に落ちた時に、どの名前をどこへ移したかの控えが無い 控えは置き場の
+        # 中に置き、利用者の状態の置き場に頼らない（4 回目の講評）
         folder = tmp_path / "作品のフォルダ"
         folder.mkdir()
         (folder / "写し.sme").write_bytes(b"copy")
-        seen: list[list[str]] = []
+        seen: list[tuple[list[str], bytes]] = []
 
         def look(stage: str) -> None:
             if stage == "sheltered":
-                seen.append([path.name for path in folder_pin.withdrawal_journal().iterdir()])
+                [record] = [path for path in folder.iterdir() if path.name.endswith(".json")]
+                seen.append(([path.name for path in folder.iterdir()], record.read_bytes()))
 
         with folder_pin.folder_of(folder) as held:
             mark = held.stat("写し.sme").mark()
@@ -2102,6 +2190,24 @@ class TestRecordedWithdrawals:
                 assert held.remove_verified("写し.sme", mark)
             finally:
                 folder_pin.BETWEEN_CHECK_AND_REMOVE = old
-        assert len(seen) == 1 and len(seen[0]) == 1
-        assert seen[0][0].endswith(".withdrawing.json")
-        assert list(folder_pin.withdrawal_journal().iterdir()) == []
+        [(names, body)] = seen
+        assert body.endswith("\n写し.sme".encode())
+        assert sorted(names)[0].endswith(".withdrawing")
+        assert list(folder.iterdir()) == []
+        assert list(folder_pin.withdrawal_index().iterdir()) == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows は移さずに開いた手で消す")
+    def test_a_withdrawal_goes_on_when_the_index_cannot_be_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、状態の置き場が読み取り専用や満杯なだけで、写しの取り消しや整理が止まる
+        # （#667 の 4 回目の講評）
+        folder = tmp_path / "作品のフォルダ"
+        folder.mkdir()
+        (folder / "写し.sme").write_bytes(b"copy")
+        blocked = tmp_path / "書けない置き場"
+        blocked.write_bytes(b"")
+        monkeypatch.setattr(folder_pin, "withdrawal_index", lambda: blocked / "withdrawing")
+        with folder_pin.folder_of(folder) as held:
+            assert held.remove_verified("写し.sme", held.stat("写し.sme").mark())
+        assert list(folder.iterdir()) == []

@@ -656,9 +656,16 @@ class TestTheBackups:
         (shelter / "x").write_bytes(b"kept")
         old = time.time() - folder_pin.WITHDRAWING_STALE_SECONDS - 60
         os.utime(shelter, (old, old))
+        with folder_pin.folder_of(shelter) as opened:
+            device, inode = opened.identity()
+        shelter.with_name(shelter.name + ".json").write_bytes(
+            f"{device} {inode}\n写し.sme".encode()
+        )
         with folder_pin.folder_of(folder) as held:
-            entry = folder_pin._record_withdrawal(held, "写し.sme", shelter.name)
-        os.utime(entry, (old, old))
+            identity = held.identity()
+        note = folder_pin._note_in_index(folder, identity, shelter.name)
+        assert note is not None
+        os.close(note)
         warned: list[str] = []
         monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, text, *_a: warned.append(text))
         window._report_withdrawals()

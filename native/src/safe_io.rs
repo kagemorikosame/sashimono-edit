@@ -2033,11 +2033,19 @@ mod os {
     /// 1. 名前に今ある物をリンクを辿らずに見て、印を照らす 違えば何もしない（[`Held`] Linux は
     ///    記述子で持ち、macOS は読む権利に頼らないよう開かずに作った時刻まで覚える 属性を変えた
     ///    時刻は移すだけで進むので、移した後の印は比べられない）
-    /// 2. 置き場の中に自分だけの仮のフォルダを作り（[`private_shelter`] 写しを作る所と同じ作り）、
-    ///    名前に今ある物をその中へ 1 度に移す 移した後は、ほかの人は名前で触れない
-    /// 3. 移した物が持った物と同じなら、仮のフォルダの中で消す 違えば（照らした後に替えられた）、
+    /// 2. 置き場の中に自分だけの仮のフォルダ `shelter` を作り（[`private_shelter`] 写しを作る所と
+    ///    同じ作り）、その横に控え（`shelter` に `.json` を足した名前 [`write_record`]）を書き切る
+    ///    控えは仮のフォルダの身元と元の名前を持ち、処理の間は錠（flock）を持つ
+    /// 3. 名前に今ある物を仮のフォルダの中へ 1 度に移す 移した後は、ほかの人は名前で触れない
+    /// 4. 移した物が持った物と同じなら、仮のフォルダの中で消す 違えば（照らした後に替えられた）、
     ///    置き換えない改名で元の名前へ戻す 戻せなければ（元の名前に先に何か置かれた）、消さずに
     ///    仮のフォルダに残し、その場所を返す（[`super::Removal::Stranded`]）
+    /// 5. 仮のフォルダを消せた時だけ控えを消す 消せなければ控えを残し、次の片付けがやり直す
+    ///
+    /// 控えを置き場の中に置くのは、置き場が書ければ控えも書けるようにするため 利用者の状態の
+    /// 置き場に置くと、そこが読み取り専用や満杯の時に、写しの取り消しや整理まで止まる
+    /// 錠は、落ちた処理の控えと、止まっているだけで進行中の処理の控えを、経過時間に頼らずに
+    /// 分けるため（片付けは錠を取れた控えだけを扱う 落ちれば錠は外れる #667 の 4 回目の講評）
     ///
     /// `between` は試験が照らした後に名前を替える競りを作る口（`"checked"` は照らした後・
     /// `"sheltered"` は仮のフォルダへ移した後）
@@ -2057,29 +2065,54 @@ mod os {
             return Ok(super::Removal::Kept);
         }
         between("checked");
-        // 仮のフォルダの名前は呼ぶ側が決めて、移す前に控えへ書く（どの名前をどこへ移すか）
-        // 移した直後に落ちても、控えから仮のフォルダと元の名前の対応が分かる（#667 の 3 回目の講評）
+        let mut record = shelter.to_os_string();
+        record.push(".json");
+        let record = c_text(&record)?;
         let shelter = c_text(shelter)?;
         // SAFETY: shelter は NUL で終わる
         check(unsafe { libc::mkdirat(folder, shelter.as_ptr(), 0o700) })?;
-        let outcome = withdraw_into(folder, &text, &shelter, &held, between);
+        let mut lock: Option<Owned> = None;
+        let mut seen: Option<libc::stat> = None;
+        let outcome = shelter_and_withdraw(
+            folder, &text, &shelter, &record, name, &held, &mut lock, &mut seen, between,
+        );
         if !matches!(outcome, Ok(super::Removal::Stranded(_))) {
-            // 中は空（消したか戻した）なので、フォルダごと消す 消せなければ古い書きかけの片付けに任せる
-            // SAFETY: shelter は NUL で終わる
-            unsafe { libc::unlinkat(folder, shelter.as_ptr(), libc::AT_REMOVEDIR) };
+            // 中は空（消したか戻した） 仮のフォルダが作った物のままなら消し、消せた時だけ控えを
+            // 消す 先に控えを消すと、仮のフォルダを消せなかった時に、控えの無い空の物として
+            // 片付けからも外れて残り続ける（#667 の 4 回目の講評）
+            let ours = seen.is_some_and(|made| {
+                status_at(folder, &shelter, libc::AT_SYMLINK_NOFOLLOW)
+                    .is_ok_and(|now| same(&made, &now))
+            });
+            // SAFETY: shelter は NUL で終わる 空でなければ断られる
+            let gone = (ours || seen.is_none())
+                && unsafe { libc::unlinkat(folder, shelter.as_ptr(), libc::AT_REMOVEDIR) } == 0;
+            if gone && lock.is_some() {
+                // SAFETY: record は NUL で終わる
+                unsafe { libc::unlinkat(folder, record.as_ptr(), 0) };
+            }
         }
+        drop(lock);
         outcome
     }
 
-    /// [`remove_verified`] の 2 と 3 照らした物 `held` と照らす
-    fn withdraw_into(
+    /// [`remove_verified`] の 2 から 4 書いた控えの錠を `lock` へ、仮のフォルダの身元を `seen` へ渡す
+    #[allow(clippy::too_many_arguments)]
+    fn shelter_and_withdraw(
         folder: libc::c_int,
         text: &CString,
         shelter: &CString,
+        record: &CString,
+        name: &OsStr,
         held: &Held,
+        lock: &mut Option<Owned>,
+        seen: &mut Option<libc::stat>,
         between: &mut dyn FnMut(&str),
     ) -> io::Result<super::Removal> {
         let inside = private_shelter(folder, shelter)?;
+        let made = status(inside.0)?;
+        *seen = Some(made);
+        *lock = Some(write_record(folder, record, &made, name)?);
         // 仮のフォルダは作ったばかりで空、自分だけが入れるので、置き換えの無い改名で足りる
         // SAFETY: どちらの名前も NUL で終わる
         check(unsafe { libc::renameat(folder, text.as_ptr(), inside.0, WITHDRAWN.as_ptr()) })?;
@@ -2100,6 +2133,57 @@ mod os {
             };
         }
         Ok(put_back(inside.0, folder, text, shelter))
+    }
+
+    /// 移す前の控えを、仮のフォルダ `shelter`（身元 `made`）の横に `record` の名前で書き切る
+    ///
+    /// 中身は 1 行目に仮のフォルダの身元（装置と番号）、2 行目から元の名前のバイト列 名前を
+    /// 文字に直さずに持つので、UTF-8 で読めない名前でもそのまま戻せる 一時の名前で書き切って
+    /// から置き換えずに付けるので、片付けが書きかけの控えを読むことは無い 返す記述子は錠
+    /// （flock）を持ったまま 閉じるまで、片付けは進行中と見て触らない
+    fn write_record(
+        folder: libc::c_int,
+        record: &CString,
+        made: &libc::stat,
+        name: &OsStr,
+    ) -> io::Result<Owned> {
+        let mut temporary = record.as_bytes().to_vec();
+        temporary.extend_from_slice(b".part");
+        let temporary =
+            CString::new(temporary).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: temporary は NUL で終わる
+        let opened = Owned(check(unsafe {
+            libc::openat(folder, temporary.as_ptr(), flags, 0o600 as libc::c_uint)
+        })?);
+        let written = (|| -> io::Result<()> {
+            // SAFETY: 開いた自分の記述子に錠を掛ける 作ったばかりなので取れる
+            check(unsafe { libc::flock(opened.0, libc::LOCK_EX | libc::LOCK_NB) })?;
+            let (device, inode) = identity(made);
+            let mut body = format!("{device} {inode}\n").into_bytes();
+            body.extend_from_slice(name.as_bytes());
+            let mut rest: &[u8] = &body;
+            while !rest.is_empty() {
+                // SAFETY: rest は読める範囲
+                let count = unsafe { libc::write(opened.0, rest.as_ptr().cast(), rest.len()) };
+                if count < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                rest = &rest[count as usize..];
+            }
+            // SAFETY: 開いた自分の記述子を書き切る
+            check(unsafe { libc::fsync(opened.0) })?;
+            rename_new(folder, &temporary, folder, record)?;
+            // 控えの名前も書き切る 書き切らずに移した直後に電源が落ちると、控えの無い物が残る
+            sync_folder(Handle::from(folder))
+        })();
+        if let Err(error) = written {
+            // SAFETY: temporary は NUL で終わる 付ける前に止まった一時の名前を外す
+            unsafe { libc::unlinkat(folder, temporary.as_ptr(), 0) };
+            return Err(error);
+        }
+        Ok(opened)
     }
 
     /// 仮のフォルダへ移した物を、置き換えない改名で元の名前へ戻す 戻せなければ場所を返す

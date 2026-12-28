@@ -59,7 +59,7 @@ __all__ = [
     "pin_folder",
     "sweep_recorded_withdrawals",
     "verify_pinned",
-    "withdrawal_journal",
+    "withdrawal_index",
 ]
 
 
@@ -109,23 +109,24 @@ STOP_BEFORE_PLACING = False
 BETWEEN_CHECK_AND_REMOVE: Callable[[str], object] | None = None
 
 #: 照らして消す所（:meth:`Folder.remove_verified` Linux と macOS）が作る仮のフォルダの名前の形
-#: 印はここ（:meth:`Folder.remove_verified`）が 16 進の数字で作り、移す前に控えへ書く
+#: 印はここ（:meth:`Folder.remove_verified`）が 16 進の数字で作る
 #: 空のフォルダを消す所（:meth:`Folder.remove_empty` Linux と macOS）が照らす間に移す名前
 #: （``.emptied``）も拾う 空でなかった時に元へ戻せないとその名前のまま残り、拾わないと中身の
 #: ある物が知らされないまま隠れる（#667 の CodeRabbit の 2 回目の講評）
 _WITHDRAWING = re.compile(r"\.sashimono-[0-9a-f]+\.(?:withdrawing|emptied)")
 
+#: 仮のフォルダの横に置く控えの名前の形（仮のフォルダの名前に ``.json`` を足した物）
+#: 中身は 1 行目が仮のフォルダの身元（装置と番号）、2 行目から元の名前のバイト列
+#: Linux と macOS の照らして消す所（Rust の ``remove_verified``）が移す前に書き切る
+_RECORD = re.compile(r"(\.sashimono-[0-9a-f]+\.(?:withdrawing|emptied))\.json")
 
-def _left_behind(place: Path, record: _Withdrawal | None = None) -> Path:
-    """残した場所を記録に書いて返す 控えがあれば元の名前も書く"""
-    if record is None:
+
+def _left_behind(place: Path, origin: Path | None = None) -> Path:
+    """残した場所を記録に書いて返す 元の名前が分かれば一緒に書く"""
+    if origin is None:
         _log.warning("照らして消す途中で残った物を %s に残しています", place)
     else:
-        _log.warning(
-            "照らして消す途中で残った物（元は %s）を %s に残しています",
-            record.folder / record.name,
-            place,
-        )
+        _log.warning("照らして消す途中で残った物（元は %s）を %s に残しています", origin, place)
     return place
 
 
@@ -138,131 +139,173 @@ def in_shelter(path: Path) -> bool:
     return any(_WITHDRAWING.fullmatch(part) for part in (path.name, path.parent.name))
 
 
-#: 照らして消す途中の仮のフォルダを、落ちて残った物と見なすまでの時間（秒） 移してから消すか
-#: 戻すまでは一瞬だが、ほかの窓やプロセスが今まさに使っている物には触らないよう十分に取る
+#: 控えの無い仮のフォルダ（形だけが合う物）を、落ちて残った物と見なすまでの時間（秒）
+#: 控えのある物は錠で進行中かを見分けるので、この時間は使わない
 WITHDRAWING_STALE_SECONDS = 10 * 60
 
-#: 照らして消す途中の控えを置くフォルダの名前（退避の置き場の根 :func:`userdirs.state_root` の下）
-WITHDRAWAL_JOURNAL = "withdrawing"
+#: 照らして消すフォルダの索引を置くフォルダの名前（退避の置き場の根 :func:`userdirs.state_root`
+#: の下）
+WITHDRAWAL_INDEX = "withdrawing"
 
 
-def withdrawal_journal() -> Path:
-    """照らして消す途中の控えを置くフォルダ
+def withdrawal_index() -> Path:
+    """照らして消すフォルダの索引を置くフォルダ
 
-    Linux と macOS で仮のフォルダへ移す前に、どのフォルダのどの名前をどの仮のフォルダへ移すかを
-    ここへ書き、終えたら消す 移した直後に落ちると、元の名前から消えた物はどの一覧にも出ず、
-    そのフォルダを次に片付けるまで誰も気付かない 控えがあれば、次の起動で必ず拾って知らせる
-    （:func:`sweep_recorded_withdrawals` #667 の CodeRabbit の 3 回目の講評） 控えのある仮の
-    フォルダはアプリが自分で作った物なので、空なら消してよい 控えの無い物は消さない
+    控えそのものは仮のフォルダの横（置き場の中）にある 索引は、起動の時にどのフォルダを見に
+    行けばよいかを覚えるだけの物 ここへ書けなくても照らして消す所は止めない（記録に書いて
+    続ける） 止めると、状態の置き場が読み取り専用や満杯なだけで、写しの取り消しや整理まで
+    止まる（#667 の CodeRabbit の 4 回目の講評） 書けなかった時は、そのフォルダを次に片付ける
+    時に拾う
     """
-    return userdirs.state_root() / WITHDRAWAL_JOURNAL
+    return userdirs.state_root() / WITHDRAWAL_INDEX
 
 
-class _Withdrawal(NamedTuple):
-    """控え 1 件 どのフォルダ（身元つき）の ``name`` を仮のフォルダ ``shelter`` へ移すか"""
+#: Windows で控えを文字に直さずに開く印 ほかの OS には無い
+_BINARY = getattr(os, "O_BINARY", 0)
+
+
+class _Indexed(NamedTuple):
+    """索引 1 件 どのフォルダ（身元つき）で、どの仮のフォルダを使うか"""
 
     entry: Path
     folder: Path
     identity: tuple[int, int]
-    name: str
     shelter: str
 
 
-def _record_withdrawal(folder: Folder, name: str, shelter: str) -> Path:
-    """移す前に控えを書き切る 書けなければ ``OSError``（呼ぶ側は移さない）"""
-    root = withdrawal_journal()
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+def _try_lock(number: int) -> bool:
+    """開いた ``number`` に、待たずに錠（flock）を掛ける 掛けられなければ偽（使っている人がいる）
+
+    Windows は控えを書かない（移さずに開いた手で消す）ので、いつも真
+    """
+    if sys.platform == "win32":
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(number, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _note_in_index(folder: Path, identity: tuple[int, int], shelter: str) -> int | None:
+    """索引へ 1 件書き切り、錠を掛けたまま開いた番号を返す 書けなければ記録に書いて ``None``
+
+    名前はサロゲートのまま ``\\u`` で書く（``ensure_ascii``） UTF-8 で読めないバイトを含む
+    フォルダの名前でも、書く途中で止まらずに同じ名前へ戻せる（#667 の 4 回目の講評）
+    """
+    root = withdrawal_index()
     entry = root / f"{shelter}.json"
-    body = {
-        "folder": str(folder.path),
-        "identity": list(folder.identity()),
-        "name": name,
-        "shelter": shelter,
-    }
-    with entry.open("x", encoding="utf-8") as stream:
-        json.dump(body, stream, ensure_ascii=False)
-        stream.flush()
-        os.fsync(stream.fileno())
-    if sys.platform != "win32":
-        # 控えの名前も書き切る 書き切らずに移した直後に電源が落ちると、控えの無い仮のフォルダが残る
-        opened = os.open(root, os.O_RDONLY)
-        try:
-            os.fsync(opened)
-        finally:
-            os.close(opened)
-    return entry
+    body = json.dumps(
+        {"folder": str(folder), "identity": list(identity), "shelter": shelter}, ensure_ascii=True
+    ).encode("ascii")
+    try:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        number = os.open(entry, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BINARY, 0o600)
+    except OSError as exc:
+        _log.warning(
+            "照らして消すフォルダの索引 %s を書けないので、索引なしで続けます: %s", root, exc
+        )
+        return None
+    try:
+        _try_lock(number)
+        os.write(number, body)
+        os.fsync(number)
+    except OSError as exc:
+        os.close(number)
+        with contextlib.suppress(OSError):
+            entry.unlink()
+        _log.warning(
+            "照らして消すフォルダの索引 %s を書けないので、索引なしで続けます: %s", entry, exc
+        )
+        return None
+    return number
 
 
-def _forget_withdrawal(entry: Path) -> None:
-    """終えた控えを消す 消せなくても止めない（次の片付けで仮のフォルダが無ければ消す）"""
+def _drop_from_index(entry: Path) -> None:
+    """索引の 1 件を消す 消せなくても止めない（次の起動でもう 1 度見る）"""
     with contextlib.suppress(OSError):
         entry.unlink(missing_ok=True)
 
 
-def _withdrawals() -> list[_Withdrawal]:
-    """書いてある控えをすべて読む 読めない控えは飛ばす（消さずに残す）"""
+def _indexed() -> list[_Indexed]:
+    """索引をすべて読む 読めない物は飛ばす（消さずに残す）"""
     try:
-        entries = sorted(withdrawal_journal().glob("*.json"))
+        entries = sorted(withdrawal_index().glob("*.json"))
     except OSError:
         return []
-    found: list[_Withdrawal] = []
+    found: list[_Indexed] = []
     for entry in entries:
         try:
-            body = json.loads(entry.read_text(encoding="utf-8"))
+            body = json.loads(entry.read_text(encoding="ascii"))
             device, inode = body["identity"]
             shelter = str(body["shelter"])
             if _WITHDRAWING.fullmatch(shelter) is None:
                 continue
-            found.append(
-                _Withdrawal(
-                    entry,
-                    Path(body["folder"]),
-                    (int(device), int(inode)),
-                    str(body["name"]),
-                    shelter,
-                )
-            )
+            found.append(_Indexed(entry, Path(body["folder"]), (int(device), int(inode)), shelter))
         except (OSError, ValueError, KeyError, TypeError):
-            _log.warning("照らして消す途中の控え %s を読めないので飛ばします", entry)
+            _log.warning("照らして消すフォルダの索引 %s を読めないので飛ばします", entry)
     return found
 
 
-def _stale(entry: Path) -> bool:
-    """控えが、落ちて残った物と見なせるほど古いか（:data:`WITHDRAWING_STALE_SECONDS`）"""
-    try:
-        written = entry.stat().st_mtime
-    except OSError:
-        return False
-    return written < time.time() - WITHDRAWING_STALE_SECONDS
-
-
 def sweep_recorded_withdrawals() -> list[Path]:
-    """控え（:func:`withdrawal_journal`）のあるフォルダを、候補の有無によらずすべて片付ける
+    """索引（:func:`withdrawal_index`）にあるフォルダを、候補の有無によらずすべて片付ける
 
     起動の時に呼ぶ 移した直後に落ちた物は、そのフォルダを次に片付けるまで見つからない
-    そのフォルダに消す候補が無いと片付けが起きず、ずっと知らされない 控えから拾えば必ず知らせる
-    残した場所（中身のある仮のフォルダ）を返す フォルダが無くなったか別の物へ替わった控えは、
-    仮のフォルダの場所が分からないので、記録に書いて控えを消す
+    そのフォルダに消す候補が無いと片付けが起きず、ずっと知らされない 索引から拾えば知らせられる
+    残した場所を返す
+
+    索引を消すのは、そのフォルダの控えが無くなった事を確かめた時か、フォルダが無くなったか
+    別の物へ替わった事を確かめた時だけ 一時的に開けない（権限が外れているなど）時は残し、
+    次の起動でもう 1 度見る 1 度開けなかっただけで消すと、権限が戻っても見に行かない
+    （#667 の 4 回目の講評） 錠を取れない索引は処理の途中なので触らない
     """
     left: list[Path] = []
-    seen: set[tuple[int, int]] = set()
-    for record in _withdrawals():
-        if not _stale(record.entry) or record.identity in seen:
+    for indexed in _indexed():
+        try:
+            number = os.open(indexed.entry, os.O_RDONLY | _BINARY)
+        except OSError:
             continue
         try:
-            with folder_of(record.folder) as held:
-                if held.identity() != record.identity:
-                    raise FileNotFoundError(record.folder)
-                seen.add(record.identity)
-                left.extend(place for place in held.sweep_withdrawing() if place not in left)
-        except OSError:
-            _log.warning(
-                "照らして消す途中の控えのフォルダ %s が無いか替わったので、%s の行方は分かりません",
-                record.folder,
-                record.name,
-            )
-            _forget_withdrawal(record.entry)
+            if not _try_lock(number):
+                continue
+            found, done = _sweep_indexed(indexed)
+            left.extend(place for place in found if place not in left)
+            # Linux と macOS は錠を持ったまま消す（閉じてから消すと、その間に始めた処理の索引を
+            # 消しうる） Windows は開いた物を消せないので閉じてから消す
+            if done and sys.platform != "win32":
+                _drop_from_index(indexed.entry)
+        finally:
+            os.close(number)
+        if done and sys.platform == "win32":
+            _drop_from_index(indexed.entry)
     return left
+
+
+def _sweep_indexed(indexed: _Indexed) -> tuple[list[Path], bool]:
+    """索引 1 件のフォルダを片付ける 返すのは（残した場所, 索引を消してよいか）
+
+    消してよいのは、控えが無くなった事か、フォルダが無くなったか別の物へ替わった事を確かめた時
+    """
+    try:
+        with folder_of(indexed.folder) as held:
+            if held.identity() != indexed.identity:
+                _log.warning(
+                    "照らして消したフォルダ %s が別の物へ替わったので、索引を消します",
+                    indexed.folder,
+                )
+                return [], True
+            left = held.sweep_withdrawing()
+            return left, f"{indexed.shelter}.json" not in held.names()
+    except FileNotFoundError:
+        _log.warning("照らして消したフォルダ %s が無いので、索引を消します", indexed.folder)
+        return [], True
+    except OSError as exc:
+        _log.warning(
+            "照らして消したフォルダ %s を今は見られないので、次に見ます: %s", indexed.folder, exc
+        )
+    return [], False
 
 
 _log = logging.getLogger(__name__)
@@ -459,37 +502,34 @@ class Folder:
 
         移してから消すか戻すまでの間に落ちると、仮のフォルダが残る 中に物があれば、それは
         元の名前から消えた物（消すと決めた写しや控え、照らした後に替わった人の物）なので、
-        消さずに場所を記録に書いて返す 呼ぶ側が知らせる（#667 の CodeRabbit の指摘） 名前の形
-        （:data:`_WITHDRAWING`）が合い、リンクでないフォルダで、十分に古い物
-        （:data:`WITHDRAWING_STALE_SECONDS`）だけを見る 今まさに使っている物には触らない
+        消さずに場所を記録に書いて返す 呼ぶ側が知らせる（#667 の CodeRabbit の指摘）
 
-        空の物を消すのは、控え（:func:`withdrawal_journal`）のある物、つまりアプリが自分で作った
-        物だけ 名前の形と古さだけで選ぶと、利用者が許した一覧の項目を消す道（容量の整理）で、
-        許していない同じ形の空のフォルダまで消す（#667 の 3 回目の講評） 控えの無い空の物は、
-        失われた物も無いので触らずに黙る
+        扱うのは横に控え（:data:`_RECORD`）のある仮のフォルダ 控えは仮のフォルダ自身の身元を
+        持ち、照らす所が錠を持つ（:meth:`_settle_record`） 錠を取れない控えは処理の途中なので
+        触らない 空の物を消すのは、控えの身元と開いた物の身元が合う時だけ 形と古さだけで選ぶと、
+        利用者が許した一覧の項目を消す道で、許していない同じ形の空のフォルダまで消す（3 回目と
+        4 回目の講評）
 
-        古さ・身元・中身は 1 度開いた同じ手から取る 名前で古さを見てから開くと、その間に替えられた
-        新しい物を古いと見て扱う（2 回目の講評） 中身を見てから空の物だけを消す所
-        （:meth:`remove_empty`）へ渡す 戻せずに残った時は、消す所が返した実際の場所を知らせる
-        並べられなければ何もせずに空を返す（消す所そのものは続ける）
+        控えの無い同じ形の物は消さない 中身があって十分に古ければ（:data:`WITHDRAWING_STALE_SECONDS`
+        古さは開いた手から取る）場所を知らせる 並べられなければ何もせずに空を返す（消す所
+        そのものは続ける）
         """
         try:
             names = self.names()
-            here = self.identity()
         except OSError:
             return []
-        ours = {record.shelter: record for record in _withdrawals() if record.identity == here}
-        present = set(names)
-        for done in ours.values():
-            # 仮のフォルダが無い控えは、終えたか人が片付けた物 書いた直後（移す前）の物は残す
-            if done.shelter not in present and _stale(done.entry):
-                _forget_withdrawal(done.entry)
-        limit = time.time_ns() - WITHDRAWING_STALE_SECONDS * 1_000_000_000
         left: list[Path] = []
+        recorded: set[str] = set()
         for name in names:
-            if _WITHDRAWING.fullmatch(name) is None:
+            matched = _RECORD.fullmatch(name)
+            if matched is None:
                 continue
-            record = ours.get(name)
+            recorded.add(matched.group(1))
+            left.extend(self._settle_record(name, matched.group(1)))
+        limit = time.time_ns() - WITHDRAWING_STALE_SECONDS * 1_000_000_000
+        for name in names:
+            if _WITHDRAWING.fullmatch(name) is None or name in recorded:
+                continue
             try:
                 found = self.stat(name)
             except OSError:
@@ -498,39 +538,122 @@ class Folder:
                 continue
             place = self.path / name
             try:
-                # 身元は :meth:`identity` と同じ形で取る（Windows は ``os.stat`` と形が違う）
                 with folder_of(place) as shelter:
                     if shelter.written_ns() >= limit:
                         continue
-                    identity = shelter.identity()
                     inside = shelter.names()
             except FileNotFoundError:
                 continue
             except OSError:
                 # 開けない物は中を確かめられない 消さずに場所を知らせる
-                left.append(_left_behind(place, record))
+                left.append(_left_behind(place))
                 continue
             if inside:
-                # 中の物は元の名前から消えた物なので残して知らせる 控えは知らせ終えるまで残す
-                left.append(_left_behind(place, record))
-                continue
-            if record is None:
-                continue
-            try:
-                # 開いた後に替えられても、消す所が身元を照らすので別の物は消さない
-                removed = self.remove_empty(name, identity)
-            except LeftInShelterError as exc:
-                left.append(_left_behind(Path(exc.filename), record))
-                continue
-            except OSError:
-                removed = False
-            if removed:
-                _forget_withdrawal(record.entry)
-            else:
-                # 空を見た後に物が入ったか、照らす名前へ移せない所
-                # （排他の改名が無い Linux と macOS）
-                left.append(_left_behind(place, record))
+                left.append(_left_behind(place))
         return left
+
+    def _settle_record(self, record: str, shelter: str) -> list[Path]:
+        """控え ``record`` の仮のフォルダ ``shelter`` を片付ける 残した場所を返す
+
+        控えを消すのは、仮のフォルダが無い事を確かめた時か、同じ名前の物が控えの身元と違う
+        （アプリが作った物ではない）と確かめた時か、空の仮のフォルダを消せた時だけ 一時的に
+        開けない時は控えを残し、次にやり直す（#667 の 4 回目の講評）
+        """
+        try:
+            reader = self.open_read(record)
+        except OSError:
+            return []
+        with reader:
+            if not _try_lock(reader.fileno()):
+                return []
+            try:
+                head, _, origin_bytes = reader.read().partition(b"\n")
+                device, inode = (int(part) for part in head.split())
+            except (OSError, ValueError):
+                _log.warning("照らして消す途中の控え %s を読めないので残します", self.path / record)
+                return []
+            expected = (device, inode)
+            origin = self.path / os.fsdecode(origin_bytes)
+            place = self.path / shelter
+            try:
+                with folder_of(place) as opened:
+                    identity = opened.identity()
+                    inside = opened.names()
+            except FileNotFoundError:
+                # 仮のフォルダは消し終えた（控えを消す前に止まった）
+                self._drop_record(record)
+                return []
+            except OSError as exc:
+                _log.warning("照らして消す途中の %s を今は開けないので、次に見ます: %s", place, exc)
+                return []
+            if identity != expected:
+                # 同じ名前の別の物 アプリが作った物ではないので触らない 作った物の行方は分からない
+                _log.warning(
+                    "照らして消す途中の %s が別の物へ替わっていたので触りません（元は %s）",
+                    place,
+                    origin,
+                )
+                self._drop_record(record)
+                return []
+            if inside:
+                # 中の物は元の名前から消えた物なので残して知らせる 控えは知らせ終えるまで残す
+                return [_left_behind(place, origin)]
+            try:
+                removed = self.remove_empty(shelter, identity)
+            except LeftInShelterError as exc:
+                # 照らす間の名前から戻せずに残った 控えをその名前へ移し、次もそこを見る
+                moved = Path(exc.filename)
+                self._move_record(record, moved.name, identity, origin_bytes)
+                return [_left_behind(moved, origin)]
+            except OSError as exc:
+                _log.warning("照らして消す途中の空の %s を消せないので、次に見ます: %s", place, exc)
+                return [_left_behind(place, origin)]
+            if not removed:
+                # 照らす名前へ移せない所（排他の改名が無い Linux と macOS）など 控えは残して次に見る
+                return [_left_behind(place, origin)]
+            self._drop_record(record)
+            return []
+
+    def _close_note(self, note: int, shelter: str) -> None:
+        """索引の錠を外す 控えが残っていなければ（片付け終えた）索引も消す"""
+        try:
+            self.stat(f"{shelter}.json")
+        except FileNotFoundError:
+            _drop_from_index(withdrawal_index() / f"{shelter}.json")
+        except OSError:
+            pass
+        finally:
+            os.close(note)
+
+    def _drop_record(self, record: str) -> None:
+        """控えを消す 消せなくても止めない（次の片付けでもう 1 度見る）"""
+        with contextlib.suppress(OSError):
+            self.unlink(record)
+
+    def _move_record(
+        self, record: str, shelter: str, identity: tuple[int, int], origin: bytes
+    ) -> None:
+        """控えを、仮のフォルダが今ある名前 ``shelter`` の物へ書き換える
+
+        新しい控えを一時の名前で書き切って付けてから、古い控えを消す 先に古い方を消すと、
+        書き換える途中で止まった時に控えが無くなる（#667 の 4 回目の講評） 書けなければ
+        古い控えを残す（次の片付けで、元の名前の仮のフォルダが無いので消える）
+        """
+        target = f"{shelter}.json"
+        temporary = f"{target}.part"
+        try:
+            with self.create(temporary, private=True) as stream:
+                stream.write(f"{identity[0]} {identity[1]}\n".encode("ascii") + origin)
+                stream.flush()
+                os.fsync(stream.fileno())
+            self.rename(temporary, target, replace=False)
+            self.sync()
+        except OSError as exc:
+            _log.warning("照らして消す途中の控えを %s へ書き換えられません: %s", target, exc)
+            with contextlib.suppress(OSError):
+                self.unlink(temporary)
+            return
+        self._drop_record(record)
 
     def remove_verified(self, name: str, mark: tuple[int, int, int, int]) -> bool:
         """普通のファイル ``name`` を、印（:meth:`NameStatus.mark`）が ``mark`` の時だけ消す
@@ -543,20 +666,20 @@ class Folder:
         その場所を記録に書いて :class:`LeftInShelterError` を上げる
         """
         shelter = f".sashimono-{secrets.token_hex(8)}.withdrawing"
-        # Linux と macOS は移す前に控えを書く 書けなければ移さない（消さずに上げる）
-        entry = None if sys.platform == "win32" else _record_withdrawal(self, name, shelter)
+        # Linux と macOS は、起動の時に見に行くフォルダを索引へ書く 書けなくても続ける
+        # 控えそのもの（仮のフォルダの横）は Rust の側が移す前に書き切る
+        note = None
+        if sys.platform != "win32":
+            note = _note_in_index(self.path, self.identity(), shelter)
         try:
             removed, left = native.safe_io_remove_verified(
                 self._handle, str(self.path), name, mark, shelter, BETWEEN_CHECK_AND_REMOVE
             )
-        except BaseException:
-            if entry is not None:
-                _forget_withdrawal(entry)
-            raise
-        if entry is not None and left is None:
-            _forget_withdrawal(entry)
+        finally:
+            if note is not None:
+                self._close_note(note, shelter)
         if left is not None:
-            # 控えは残す 知らせを見逃しても、次の起動で同じ場所をもう 1 度知らせる
+            # 控えと索引は残す 知らせを見逃しても、次の起動で同じ場所をもう 1 度知らせる
             place = self.path / left
             _log.warning("照らした後に替わった物を元の名前へ戻せず、%s に残しました", place)
             raise LeftInShelterError(

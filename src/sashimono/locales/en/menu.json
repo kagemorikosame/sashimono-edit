@@ -38,6 +38,7 @@
     "{changed}（測った音量 {lufs:.1f} LUFS）{notes}": "{changed} (measured loudness {lufs:.1f} LUFS){notes}",
     "{count} 件は消せなかったので残した": "{count} item(s) could not be deleted and were kept",
     "（前の版で開ける写しの名前 {name} には取り消す間に別の物が置かれたので、写しではない）": " (something else was put at {name}, the name of the copy for older versions, while it was being withdrawn, so it is not the copy)",
+    "（写し {name} を取り消せなかった: {why}）": " (could not withdraw the copy {name}: {why})",
     "片付けの途中で残った物": "Items left over from tidying",
     "前に照らして消す途中で止まり、元の名前から外れた物を {places} に残している 要る物なら元の場所へ戻してください": "A checked removal stopped partway earlier, and items taken off their original names are kept at {places}. Move them back if you still need them.",
     "（前に取り消す途中で残った物が {place} にある）": " (items left over from an earlier interrupted withdrawal are at {place})",

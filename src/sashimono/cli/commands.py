@@ -526,7 +526,8 @@ def _write(host: HeadlessHost, target: _Target) -> None:
         left: list[Path] = []
         leftovers: list[Path] = []
         occupied: list[Path] = []
-        gone = withdraw_copies(made, left, leftovers, occupied)
+        failures: list[tuple[Path, str]] = []
+        gone = withdraw_copies(made, left, leftovers, occupied, failures)
         if left:
             note = _left_in_shelter(left)
         elif copy is not None and copy in occupied:
@@ -535,6 +536,7 @@ def _write(host: HeadlessHost, target: _Target) -> None:
             note = ""
         else:
             note = _copy_left(copy)
+        note += "".join(f" 写し {path} を取り消せなかった（{why}）" for path, why in failures)
         note += _leftovers(leftovers)
         raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}{note}") from exc
     except OSError as exc:
