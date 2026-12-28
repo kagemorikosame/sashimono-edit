@@ -686,21 +686,54 @@ def test_an_added_model_in_a_normal_camera_is_cut_as_before(
     assert np.abs(cut - plain).max() <= 2
 
 
+_FAR_AWAY = [
+    (0.0, 0.0, -37.7),
+    (100000.0, 0.0, 0.0),
+    (0.0, -100000.0, 0.0),
+    (0.0, 0.0, 100000.0),
+    (-100000.0, 100000.0, -100000.0),
+    (99999.3, -54321.7, 77777.7),
+]
+
+
+@pytest.mark.parametrize("shift", _FAR_AWAY)
+@pytest.mark.parametrize(("turn", "tilt"), [(0.0, 0.0), (30.0, -30.0), (-50.0, 50.0)])
 @pytest.mark.parametrize(("ahead", "shown"), [(9.0, True), (9.01, True), (8.99, False)])
 def test_a_shape_at_the_aviutl2_near_limit_matches_a_picture(
-    gl_context: OffscreenGLContext, tmp_path: Path, ahead: float, shown: bool
+    gl_context: OffscreenGLContext,
+    tmp_path: Path,
+    shift: tuple[float, float, float],
+    turn: float,
+    tilt: float,
+    ahead: float,
+    shown: bool,
 ) -> None:
     # 壊れると、AviUtl2 と同じ効き方の手前の限りちょうどの面が、板では写るのに立体だけ単精度の
     # 丸めで消える（高さ 360 視野角 90 の限りは 9 カメラ Z -37.7 で起きた PR #670 の CodeRabbit）
+    # 丸めは座標が原点から遠いほど大きいので、±100000 まで離した所と斜めの向きでも見る 斜めでは
+    # 面も傾けて、真ん中の点の奥行きが限りの前後になるようにする
+    import math
+
     from sashimono.core.commands import AddClip, AddMedia, AddTrack
     from sashimono.core.model import Project, ProjectSettings, Track, TrackKind
     from sashimono.core.timebase import FrameRate
 
+    x, y, z = shift
+    side, front = math.sin(math.radians(turn)), math.cos(math.radians(turn))
     red = _image(tmp_path, "赤.png", (255, 0, 0))
-    camera = _camera(pos_z=-37.7, fov=90.0, manner="aviutl2")
-    shape = _placed(_model_clip(_obj(tmp_path)), pos_z=-37.7 + ahead)
+    camera = _camera(
+        pos_x=x,
+        pos_y=y,
+        pos_z=z,
+        target_x=x + 500.0 * side,
+        target_y=y,
+        target_z=z + 500.0 * front,
+        fov=90.0,
+        manner="aviutl2",
+    )
+    at = {"pos_x": x + ahead * side, "pos_y": y, "pos_z": z + ahead * front, "rotation_y": tilt}
     seen = []
-    for clip in (shape, _object(red, pos_z=-37.7 + ahead)):
+    for clip in (_placed(_model_clip(_obj(tmp_path)), **at), _object(red, **at)):
         project = Project.create(ProjectSettings(width=640, height=360, frame_rate=FrameRate(30)))
         project = AddMedia(red).apply(project)
         for index, each in enumerate((camera, clip)):
@@ -712,4 +745,6 @@ def test_a_shape_at_the_aviutl2_near_limit_matches_a_picture(
         finally:
             renderer.close()
         seen.append(_at(picture, 320, 180)[0] > 200)
-    assert seen == [shown, shown]
+    assert seen[0] == seen[1]
+    if tilt == 0.0:
+        assert seen == [shown, shown]

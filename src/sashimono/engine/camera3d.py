@@ -206,34 +206,17 @@ class CameraView:
         matrix[:3, 3] = -rows @ eye
         return matrix
 
-    @property
-    def mesh_near(self) -> float:
-        """立体の行列に渡す近い側の限り 立体は GL の中で単精度で写すので、丸めの分だけ手前へ寄せる
-
-        板は倍精度で写してから渡すので :attr:`near` ちょうどの面が残るのに、立体の面だけ単精度の
-        丸めで限りの外へ出て消えた（高さ 360 視野角 90 カメラ Z -37.7 で奥行き 9 の面 PR #670 の
-        CodeRabbit の指摘） 丸めは座標の大きさに比例するので、カメラの位置と限りの大きさから
-        余裕を決める 標準の効き方は今までどおり（限り 1 は AviUtl2 で測った物ではない）
-        """
-        near = self.near
-        if self.manner != "aviutl2":
-            return near
-        reach = max(abs(value) for value in (*self.eye, *self.target)) + near
-        # 単精度の刻み（2^-23）の数倍 行列を 2 つ掛ける分と、置き方の行列の分を見込む
-        return max(near - 8.0 * float(np.finfo(np.float32).eps) * reach, NEAR * 0.5)
-
-    def clip_matrix(self, near: float | None = None) -> np.ndarray:
+    def clip_matrix(self) -> np.ndarray:
         """カメラの向きの点を GL のクリップ空間へ 4x4 Y は GL の上向きへ返す
 
-        奥行き（z）は近い側の限り（``near`` 省けば :attr:`near`）..FAR を -1..1 へ 描く側は
-        前後の比べに、別に求めた線形の奥行きを使う
+        奥行き（z）は近い側の限り（:attr:`near`）..FAR を -1..1 へ 描く側は前後の比べに、
+        別に求めた線形の奥行きを使う
         """
         focal = self.focal
         matrix = np.zeros((4, 4))
         matrix[0, 0] = 2.0 * focal / self.width
         matrix[1, 1] = -2.0 * focal / self.height
-        if near is None:
-            near = self.near
+        near = self.near
         matrix[2, 2] = (FAR + near) / (FAR - near)
         matrix[2, 3] = -2.0 * FAR * near / (FAR - near)
         matrix[3, 2] = 1.0
