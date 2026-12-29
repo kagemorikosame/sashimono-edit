@@ -32,9 +32,6 @@ import math
 
 from sashimono.compat.aviutl.exo import ExoEntry
 from sashimono.compat.aviutl.motion import (
-    FLAG_EXPRESSION,
-    FLAG_SCRIPT,
-    Motion,
     animated_value,
     parse_motion,
 )
@@ -75,15 +72,6 @@ def _numbers(raw: str) -> tuple[float, ...] | None:
     return values if all(math.isfinite(value) for value in values) else None
 
 
-def _varies(motion: Motion) -> bool:
-    """時間で変わりうるか 値が同じでも、参照式やスクリプトの移動方法なら変わる
-
-    値の並びだけで見ると ``0,0,直線移動,8|255`` のような行を、頭の値へ止めたことに気付けない
-    （:func:`sashimono.compat.aviutl.mapping._varies` と同じ見方）
-    """
-    return motion.moves or bool(motion.flags & (FLAG_EXPRESSION | FLAG_SCRIPT))
-
-
 def _grid_size(entry: ExoEntry, log: CompatibilityReport) -> tuple[int, int] | None:
     """横格子点 と 縦格子点 を読む 数でない・無限大・範囲の外なら記録して ``None``
 
@@ -118,7 +106,7 @@ def _triangles(entry: ExoEntry, cells: int, log: CompatibilityReport) -> int:
     motion = parse_motion(entry.params.get("分割数"))
     if motion is None:
         return 0
-    if _varies(motion):
+    if motion.varies:
         # 割り方は 1 つで持つ 動かしても頭の値で割る
         log.note_missing(f"AviUtl の動く値を写せない項目: {entry.name}の分割数")
     divisions = max(1, math.ceil(motion.first / max(cells, 1)))
@@ -176,7 +164,7 @@ def _simple_deform(
     second = values[8:]
     raw = entry.params.get("時間経過")
     motion = parse_motion(raw)
-    if motion is None or not _varies(motion):
+    if motion is None or not motion.varies:
         # 動かない 時間経過 は 50 でも 100 でも 1 組目のままだった
         corners = [
             (AnimatedValue(first[2 * i]), AnimatedValue(-first[2 * i + 1])) for i in range(4)
@@ -261,7 +249,7 @@ def extended_colour(
         if motion is None:
             log.note_missing(f"AviUtl の数として読めない値: 拡張色設定の{key}")
             return source
-        if _varies(motion):
+        if motion.varies:
             # 中身の色は 1 色で持つ 動かしても頭の値で塗る
             log.note_missing(f"AviUtl の動く値を写せない項目: 拡張色設定の{key}")
         channels.append(min(max(motion.first / 255.0, 0.0), 1.0))

@@ -57,14 +57,13 @@ __all__ = [
     "animated_value",
     "bake_budget",
     "baked_object",
-    "borrowed_object",
+    "borrowed_pair",
     "claimed_points",
     "from_aviutl1",
     "has_curve_room",
     "has_room",
     "is_curved",
     "parse_motion",
-    "straight_object",
     "unkept",
 ]
 
@@ -233,6 +232,23 @@ class Motion:
     def moves(self) -> bool:
         """値が動くか 同じ値が並ぶだけなら動かないのと同じ"""
         return len(self.values) > 1 and any(value != self.values[0] for value in self.values)
+
+    @property
+    def varies(self) -> bool:
+        """時間で変わりうるか 値を 1 つに決めてよいかは、並んだ値でなく必ずこれで見る
+
+        値が同じでも、参照式やスクリプトの移動方法なら変わる（``100,100,回転,4|360`` や
+        ``1,1,直線移動,8|obj.frame``） 並んだ値だけで見ると、先頭の値で止めたことが記録に
+        残らない 見る所ごとに書くと旗を忘れるので、ここ 1 つにまとめる
+        旗を書かない行も、:func:`animated_value` が動かす移動方法なら変わると見る
+        （``1,1,移動量指定,0`` は 1 フレームに 1 ずつ進む）
+        """
+        return (
+            self.moves
+            or bool(self.flags & (FLAG_EXPRESSION | FLAG_SCRIPT))
+            or self.method in _SCRIPTED
+            or self.method == _SPIN
+        )
 
 
 def parse_motion(raw: str | None) -> Motion | None:
@@ -1257,7 +1273,7 @@ def baked_object[T](build: Callable[[CompatibilityReport], T], log: Compatibilit
     if tally is None or _trial.get() is not None or _holding.get():
         return build(log)
     before = tally.scratch
-    # 外で直線に決めてある（:func:`straight_object`）なら、始めから直線で写す
+    # 外で直線に決めてある（:func:`borrowed_pair`）なら、始めから直線で写す
     already = _straight.get()
     for straight in (False, True):
         # 区切って足す点と焼いた点を合わせて枠を越えたら、まず補間移動を直線へ戻して数え直す
@@ -1302,10 +1318,19 @@ class Claim:
     """:func:`claimed_points` の中で取った点を、作品に残すか"""
 
     dropped: bool = False
+    #: 捨てた後、同じ物を写し直すか
+    retried: bool = False
 
-    def drop(self) -> None:
-        """中で写した物を捨てる 取った点は抜けるときに枠へ戻る"""
+    def drop(self, *, retried: bool = False) -> None:
+        """中で写した物を捨てる 取った点は抜けるときに枠へ戻る
+
+        ``retried`` は、すぐ後に同じ物を曲線だけ直線にして写し直す時に真にする 同じ点の手間は
+        写し直しが払うので、ここでは引かない（:func:`baked_object` の写し直しと同じ決まり
+        手間は多くて 2 倍に収まる） 引くと写し直しの枠が 1 度目より狭くなり、1 度目に入った動きまで
+        先頭の値で止まる
+        """
         self.dropped = True
+        self.retried = retried
 
 
 @contextmanager
@@ -1337,7 +1362,7 @@ def claimed_points() -> Iterator[Claim]:
     finally:
         if claim.dropped:
             unpaid = 0
-            if tally is not None:
+            if tally is not None and not claim.retried:
                 unpaid = max(0, (tally.baked - baked) - (scratch - tally.scratch))
             for count, name, value in before:
                 setattr(count, name, value)
@@ -1346,7 +1371,32 @@ def claimed_points() -> Iterator[Claim]:
                 tally.scratch -= min(unpaid, tally.scratch)
 
 
-def borrowed_object[T](build: Callable[[CompatibilityReport], T], log: CompatibilityReport) -> T:
+@dataclass
+class Lined[T]:
+    """中間点のある補間移動を直線で結んで読み直した物（:func:`borrowed_pair`）"""
+
+    _value: T
+    #: 1 度目の読み込みには無かった記録と、止めた動きの数
+    _notes: CompatibilityReport
+    _stopped: int
+    _told: bool = False
+
+    def adopt(self, log: CompatibilityReport) -> T:
+        """直線の物を使うと決めた時に受け取る 読み直しで変わったことはここで 1 度だけ記録する
+
+        読み直した時に記録すると、曲線のまま写せた物まで直線にした、止めたと数える
+        捨てると、読み直しで止まった動きに気付けない
+        """
+        if not self._told:
+            self._told = True
+            log.merge(self._notes.records())
+            tally = _budget.get()
+            if tally is not None:
+                tally.stopped += self._stopped
+        return self._value
+
+
+def _borrowed[T](build: Callable[[CompatibilityReport], T], log: CompatibilityReport) -> T:
     """作品にそのまま残らない物を読む 枠に入るかは :func:`baked_object` と同じに決め、取った分は返す
 
     音のグループの動きは、受け持つ音へ写した時の点だけが作品に残る（:func:`take_keyframes` が
@@ -1358,21 +1408,45 @@ def borrowed_object[T](build: Callable[[CompatibilityReport], T], log: Compatibi
         return baked_object(build, log)
 
 
-def straight_object[T](build: Callable[[CompatibilityReport], T]) -> T:
-    """:func:`borrowed_object` で読んだ物を、中間点のある補間移動を直線で結んで読み直す
+def borrowed_pair[T](
+    build: Callable[[CompatibilityReport], T],
+    log: CompatibilityReport,
+    bends: Callable[[T], bool],
+) -> tuple[T, Lined[T] | None]:
+    """作品にそのまま残らない物を読み、曲線が枠に入らない時に使う直線の写しも添える
 
-    1 度目と同じ焼いた点を作り直すだけなので、手間も止めた数も 2 度は引かない
-    （:func:`baked_object` が直線へ戻す時と同じ決まり） 記録も 1 度目の物で足りるので捨てる
+    ``bends`` は、読んだ物に直線へ戻せる曲線（中間点のある補間移動）があるか 無ければ、
+    直線の写しは ``None``
+
+    読み直しは、1 度目と同じ残りの枠から始める 1 度目が使った残りから始めると、1 度目に焼けた
+    反復移動が先頭の値で止まる（PR #672 の CodeRabbit の指摘） 焼く点は 1 度目と同じなので手間は
+    2 度引かない（どちらも :func:`baked_object` が直線へ戻す時と同じ決まり） 始まりの枠を呼ぶ側に
+    控えさせると忘れるので、2 つの読み込みをここにまとめる
     """
     tally = _budget.get()
-    paid = (tally.scratch, tally.stopped) if tally is not None else (0, 0)
+    if tally is None:
+        # 枠の外では曲線が入らないことが無い
+        return _borrowed(build, log), None
+    scratch, stopped = tally.scratch, tally.stopped
+    notes = CompatibilityReport()
+    value = _borrowed(build, notes)
+    log.merge(notes.records())
+    if not bends(value):
+        return value, None
+    spent, halted = tally.scratch, tally.stopped
+    tally.scratch = scratch
+    again = CompatibilityReport()
     token = _straight.set(True)
     try:
-        return borrowed_object(build, CompatibilityReport())
+        straight = _borrowed(build, again)
     finally:
         _straight.reset(token)
-        if tally is not None:
-            tally.scratch, tally.stopped = paid
+        more = max(0, (tally.stopped - halted) - (halted - stopped))
+        tally.scratch, tally.stopped = spent, halted
+    extra = CompatibilityReport()
+    for name, count in (again.missing - notes.missing).items():
+        extra.note_missing(name, count)
+    return value, Lined(straight, extra, more)
 
 
 @dataclass

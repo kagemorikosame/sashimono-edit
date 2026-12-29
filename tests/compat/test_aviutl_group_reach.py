@@ -439,6 +439,80 @@ class TestSoundGroup:
         assert (tally.left, tally.stopped) == (0, 0)
         assert any("補間移動の区切りが焼く枠に入らない" in line for line in lines)
 
+    @staticmethod
+    def _curve_and_swing() -> tuple[str, int, int]:
+        """曲線の左右と反復移動の音量を持つグループの .aup2 と、反復移動・曲線の点の数"""
+        swing, curve = "0,100,反復移動,0|3", "-50,50,0,補間移動,0"
+        text = _text((0, FULL, (_group(swing, curve),)), (1, FULL, (SOUND, _play())))
+        counts = [
+            len(
+                animated_value(
+                    line, points=(0, 12, 29)[:: 2 if line is swing else 1], log=report, label=""
+                ).keyframes
+            )
+            for report in (CompatibilityReport(),)
+            for line in (swing, curve)
+        ]
+        return text.replace("frame=0,29", "frame=0,12,29", 1), counts[0], counts[1]
+
+    @staticmethod
+    def _swings(item: MappedObject, points: int) -> bool:
+        return any(
+            isinstance(value, AnimatedValue) and len(value.keyframes) == points
+            for effect in item.clip.effects
+            for value in effect.params.values()
+        )
+
+    @pytest.mark.parametrize("spare", [0, 1, 10])
+    def test_the_straight_copy_is_read_from_the_same_room(
+        self, spare: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """1 度目の読み込みが使った残りから読み直すと、焼けていた反復移動が先頭の値で止まり、
+        音量 0 のまま、理由も残さずに音が消える"""
+        text, swing, curve = self._curve_and_swing()
+        # 焼いてみる枠は 1 度分と少しだけ 出力の枠は、曲線を写すには 1 点足りない
+        monkeypatch.setattr(motion, "_SCRATCH_BUDGET", swing + spare)
+        report = CompatibilityReport()
+        with bake_budget(swing + curve - 1) as tally:
+            (item,) = map_objects(parse_aup2(text).root.as_exo(), RATE, report=report)
+        assert any("直線で結んだ" in line for line in report.lines())
+        assert self._swings(item, swing)
+        assert tally.stopped == 0
+        assert not any("先頭の値で止めた" in line for line in report.lines())
+
+    def test_a_motion_stopped_only_in_the_straight_copy_is_told(self) -> None:
+        """直線の写しでだけ止まった動きの記録を捨てると、動かない音の理由が分からない
+        使わなかった写しの記録まで残すと、動いている物を止めたと数える"""
+
+        def build(log: CompatibilityReport) -> bool:
+            straight = motion._straight.get()
+            if straight:
+                motion._too_many(log, "止まった動き")
+            return straight
+
+        report = CompatibilityReport()
+        with bake_budget() as tally:
+            value, lined = motion.borrowed_pair(build, report, lambda _made: True)
+            assert not value and lined is not None
+            assert not report.lines() and tally.stopped == 0
+            # 受け持つ音の数だけ受け取っても、読み直したのは 1 度なので 1 度だけ数える
+            assert lined.adopt(report) and lined.adopt(report)
+            assert tally.stopped == 1
+        assert sum(report.missing.values()) == 1
+
+    def test_a_failed_curve_leaves_the_room_for_the_retry(self) -> None:
+        """曲線で写してみた手間を出力の枠から引くと、直線で写し直す分の枠が足りなくなり、
+        入るはずの反復移動が先頭の値で止まる"""
+        text, swing, curve = self._curve_and_swing()
+        report = CompatibilityReport()
+        with bake_budget(swing + curve - 1) as tally:
+            # 読むのに 1 度分使うと、焼いてみる枠は空になる
+            tally.scratch = swing
+            (item,) = map_objects(parse_aup2(text).root.as_exo(), RATE, report=report)
+        assert self._swings(item, swing)
+        # 残るのは反復移動と、直線へ戻した 3 点だけ
+        assert tally.left == curve - 1 - 3
+
     def test_a_two_value_curve_is_not_said_to_go_straight(self) -> None:
         # 値が 2 つの補間移動に戻す中間点は無い 直線にしたと書くと、止まった訳を取り違える
         text = _text((0, FULL, (_group("0,100,補間移動,0"),)), (1, FULL, (SOUND, _play())))
@@ -693,6 +767,19 @@ class TestPictureGroup:
         )
         assert not missing
         assert self._reaches(items) == [expected, inner]
+
+    @pytest.mark.parametrize("line", ["1,1,直線移動,8|obj.frame", "1,1,移動量指定,4"])
+    def test_a_reach_that_only_looks_still_is_not_widened(self, line: str) -> None:
+        """並んだ値が同じでも動く数を固定と見て広げると、行が数だけに書き換わり、動きを止めた
+        記録が消える 記録は 1 つだけで置いた時と同じでなければならない"""
+        outer = _picture_group(1).replace("対象レイヤー数=1", f"対象レイヤー数={line}")
+        told = "グループ制御の対象レイヤー数が動く（最初の値で止める）"
+        _, alone = _items(parse_aup2(_text((0, FULL, (outer,)))))
+        items, nested = _items(
+            parse_aup2(_text((0, FULL, (outer,)), (1, FULL, (_picture_group(1),))))
+        )
+        assert alone == nested == [told]
+        assert self._reaches(items) == [1, 1]
 
     def test_three_levels_are_followed(self) -> None:
         # 1 段しか広げないと、一番外のグループを動かしても中の絵が付いて来ない

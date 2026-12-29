@@ -28,6 +28,7 @@ from dataclasses import dataclass, replace
 
 from sashimono.compat.aviutl.exo import ExoObject
 from sashimono.compat.aviutl.motion import (
+    Lined,
     claimed_points,
     has_curve_room,
     has_room,
@@ -69,10 +70,14 @@ _FADE = "audio_fade"
 
 
 def _reach_of(obj: ExoObject) -> int | None:
-    """グループ制御の対象レイヤー数 動く数や読めない数は ``None``（写す側が数える）"""
+    """グループ制御の対象レイヤー数 動く数や読めない数は ``None``（写す側が数える）
+
+    値が同じでも参照式なら動く 固定の数と見て広げると、行が数だけに書き換わり、写す側が
+    動きを止めたと数えられない（PR #672 の CodeRabbit の指摘）
+    """
     content = obj.content
     motion = parse_motion(content.params.get(REACH_KEY)) if content is not None else None
-    if motion is None or len(set(motion.values)) > 1:
+    if motion is None or motion.varies:
         return None
     first = motion.first
     return max(0, int(first)) if math.isfinite(first) and abs(first) < 1e9 else None
@@ -183,7 +188,7 @@ class SoundControl:
     #: 音量と左右
     volume: tuple[Effect, ...] = ()
     #: 中間点のある補間移動を直線で結んだ写し 曲線が枠に入らない時に使う 補間移動が無ければ ``None``
-    lined: SoundControl | None = None
+    lined: Lined[SoundControl | None] | None = None
 
 
 #: 音の置き物と、それが効くフレームの範囲
@@ -352,10 +357,8 @@ def _placed(
         copied = _copied(control, part, whole, fps, log, strict=True)
         if copied is not None:
             return copied
-        log.note_missing(
-            f"AviUtl の補間移動の区切りが焼く枠に入らない（中間点を直線で結んだ）: {_LABEL}"
-        )
-        control = control.lined
+        # 読めるかどうかは枠によらないので、読み直しだけが ``None`` になることは無い
+        control = control.lined.adopt(log) or control
     copied = _copied(control, part, whole, fps, log)
     if copied is None:
         log.note_missing("音のグループ・オーディオバッファ（焼く点が多すぎるので当てない）")
@@ -374,7 +377,8 @@ def _copied(
 ) -> tuple[list[Effect], list[Effect]] | None:
     """:func:`_placed` の写し 枠に入らなければ、取った点を戻して ``None``
 
-    ``strict`` なら、動きを 1 つでも先頭の値で止めることになれば ``None``（記録もしない）
+    ``strict`` なら、動きを 1 つでも先頭の値で止めることになれば ``None``（記録もしない
+    呼ぶ側が直線にして写し直すので、枠は手間も含めて入る前へ戻す）
     """
     found: list[list[Effect]] = []
     with claimed_points() as claim:
@@ -383,7 +387,7 @@ def _copied(
             for effect in effects:
                 windowed = _windowed(effect, control, part, whole, fps, log, strict)
                 if windowed is None:
-                    claim.drop()
+                    claim.drop(retried=strict)
                     return None
                 made += windowed
             found.append(made)

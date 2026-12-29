@@ -34,17 +34,14 @@ from sashimono.compat.aviutl.group_reach import (
     with_sound_controls,
 )
 from sashimono.compat.aviutl.motion import (
-    FLAG_EXPRESSION,
-    FLAG_SCRIPT,
     Motion,
     animated_value,
     bake_budget,
     baked_object,
-    borrowed_object,
+    borrowed_pair,
     claimed_points,
     is_curved,
     parse_motion,
-    straight_object,
     take_keyframes,
     unkept,
 )
@@ -1476,16 +1473,10 @@ def map_objects(
             continue
         # 読むのは 1 度だけ :func:`map_object` にも通して 2 度読むと、焼く枠を 2 重に使い、
         # 2 度目だけ枠に入らずに止まった動きが、記録に残らないまま先頭の値になる
-        read = partial(_sound_control, obj)
-        control = borrowed_object(read, log)
-        if control is not None and any(
-            isinstance(value, AnimatedValue) and is_curved(value) and len(value.keyframes) > 2
-            for effect in (*control.filters, *control.volume)
-            for value in effect.params.values()
-        ):
+        control, lined = borrowed_pair(partial(_sound_control, obj), log, _bends)
+        if control is not None:
             # 受け持つ音へ写す時に枠へ入らなければ、動きを止める前に補間移動だけを直線へ戻す
-            # 値が 2 つの物は 1 本のベジェのままで、戻しても点は減らない
-            control = replace(control, lined=straight_object(read))
+            control = replace(control, lined=lined)
         # 非表示のレイヤーの物は効かない 写せない所は、表示へ戻す時のために数えておく
         if control is not None and obj.layer not in hidden:
             controls.append(control)
@@ -1495,6 +1486,15 @@ def map_objects(
         log,
         fps=float(rate.fps),
         off_target=frozenset((obj.layer, obj.start) for obj in objects if not obj.group_target),
+    )
+
+
+def _bends(control: SoundControl | None) -> bool:
+    """中間点のある補間移動を持つか 値が 2 つの物は 1 本のベジェで、直線へ戻しても点は減らない"""
+    return control is not None and any(
+        isinstance(value, AnimatedValue) and is_curved(value) and len(value.keyframes) > 2
+        for effect in (*control.filters, *control.volume)
+        for value in effect.params.values()
     )
 
 
@@ -2277,7 +2277,7 @@ def _hundred(raw: str | None) -> bool:
     if raw is None:
         return True
     motion = parse_motion(raw)
-    return motion is not None and not _varies(motion) and all(v == 100.0 for v in motion.values)
+    return motion is not None and not motion.varies and all(v == 100.0 for v in motion.values)
 
 
 def _clip_recentre(
@@ -2311,15 +2311,6 @@ def _clip_recentre(
         pos_x=(amounts["右"] - amounts["左"]) / 2.0,
         pos_y=(amounts["上"] - amounts["下"]) / 2.0,
     )
-
-
-def _varies(motion: Motion) -> bool:
-    """時間で変わりうるか
-
-    値が同じでも、式やスクリプトの移動方法なら変わる（``100,100,回転,4|360``）
-    値の並びだけ見ると、そういう行を止めたことに気付けない
-    """
-    return motion.moves or bool(motion.flags & (FLAG_EXPRESSION | FLAG_SCRIPT))
 
 
 #: 項目の組が決まっているフィルタ 書かれていない軸があっても、残りの軸は組の中の位置で動く
@@ -2394,7 +2385,7 @@ def _spec_value(
             return spec.default_value()
         if isinstance(spec, ValueSpec):
             # スライダーを持たない数値は動かせない 先頭の値だけ使う
-            if _varies(motion):
+            if motion.varies:
                 log.note_missing(f"AviUtl の動く値を写せない項目: {label}")
             value = motion.first if convert is None else convert(motion.first)
             return value
@@ -2741,7 +2732,7 @@ def _target_layers(entry: ExoEntry, log: CompatibilityReport, default: int = 1) 
     motion = entry.motion("対象レイヤー数")
     if motion is None:
         return max(0, entry.integer("対象レイヤー数", default))
-    if _varies(motion):
+    if motion.varies:
         log.note_missing(f"{entry.name}の対象レイヤー数が動く（最初の値で止める）")
     # 動きの書かれた値（``2,3,直線移動,0``）は整数として読めず、``entry.integer`` だと既定の 1 へ
     # 落ちる 記録した「最初の値で止める」と違い、2 本目が対象から外れる
@@ -2764,7 +2755,7 @@ def _moves_off_zero(raw: str | None) -> bool:
     if raw is None:
         return False
     motion = parse_motion(raw)
-    return motion is None or _varies(motion) or any(v != 0.0 for v in motion.values)
+    return motion is None or motion.varies or any(v != 0.0 for v in motion.values)
 
 
 def _still_time_control(entry: ExoEntry) -> bool:
@@ -2776,7 +2767,7 @@ def _still_time_control(entry: ExoEntry) -> bool:
     measured = {"位置": "0", "繰り返し": "1", "コマ落ち": "1"}
     for key, expected in measured.items():
         motion = parse_motion(entry.params.get(key, expected))
-        if motion is None or _varies(motion) or motion.first != float(expected):
+        if motion is None or motion.varies or motion.first != float(expected):
             return False
     return not (set(entry.params) - set(measured) - {"対象レイヤー数"})
 
@@ -3377,8 +3368,8 @@ def _figure(entry: ExoEntry, log: CompatibilityReport) -> GeneratedSource:
 
     for key in ("サイズ", "縦横比", "ライン幅"):
         motion = parse_motion(entry.params.get(key))
-        # 値が同じでも式やスクリプトなら時間で変わる（_varies で見る）
-        if motion is not None and _varies(motion):
+        # 値が同じでも式やスクリプトなら時間で変わる（Motion.varies で見る）
+        if motion is not None and motion.varies:
             # 大きさは サイズ と 縦横比 から計算してから渡すので、動きを残せない
             log.note_missing(f"図形の動く{key}")
 
@@ -3426,7 +3417,7 @@ def _note_frozen(entry: ExoEntry, keys: tuple[str, ...], log: CompatibilityRepor
     """
     for key in keys:
         motion = parse_motion(entry.params.get(key))
-        if motion is not None and _varies(motion):
+        if motion is not None and motion.varies:
             log.note_missing(f"{entry.name}の動く{key}")
 
 
@@ -4660,7 +4651,7 @@ def _is_off(value: str) -> bool:
     if not text:
         return True
     motion = parse_motion(text)
-    if motion is None or _varies(motion):
+    if motion is None or motion.varies:
         return False
     return all(number == 0.0 for number in motion.values)
 
@@ -5023,7 +5014,7 @@ def _playback_value(
         log.note_missing(f"AviUtl の数として読めない{label}")
         return None
     # 再生範囲の 2 つの値は素材の切り出しの始めと終わりで、動きではない
-    varies = _varies(motion) if motion.method != "再生範囲" else bool(motion.flags)
+    varies = motion.varies if motion.method != "再生範囲" else bool(motion.flags)
     if varies or motion.method not in _STILL_PLAYBACK:
         log.note_missing(f"AviUtl の{label}（1 つの値しか持てない）")
     return motion
