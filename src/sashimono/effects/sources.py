@@ -749,11 +749,18 @@ CAMERA = SourceDefinition(
         # 焦点（目標）から奥行きが離れた物ほどぼかす 0 はぼかさない 古い .sme はこの欄が
         # 無く 0 で開く（#592）
         TrackSpec("depth_blur", tr_later("深度ぼけ"), 0, 100, 0),
-        # 欄の名前と値はグローやノイズの効き方（``manner``）とそろえる
+        # 欄の名前と値はグローやノイズの効き方（``manner``）とそろえる ``aviutl`` は同じ奥行きを
+        # 半分ずつ混ぜるだけ（AviUtl1 の .exo から読んだ物） ``aviutl2`` はそれに AviUtl2 で
+        # 測った真上・手前の限りなどの決まりを足す（.aup2 と AviUtl2 の .object .exo #664）
+        # AviUtl1 は測っていないので、AviUtl2 の決まりを当てると .exo の見た目が変わる
         SelectSpec(
             "manner",
             tr_later("効き方"),
-            (("native", tr_later("標準")), ("aviutl", tr_later("AviUtl2 と同じ"))),
+            (
+                ("native", tr_later("標準")),
+                ("aviutl", tr_later("AviUtl と同じ")),
+                ("aviutl2", tr_later("AviUtl2 と同じ")),
+            ),
             "native",
         ),
     ),

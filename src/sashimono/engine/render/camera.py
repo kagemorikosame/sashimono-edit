@@ -274,8 +274,7 @@ class CameraStage:
         eye = np.asarray(view.eye, dtype=np.float64)
         ahead = float(rows[2] @ (np.asarray(centre, dtype=np.float64) - eye))
         focal = view.focal
-        # カメラの後ろや近すぎる所は画面の面の距離に置く（写り方は同じ 前後だけが変わる）
-        distance = ahead if ahead > 1.0 else focal
+        distance = view.shot_depth(ahead)
         scale = distance / focal
         # 画面の画素（中央が原点）からカメラの右・下・前の向きへ そこから空間へ
         flat = ((x0, y1), (x1, y1), (x0, y0), (x1, y0))
@@ -349,6 +348,9 @@ class CameraStage:
         """板（``planes``）と立体（``meshes``）を ``target`` へ描き、光・深度ぼけ・ブルームの
         仕上げを当てる
         """
+        if view.blind:
+            # AviUtl2 は真上か真下をちょうど向いたカメラで、受け持つ物を何も描かなかった（#664）
+            return
         if self._scene is None:
             self._scene = DepthScene()
         shadow_size, shadow_reach, samples = QUALITY.get(quality, QUALITY["high"])

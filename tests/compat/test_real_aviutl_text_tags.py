@@ -77,7 +77,8 @@ def _box(mask: np.ndarray) -> tuple[int, int, int, int]:
 
 def _ink(image: np.ndarray) -> np.ndarray:
     """字の所 赤の成分を不透明度で掛けて見る（黒の背景に置いたときの赤）"""
-    return image[..., 0].astype(np.int32) * image[..., 3].astype(np.int32) // 255 > 128
+    ink: np.ndarray = image[..., 0].astype(np.int32) * image[..., 3].astype(np.int32) // 255 > 128
+    return ink
 
 
 def _probe_names() -> list[str]:

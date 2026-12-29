@@ -25,6 +25,7 @@ from sashimono.core.model import (
     TrackKind,
     controlling_camera,
 )
+from sashimono.engine.camera3d import CameraView, camera_view
 from tests.compat.test_aup2 import HEAD, TEXT, apply, place, project_with
 
 CAMERA = """effect.name=カメラ制御
@@ -115,7 +116,7 @@ def test_camera_control_becomes_a_camera_clip(tmp_path: Path) -> None:
     assert _number(params["roll"]) == 15.0
     assert _number(params["fov"]) == 60.0
     # 同じ奥行きの 2 枚は AviUtl2 と同じく半分ずつ混ぜる（読んだ物だけ）
-    assert params["manner"] == "aviutl"
+    assert params["manner"] == "aviutl2"
 
 
 def test_the_camera_position_moves_as_a_group(tmp_path: Path) -> None:
@@ -518,3 +519,149 @@ def test_props_and_model_become_sources(tmp_path: Path) -> None:
     assert sources["props_3d"]["random_color"] is True
     assert sources["model_3d"]["file"] == "C:\\m\\a.obj"
     assert sources["model_3d"]["adjust"] is True
+
+
+def _read_view(tmp_path: Path, camera: str, frame: int = 0) -> CameraView:
+    text = HEAD + f"[0]\nlayer=0\nframe=0,29\n[0.0]\n{camera}" + _text_object(1, layer=1)
+    project = place(text, project_with(LayerMode.MIXED), tmp_path)
+    clip = next(clip for clip in _clips(project) if clip.is_camera)
+    assert clip.source is not None
+    return camera_view(clip.source.params, frame, (640, 360))
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "blind"),
+    [
+        # AviUtl2 v2.1.6a に描かせた箱の見本（#664） 真上か真下をちょうど向けば何も描かない
+        ("0.00", "0.01", True),  # c04
+        ("0.00", "-1.00", True),
+        ("0.01", "100.00", False),  # t01
+        ("0.00", "0.00", False),  # c00 ちょうど重なれば奥を向いて描く
+    ],
+)
+def test_a_read_camera_looking_straight_up_or_down_shows_nothing(
+    tmp_path: Path, x: str, y: str, blind: bool
+) -> None:
+    # 壊れると、.aup2 から読んだ真上のカメラのコマに、AviUtl2 が描かない絵が出る
+    camera = (
+        CAMERA.replace("X=100.00", f"X={x}")
+        .replace("Y=50.00", f"Y={y}")
+        .replace("Z=-800.00", "Z=0.00")
+        .replace("目標X=10.00", "目標X=0.00")
+        .replace("目標Y=20.00", "目標Y=0.00")
+        .replace("目標Z=30.00", "目標Z=0.00")
+    )
+    assert _read_view(tmp_path, camera).blind is blind
+
+
+def test_a_camera_spun_through_the_vertical_shows_nothing(tmp_path: Path) -> None:
+    # #592 の probe11 r04（カメラの Y と Z を 回転） AviUtl2 は 30 コマとも描かなかった Z は 回転 の
+    # 組の 3 番目で 0 になり、カメラは目標の真上か真下を回る 29 コマ目は Y が 1 周して端数だけ
+    # 残る所（前は目標と重なったと見て奥を描き、差 42.5） 0 コマ目は AviUtl2 の 回転 の端数の
+    # 決まりが分からず合わない（docs/development.md の「カメラ制御」）
+    camera = (
+        CAMERA.replace("X=100.00", "X=0.00")
+        .replace("Y=50.00", "Y=0.00,100.00,回転,0|360")
+        .replace("Z=-800.00", "Z=-900.00,-400.00,回転,0|360")
+        .replace("目標X=10.00", "目標X=0.00")
+        .replace("目標Y=20.00", "目標Y=0.00")
+        .replace("目標Z=30.00", "目標Z=0.00")
+    )
+    assert all(_read_view(tmp_path, camera, frame).blind for frame in range(1, 30))
+
+
+@pytest.mark.parametrize(
+    ("written", "read"),
+    [
+        # AviUtl2 は位置を小数 2 桁へ四捨五入して読んだ（#664 の r12 偶数へ丸めると 0.025 が 0.02）
+        ("0.004", 0.0),
+        ("0.005", 0.01),
+        ("0.0149", 0.01),
+        ("0.015", 0.02),
+        ("0.025", 0.03),
+        ("-0.005", -0.01),
+        # 位置は ±100000 の端へ寄せて読んだ（r15 r16）
+        ("150000.00", 100000.0),
+        ("-250000.00", -100000.0),
+    ],
+)
+def test_positions_are_read_like_aviutl2(tmp_path: Path, written: str, read: float) -> None:
+    # 壊れると、手で書いた細かい値や大きな値で、AviUtl2 と違う所から撮る（Y 1000000 のカメラが
+    # AviUtl2 では 100000 の所から箱を写したのに、何も写さなかった g02）
+    text = (
+        HEAD
+        + _camera_object(0).replace("X=100.00", f"X={written}")
+        + _text_object(1, layer=1, z=0.0).replace("Z=0.00", f"Z={written}")
+    )
+    project = place(text, project_with(LayerMode.MIXED), tmp_path)
+    camera = next(clip for clip in _clips(project) if clip.is_camera)
+    assert camera.source is not None
+    assert _number(camera.source.params["pos_x"]) == read
+    shot = next(clip for clip in _clips(project) if not clip.is_camera)
+    assert _number(_transform(shot)["pos_z"]) == read
+
+
+def test_a_value_too_long_to_round_is_noted_and_the_rest_reads(tmp_path: Path) -> None:
+    # 壊れると、桁が多すぎて 2 桁へ丸められない値 1 つで、.aup2 の読み込み全体が例外で止まる
+    # （PR #670 の CodeRabbit の指摘 前は数でない値として記録し、既定の値で残りを読んだ）
+    text = (
+        HEAD
+        + _camera_object(0)
+        + _text_object(1, layer=1).replace("Z軸回転=0.00", "Z軸回転=" + "9" * 310)
+    )
+    project = place(text, project_with(LayerMode.MIXED), tmp_path)
+    assert any(not clip.is_camera for clip in _clips(project))
+
+
+_EXO_CAMERA = """[exedit]
+width=640
+height=360
+rate=30
+scale=1
+length=30
+[0]
+start=1
+end=30
+layer=1
+camera=0
+[0.0]
+_name=カメラ制御
+X=0.0
+Y=100.0
+Z=0.0
+目標X=0.0
+目標Y=0.0
+目標Z=0.0
+目標レイヤ=0
+傾き=0.00
+深度ぼけ=0.0
+視野角=0.0
+Zバッファ/シャドウマップを有効にする=1
+"""
+
+
+def test_an_aviutl1_camera_keeps_the_old_look() -> None:
+    # 壊れると、AviUtl1 の .exo の真上のカメラが、AviUtl2 で測った決まりで何も写さなくなり、
+    # 手前の限りも変わる（PR #670 の CodeRabbit の指摘 AviUtl1 では測っていない）
+    from sashimono.compat.aviutl.exo import parse_exo
+    from sashimono.compat.aviutl.mapping import map_exo
+    from sashimono.core.model import ProjectSettings
+    from sashimono.engine.camera3d import NEAR
+
+    exo = parse_exo(_EXO_CAMERA)
+    assert exo.generation == 1
+    project = Project.create(ProjectSettings(width=640, height=360))
+    project = apply(project, map_exo(exo, project, report=CompatibilityReport()))
+    camera = next(clip for clip in _clips(project) if clip.is_camera)
+    assert camera.source is not None
+    params = camera.source.params
+    # 同じ奥行きを混ぜるのは今までどおり AviUtl に合わせる
+    assert params["manner"] == "aviutl"
+    view = camera_view(params, 0, (640, 360))
+    assert view.eye == (0.0, 100.0, 0.0)
+    assert not view.blind
+    assert view.near == NEAR
+    assert view.shot_depth(5.0) == 5.0
+    # 向きは作った作品のカメラと同じ（上を選び直す）
+    made = camera_view({**params, "manner": "native"}, 0, (640, 360))
+    assert (view.basis() == made.basis()).all()

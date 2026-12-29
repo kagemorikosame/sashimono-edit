@@ -378,6 +378,7 @@
     "1 枚の絵として扱う（重なりが透けない）": "Treat as one image (overlaps don't show through)",
     "2 次ベジェ": "Quadratic Bézier",
     "AviUtl2 と同じ": "Same as AviUtl2",
+    "AviUtl と同じ": "Same as AviUtl",
     "AviUtl2 の組み方": "the AviUtl2 layout",
     "AviUtl2 の組み方はスタイルを使いません AviUtl2 はファミリ名と太字・斜体だけで字を選ぶため（標準の組み方にすると使えます）": "The AviUtl2 layout doesn't use styles because AviUtl2 picks glyphs only by family name, bold and italic (available with the Standard layout)",
     "AviUtl2 の組み方は折り返しません AviUtl2 のテキストに自動で折り返す項目が無いため（標準の組み方にすると使えます）": "The AviUtl2 layout doesn't wrap because AviUtl2 text has no automatic wrapping (available with the Standard layout)",

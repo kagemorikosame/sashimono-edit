@@ -327,7 +327,9 @@ _ON_EDGE = 1e-9
 def _edge(start: np.ndarray, end: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
     """辺 ``start → end`` の左右どちらにあるか（時計回りの三角形では中が正）"""
     value = (end[0] - start[0]) * (ys - start[1]) - (end[1] - start[1]) * (xs - start[0])
-    return np.where(np.abs(value) < _ON_EDGE, 0.0, value)
+    # numpy 2.6 の型はこの式を Any と見て strict の型検査が落ちる 配列の型の変数で受ける
+    side: np.ndarray = np.where(np.abs(value) < _ON_EDGE, 0.0, value)
+    return side
 
 
 def _top_left(start: np.ndarray, end: np.ndarray) -> bool:
