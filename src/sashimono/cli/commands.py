@@ -491,7 +491,7 @@ def _leftovers(found: list[Path]) -> str:
     """前に照らして消す途中で落ちて残った物の場所を添える文 無ければ空"""
     if not found:
         return ""
-    places = "、".join(str(path) for path in found)
+    places = "、".join(place_text(path) for path in found)
     return f" 前に取り消す途中で残った物が {places} にある"
 
 

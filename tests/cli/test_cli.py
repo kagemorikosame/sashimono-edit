@@ -389,6 +389,35 @@ class TestNew:
         assert str(copy) in outcome.message
         assert str(shelter) in outcome.message
 
+    def test_places_that_are_not_known_are_told_as_unknown(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """残した場所と前の残りの場所が分からない時（親を改名され、今の場所も取れない）は、古い
+        道を書かずに名前と「場所が分からない」を書く 壊れると、相対の道をそのまま出して何も無い
+        場所に見せるか、分からない事が伝わらない（#667 の 10 回目の講評）
+        """
+
+        def refused(*_args: object, **_options: object) -> None:
+            raise atomic.TargetChangedError("試験: 書く先が替わった")
+
+        def unknown(*_args: object) -> tuple[bool, str | None]:
+            return False, ".sashimono-7a.withdrawing/x"
+
+        def unknown_leftovers(_self: folder_pin.Folder) -> list[Path]:
+            return [Path(".sashimono-7c.withdrawing")]
+
+        monkeypatch.setattr(sashimono.native, "safe_io_remove_verified", unknown)
+        monkeypatch.setattr(folder_pin.Folder, "find_leftovers", unknown_leftovers)
+        arguments = json.dumps({"kind": "rain"})
+        with monkeypatch.context() as failing:
+            failing.setattr(commands, "save_project", refused)
+            outcome = cli("run", made, "add_scenery", "--args", arguments, "--overwrite")
+        assert outcome.status != "ok"
+        assert outcome.message.count("場所が分からない") == 2
+        assert ".sashimono-7a.withdrawing" in outcome.message
+        assert ".sashimono-7c.withdrawing" in outcome.message
+        assert str(made.parent / ".sashimono-7a.withdrawing") not in outcome.message
+
     def test_something_put_on_the_copy_name_is_not_called_the_copy(
         self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch, blocked: bool
     ) -> None:
