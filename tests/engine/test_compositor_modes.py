@@ -263,6 +263,43 @@ class TestOverUnit:
         assert lit(230, 20) == pytest.approx(250.0, abs=1.0)
         assert lit(230, 60) == 255.0
 
+    def test_light_looks_the_same_whatever_is_put_below_first(
+        self, gl_context: OffscreenGLContext
+    ) -> None:
+        # 透明な所へ描いて後から黒を敷いた光は、黒の上へ描いた光と同じ明るさ 食い違うと、
+        # リニアの作品で、シーンの中や透過で書き出した光だけが明るくなる（26 が 89 に見えた）
+        def shown(encoded: bool, base_alpha: int, alpha: int) -> tuple[float, float]:
+            with gl_context:
+                compositor = Compositor(8, 8, encoded=encoded)
+                black = Compositor(8, 8, encoded=encoded)
+                base = Texture.from_array(
+                    np.full((8, 8, 4), (128, 128, 128, base_alpha), dtype=np.uint8)
+                )
+                top = Texture.from_array(np.full((8, 8, 4), (*[255] * 3, alpha), dtype=np.uint8))
+                compositor.begin((0.0, 0.0, 0.0, 0.0))
+                found = []
+                full = Placement(0.0, 0.0, 8.0, 8.0)
+                compositor.draw(base)
+                for draw in (False, True):
+                    if draw:
+                        compositor.draw(top, blend=BlendMode.ADD_LIGHT)
+                    black.begin((0.0, 0.0, 0.0, 1.0))
+                    black.draw_handle(compositor.canvas.color, full, flip=False, premultiplied=True)
+                    found.append(float(black.read()[4, 4, 0]))
+                compositor.release()
+                black.release()
+                base.release()
+                top.release()
+            return found[0], found[1]
+
+        for base_alpha in (0, 128, 255):
+            for alpha in (26, 77):
+                for encoded in (True, False):
+                    before, after = shown(encoded, base_alpha, alpha)
+                    # 半透明の下地は、光を足す前からリニアと sRGB で見え方が違う（64 と 90）
+                    # 増えた量はどちらも光の量と同じ
+                    assert after - before == pytest.approx(alpha, abs=1.5), (base_alpha, encoded)
+
     @pytest.mark.parametrize("encoded", [False, True], ids=["linear", "srgb"])
     def test_light_does_not_darken_a_bright_backdrop(
         self, gl_context: OffscreenGLContext, encoded: bool

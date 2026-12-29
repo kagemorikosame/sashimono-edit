@@ -172,6 +172,25 @@ class TestScenery:
         assert [_value(params, name) for name in names] == [2.0, 1.5, 3.0, 45.0]
         assert not report.missing
 
+    @pytest.mark.parametrize(
+        ("name", "generation"), [("フレア", 2), ("レンズフレア", 2), ("フレア", 1)]
+    )
+    def test_filters_do_not_reach_the_light(self, name: str, generation: int) -> None:
+        """AviUtl2 の光は積んだフィルタを受けない 効かせると、AviUtl2 で明るい光が消えたり
+        色が変わったりする 測っていない AviUtl1 の物は前の読み方のまま"""
+        filters = ("透明度\n透明度=50.00", "単色化\n強さ=100.0")
+        clip, report = _map(name, *filters, f"{DRAW}\nX=100.00", generation=generation)
+        assert clip is not None
+        loose = [effect.enabled for effect in clip.effects if not effect.fixed]
+        assert loose == [generation == 1] * 2
+        assert [effect.enabled for effect in clip.effects if effect.fixed] == [True]
+        assert not any("モーションブラー" in line for line in report.missing)
+
+    def test_a_motion_blur_on_the_light_is_reported(self) -> None:
+        """これだけは光を明るくした 黙って読むと、暗くなった理由が分からない"""
+        _, report = _map("フレア", "モーションブラー\n間隔=1.00\n分解能=10", DRAW)
+        assert any("モーションブラー" in line for line in report.missing)
+
     @pytest.mark.parametrize("name", ["フレア", "レンズフレア"])
     def test_lights_are_added_to_the_picture_below(self, name: str) -> None:
         """光を普通に重ねると、明るい絵の上で周りが暗くなる 選んだ合成モードは変えない"""
@@ -384,12 +403,15 @@ class TestPlacements:
             )
 
         cut = shortened = 0
-        for number in range(400):
+        for number in range(600):
+            # 終わりの 200 組は、桁の端の値も混ぜる 引き算で桁が落ちると 0 秒で画面から出たと
+            # 見積もり、4096 を越えた記録が漏れる
+            ends = (1e-18, -1e-18, 1e-9, 5e-324, 1e7) if number >= 400 else ()
             values: dict[str, ParamInput] = {
                 "rate": pick(200.0, 700.0, 1024.0, 2000.0),
-                "speed": pick(0.0, 100.0, 2000.0, 6000.0, -3000.0),
-                "acceleration": pick(0.0, 0.0, 400.0, -400.0, 3000.0),
-                "gravity": pick(0.0, 0.0, 400.0, -400.0, 5000.0),
+                "speed": pick(0.0, 100.0, 2000.0, 6000.0, -3000.0, *ends),
+                "acceleration": pick(0.0, 0.0, 400.0, -400.0, 3000.0, *ends),
+                "gravity": pick(0.0, 0.0, 400.0, -400.0, 5000.0, *ends),
                 "lifetime": pick(0.0, 0.0, 2.0, 4.0, 8.0),
                 "stop_before": chooser.choice((0.0, 0.0, 3.0, 20.0)),
                 "emit_angle": pick(0.0, 90.0, 180.0),
@@ -415,6 +437,13 @@ class TestPlacements:
         # 上限を越える組と、画面の外へ出ると言えた組が無ければ、この試験は何も見ていない
         assert cut > 50
         assert shortened > 30
+
+    @pytest.mark.parametrize("push", ["0.0", "0.000000000000000001", "0.001"])
+    def test_a_tiny_acceleration_is_not_an_instant_exit(self, push: str) -> None:
+        """加速度を足しただけで記録が消えると、欠けた粒に気付けない"""
+        body = f"パーティクル出力\n出力頻度=1000.0\n出力速度=100.0\n拡散角度=0\n加速度={push}"
+        _, report = _map("図形\nサイズ=40", body, frames="0,599")
+        assert any("同時に居る粒の数" in line for line in report.missing)
 
     @pytest.mark.parametrize(
         ("body", "frames"),

@@ -274,11 +274,16 @@ void main() {
             frag_color = backdrop;
             return;
         }
-        float alpha = above_alpha + below_alpha * (1.0 - above_alpha);
-        vec3 under = (u_encoded ? below : srgb_encode(below)) * below_alpha;
+        // リニアの作品では、不透明度を掛けた後の量（黒を敷いた時に見える値）を符号化して足し、
+        // 不透明度も同じく直す 色を符号化してから不透明度を掛けると、透明な所へ描いて後から
+        // 黒を敷いた光が、黒の上へ描いた光より明るくなる（0.1 の光が 0.35 に見えた）
         vec3 light = (u_encoded ? source.rgb : srgb_encode(source.rgb)) * above_alpha;
-        vec3 sum = min(under + light, vec3(alpha));
-        vec3 lit = u_encoded ? sum : srgb_decode(sum / alpha) * alpha;
+        vec3 under = u_encoded ? backdrop.rgb : srgb_encode(backdrop.rgb);
+        float cover = u_encoded ? below_alpha : srgb_encode(vec3(below_alpha)).r;
+        cover = above_alpha + cover * (1.0 - above_alpha);
+        vec3 lit = min(under + light, vec3(cover));
+        float alpha = u_encoded ? cover : srgb_decode(vec3(cover)).r;
+        if (!u_encoded) lit = srgb_decode(lit);
         frag_color = vec4(max(lit, backdrop.rgb), alpha);
         return;
     }
@@ -373,7 +378,7 @@ class BlendMode:
     #: 一時の画面を本当の下の絵へ重ねる最後の 1 回（:attr:`OVER_UNIT`）
     OVER_UNIT_KEEP = "over_unit_keep"
     #: 色に不透明度を掛けた光を下の絵へ足し、足し終えてから白で止める 選べる合成ではなく、光を
-    #: 描く物（:attr:`~sashimono.effects.definition.EffectDefinition.adds_light`）を加算で重ねる
+    #: 描く物（:func:`~sashimono.effects.scenery.is_light`）を加算で重ねる
     #: ときにレンダラが使う 加算は足して白で切ってから不透明度で混ぜるので、明るい絵の上の薄い
     #: 光が足りなくなる（e6e6e6 の上で AviUtl2 との差 2.70 が 0.10 になる ``blf_e6e6e6``）
     ADD_LIGHT = "add_light"

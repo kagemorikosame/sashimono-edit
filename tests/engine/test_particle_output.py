@@ -190,6 +190,21 @@ class TestTable:
         table = _table(3599, _moment(3599, duration=3600), rate=2000.0, lifetime=life)
         assert len(table) == 2000 + 200
 
+    def test_keys_of_the_same_rate_change_nothing(self) -> None:
+        """寿命が跳ぶ境目の粒が、頻度に同じ値のキーを足しただけで消えると、点滅して見える"""
+        hold = Interpolation.HOLD
+        for rate in (120.0, 70.0, 33.3):
+            for jump in (123, 41, 97):
+                keys = (Keyframe(0, 0.01, hold), Keyframe(jump, 1.0, hold))
+                values = {"lifetime": AnimatedValue(0.01, keys), "emitter_x": _keys((0, 0), (9, 9))}
+                for frame in (jump + 1, 130):
+                    still = _table(frame, rate=rate, **values)
+                    keyed = _table(frame, rate=_keys((0, rate), (599, rate)), **values)
+                    assert np.array_equal(still, keyed), (rate, jump, frame)
+        # 粒 246 はちょうど 123 フレーム目に生まれ、1 秒の寿命を読む
+        life = AnimatedValue(0.01, (Keyframe(0, 0.01, hold), Keyframe(123, 1.0, hold)))
+        assert len(_table(130, rate=120.0, lifetime=life)) == 15
+
     def test_only_the_living_particles_are_worked_out(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

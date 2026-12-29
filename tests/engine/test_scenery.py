@@ -49,7 +49,7 @@ from sashimono.effects.scenery import (
     rain_passes,
     with_scenery,
 )
-from sashimono.effects.sources import FILTER, SourceDefinition, source_registry
+from sashimono.effects.sources import FILTER, PREVIOUS_OBJECT, SourceDefinition, source_registry
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
 
@@ -670,36 +670,35 @@ class TestStoredDrawings:
         assert drawings[0].params[SPREAD_LIMIT] is not None
 
 
-def test_a_script_on_scenery_moves_the_drawn_picture(gl_context: OffscreenGLContext) -> None:
-    """風景に積んだスクリプトは、描いた風景を受け取る 透明な絵を渡して後から風景を描くと、
-    スクリプトが画素を読めず、動かした結果も描く所が上書きして消す"""
+@pytest.fixture
+def moving_scripts() -> Iterator[None]:
+    """右へ 40 画素寄せるスクリプトと、何もしないスクリプトだけの一覧"""
     from sashimono.compat.aviutl import catalog as catalog_module
     from sashimono.compat.aviutl.catalog import ScriptCatalog, set_script_catalog
-    from sashimono.core.commands import AddClip, AddTrack
 
     saved = catalog_module._catalog
     catalog = ScriptCatalog(roots=())
     catalog.add_text("aviutl:試験.anm:寄せる", "obj.ox = 40")
+    catalog.add_text("aviutl:試験.anm:何もしない", "local a = 1")
     set_script_catalog(catalog)
-    try:
-        pictures = []
-        for effects in ((), (registry.require("aviutl:試験.anm:寄せる").create(),)):
-            clip = Clip(timeline_start=0, duration=30, source=CLOUDS.create(), effects=effects)
-            track = Track(TrackKind.VIDEO, "V1")
-            settings = ProjectSettings(width=96, height=96, frame_rate=FrameRate(30))
-            project = AddTrack(track).apply(Project.create(settings))
-            project = AddClip(track.id, clip).apply(project)
-            renderer = FrameRenderer(project, context=gl_context)
-            try:
-                pictures.append(renderer.render(5).astype(int))
-            finally:
-                renderer.close()
-    finally:
-        # 戻さないと、後の試験の script_catalog() が試験用の空の一覧を返す
-        catalog_module._catalog = saved
-        if saved is not None:
-            saved.register_all()
-    still, moved = pictures
+    yield
+    # 戻さないと、後の試験の script_catalog() が試験用の空の一覧を返す
+    catalog_module._catalog = saved
+    if saved is not None:
+        saved.register_all()
+
+
+@pytest.mark.usefixtures("moving_scripts")
+def test_a_script_on_scenery_moves_the_drawn_picture(gl_context: OffscreenGLContext) -> None:
+    """風景に積んだスクリプトは、描いた風景を受け取る 透明な絵を渡して後から風景を描くと、
+    スクリプトが画素を読めず、動かした結果も描く所が上書きして消す"""
+    settings = ProjectSettings(width=96, height=96, frame_rate=FrameRate(30))
+    still, moved = (
+        _render(
+            _project(_clip(CLOUDS.create(), effects=effects), settings=settings), gl_context, 5
+        )[0]
+        for effects in ((), (registry.require("aviutl:試験.anm:寄せる").create(),))
+    )
     assert still[:, :56, :3].any()
     # 右へ 40 画素寄せた絵 左の 40 列は何も無く、残りは元の絵の左側
     assert not moved[:, :40, :3].any()
@@ -850,11 +849,93 @@ class TestMeasuredLights:
             for source in (FLARE, LENS_FLARE):
                 light = with_scenery(replace(_clip(source.create(manner=manner)), blend_mode="add"))
                 assert _blend_of(light, light.effects) == expected
+                # 台本へ渡す前に描いた光は、描く効果が並びから抜けた後に重なる
+                assert _blend_of(light, ()) == expected
         plate = replace(_clip(_grey(0.5)), blend_mode="add")
         assert _blend_of(plate, plate.effects) == BlendMode.ADD
         # 選んだ合成が加算でなければ、選んだ方のまま
         screen = with_scenery(replace(_clip(FLARE.create(manner="aviutl")), blend_mode="screen"))
         assert _blend_of(screen, screen.effects) == "screen"
+
+    @pytest.mark.usefixtures("moving_scripts")
+    @pytest.mark.parametrize("kind", ["aviutl:試験.anm:何もしない", "color_correct", "transform"])
+    def test_a_following_effect_keeps_it_a_light(
+        self, gl_context: OffscreenGLContext, kind: str
+    ) -> None:
+        """後ろに何もしない物を積んだだけで普通の加算へ落ちると、灰の上の光が半分ほどに弱まる"""
+        light = replace(_clip(FLARE.create(manner="aviutl", blink=0.0)), blend_mode="add")
+        followed = replace(light, effects=(registry.require(kind).create(),))
+        plain, after = (
+            _render(_project(_clip(_grey(0.5)), clip, settings=SMALL), gl_context, 0)[0]
+            for clip in (light, followed)
+        )
+        assert np.abs(plain - after).max() <= 2.0
+
+    def _faded(self, opacity: float, source: GeneratedSource, gl: OffscreenGLContext) -> np.ndarray:
+        light = replace(_clip(source), blend_mode="add", opacity=AnimatedValue(opacity))
+        return _render(_project(light, settings=WIDE), gl, 0)[0][:, :, 0]
+
+    def test_a_fading_core_shrinks(self, gl_context: OffscreenGLContext) -> None:
+        """一律に薄めると、消えたはずの光の裾がうっすら残って画面全体が白む"""
+        core = {"size": 900.0, "ray_strength": 0.0, "ring_strength": 0.0, "halo_strength": 0.0}
+        source = LENS_FLARE.create(**{"manner": "aviutl", "blink": 0.0, **core})
+        # AviUtl2 に描かせた、芯の中心から右への明るさ（fad_wide）
+        measured = {
+            0.75: {0: 227, 20: 224, 45: 205, 80: 153, 130: 103, 200: 67, 400: 30},
+            0.5: {0: 178, 20: 150, 45: 80, 80: 45, 130: 26, 200: 15, 400: 2},
+        }
+        for opacity, values in measured.items():
+            row = self._faded(opacity, source, gl_context)[270]
+            for x, expected in values.items():
+                assert row[480 + x] == pytest.approx(expected, abs=9.0), (opacity, x)
+        # 透明度 2/3 から先は何も残らない
+        assert self._faded(0.33, source, gl_context).max() == 0.0
+
+    def test_fading_rings_and_halos_get_evenly_thin(self, gl_context: OffscreenGLContext) -> None:
+        """輪まで芯と同じに縮めると、半分の透明度で輪が消える 2 度掛けても 1/4 になる"""
+        source = self._parts(ring_strength=1.0, halo_strength=0.5, halo_shape="square")
+        full, half = (self._faded(o, source, gl_context) for o in (1.0, 0.5))
+        # 足して白で止まった所は、薄めた後では止まらない
+        unclipped = full < 250.0
+        assert np.abs(full * 0.5 - half)[unclipped].max() <= 2.0
+
+    def test_a_fading_streak_is_gone_at_half(self, gl_context: OffscreenGLContext) -> None:
+        """横の筋は芯より早く消える 残ると、薄くした光に線だけが残る"""
+        values = {"size": 1.0, "ray_strength": 0.0, "streak_length": 800.0, "blink": 0.0}
+        source = FLARE.create(manner="aviutl", **values)
+        full, less, half = (
+            self._faded(o, source, gl_context)[268:273, 680].max() for o in (1.0, 0.75, 0.5)
+        )
+        assert less == pytest.approx(full * 0.55, abs=4.0)
+        assert half == 0.0
+
+    def test_a_copy_of_the_light_is_not_faded(self, gl_context: OffscreenGLContext) -> None:
+        """直前オブジェクトは下の不透明度を写さない 光だけ写すと、薄くした光の写しが消える"""
+        flare = FLARE.create(manner="aviutl", blink=0.0)
+        copy = _clip(PREVIOUS_OBJECT.create())
+        gone, full = (
+            _render(
+                _project(replace(_clip(flare), opacity=AnimatedValue(o)), copy, settings=SMALL),
+                gl_context,
+                0,
+            )[0]
+            for o in (0.0, 1.0)
+        )
+        assert gone[180, 320, 0] == 255.0
+        assert gone[180, 380, 0] > 0.5 * full[180, 380, 0] > 10.0
+
+    def test_effects_of_a_group_do_not_reach_the_light(self) -> None:
+        """AviUtl2 の光は、グループ制御の置き方だけを受ける 色まで変えると別の絵になる"""
+        from sashimono.engine.render.groups import grouped
+
+        invert = registry.require("invert").create()
+        moved = replace(registry.require("transform").create(pos_x=10.0), fixed=True)
+        group = Clip(timeline_start=0, duration=120, effects=(invert, moved))
+        track = Track(TrackKind.VIDEO, "G", (group,))
+        for manner, expected in (("aviutl", ["transform"]), ("native", ["invert", "transform"])):
+            light = _clip(FLARE.create(manner=manner))
+            applied = grouped(light, [(track, group)], 0)
+            assert [effect.kind for effect in applied.effects] == expected
 
     @staticmethod
     def _parts(**values: Any) -> GeneratedSource:
@@ -891,6 +972,51 @@ class TestMeasuredLights:
         assert square.sum() > circle.sum() * 1.1
         # 重なった所だけがスクリーンで暗くなる
         assert screened.sum() < circle.sum()
+
+
+_REACH = "float shape_reach(int shape, float r, float soft) {"
+
+
+@pytest.mark.parametrize("shape", ["circle", "square", "triangle", "hexagon", "star"])
+@pytest.mark.parametrize("kind", ["halo", "snow"])
+def test_no_shape_reaches_beyond_its_bounds(
+    gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch, kind: str, shape: str
+) -> None:
+    """描く範囲を絞る半径が足りないと、小さい星の先がまっすぐ欠ける 3 倍に広げた絵と比べる"""
+    if kind == "halo":
+        # 小さい輪ほど、ぼかした先が形の大きさの割に遠くへ伸びる 最後の輪は半径 0.1 画素
+        quiet = {"blink": 0.0, "ray_scale": 0.0, "ring_strength": 0.0, "halo_strength": 1.0}
+        clips = [
+            replace(
+                _clip(
+                    LENS_FLARE.create(
+                        manner="aviutl",
+                        size=size,
+                        halo_shape=shape,
+                        halo_angle=angle,
+                        **quiet,
+                    )
+                ),
+                blend_mode="add",
+            )
+            for size in (0.0, 5.0, 40.0)
+            for angle in (0.0, 20.0)
+        ]
+    else:
+        values = {"depth": 0.0, "sway_width": 0.0, "shape": shape}
+        clips = [_clip(SNOW.create(count=3000.0, size=s, **values)) for s in (2.0, 30.0, 60.0)]
+        clips.append(_clip(SNOW.create(count=3000.0, size=30.0, each_angle=20.0, **values)))
+    projects = [_project(clip, settings=WIDE) for clip in clips]
+    drawn = [_render(project, gl_context, 0)[0] for project in projects]
+    known = registry.require(drawing_kind("lens_flare" if kind == "halo" else "snow"))
+    shader = known.fragment_shader
+    assert shader is not None and _REACH in shader
+    farther = shader.replace(_REACH, f"{_REACH} return 3.0 * (1.5 * r + 3.3 * soft);")
+    monkeypatch.setitem(registry._definitions, known.kind, replace(known, fragment_shader=farther))
+    for project, picture in zip(projects, drawn, strict=True):
+        assert picture[:, :, :3].any()
+        (wide,) = _render(project, gl_context, 0)
+        assert np.abs(picture - wide).max() == 0.0
 
 
 class TestGrains:

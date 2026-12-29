@@ -15,6 +15,7 @@ from __future__ import annotations
 import functools
 import math
 from collections.abc import Callable, Mapping
+from typing import Any
 
 import numpy as np
 
@@ -144,13 +145,13 @@ class _Lane:
 
 
 @functools.lru_cache(maxsize=64)
-def _walked(value: AnimatedValue, step: float, offset: float) -> _Lane:
-    """``step`` フレームおきに生まれる粒の、生まれた時の値
+def _walked(value: AnimatedValue, fps: float, per_second: float, offset: float) -> _Lane:
+    """1 秒に ``per_second`` 個ずつ生まれる粒の、生まれた時の値
 
     出力頻度が動かなければ粒の生まれる時刻は変わらないので、クリップで 1 度だけ引けばよい
     毎フレーム引き直すと、寿命の無い粒の数だけ補間を解くことになる
     """
-    return _Lane(value, lambda index: index * step + offset)
+    return _Lane(value, lambda index: _born_frame(index, fps, per_second) + offset)
 
 
 @functools.lru_cache(maxsize=16)
@@ -158,6 +159,15 @@ def _scattered(value: AnimatedValue, length: int, offset: float, seed: int) -> _
     """動く道筋の時刻を粒ごとに乱数で選んだときの値（移動範囲の座標からランダムに出力）"""
     span = max(length - 1, 0)
     return _Lane(value, lambda index: _random(index, 1, seed) * span + offset)
+
+
+def _born_frame(index: Any, fps: float, per_second: float) -> Any:
+    """``index`` 番目の粒が生まれるフレーム（端数も持つ） 時刻を求める所はどこもこれを使う
+
+    掛ける順を変えると最後の桁が違い、寿命が跳ぶ境目の粒が、頻度にキーを足しただけで消える
+    先に掛けて最後に 1 度だけ割ると、割り切れる粒はちょうどのフレームになる
+    """
+    return index * fps / per_second
 
 
 class _Births:
@@ -193,7 +203,7 @@ class _Births:
     def _place(self, index: np.ndarray) -> None:
         self.index = index
         born = index / self._per_second if len(index) else np.zeros(0)
-        self.frame = born * self._fps
+        self.frame = _born_frame(index, self._fps, self._per_second) if len(index) else born
         self.age = np.maximum(self._now - born, 0.0)
 
     def _alive(self, newest: int) -> np.ndarray:
@@ -210,7 +220,7 @@ class _Births:
         waiting = [(0, newest)] if newest >= 0 else []
         while waiting and room > 0:
             low, high = waiting.pop()
-            first, last = (n / self._per_second * self._fps for n in (low, high))
+            first, last = (_born_frame(n, self._fps, self._per_second) for n in (low, high))
             # 粒はフレームの間にも生まれる 整数のフレームの幅で見ると、その間の山で寿命が
             # 延びた粒を、生きているのに飛ばす
             shortest, longest = life.bounds(math.floor(first), math.ceil(last), between=True)
@@ -258,12 +268,8 @@ class _Births:
             lane = _scattered(value, self._moment.duration, offset, self.seed)
             return self._tidy(name, lane(self.index))
         if self._steady:
-            return self._tidy(name, _walked(value, self._step, offset)(self.index))
+            return self._tidy(name, _walked(value, self._fps, self._per_second, offset)(self.index))
         return self._tidy(name, np.array([value.at(float(f) + offset) for f in self.frame]))
-
-    @property
-    def _step(self) -> float:
-        return self._fps / self._per_second
 
 
 def _moving(births: _Births, *, scattered: bool) -> tuple[np.ndarray, np.ndarray]:

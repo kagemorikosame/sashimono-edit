@@ -58,7 +58,7 @@ from sashimono.core.timebase import FrameRate, seconds_to_frame
 from sashimono.effects.definition import registry
 from sashimono.effects.easing import ease
 from sashimono.effects.retouch import OFFSCREEN_KIND
-from sashimono.effects.scenery import is_drawing, is_scenery, with_scenery
+from sashimono.effects.scenery import at_full_light, is_drawing, is_light, is_scenery, with_scenery
 from sashimono.effects.sources import CAMERA, PREVIOUS_OBJECT, PROPS_KIND
 from sashimono.effects.space import CAMERA_OPTION, MATERIAL
 from sashimono.engine.audio_shapes import spectrum_window
@@ -909,6 +909,8 @@ def _blend_of(clip: Clip, effects: tuple[Effect, ...], *, staging: str | None = 
     前の版から変えない）
 
     加算で重ねる光（AviUtl2 と同じ効き方の フレア と レンズフレア）は :attr:`BlendMode.ADD_LIGHT`
+    ふつうの加算は「下と色を足して白で切る」後に不透明度で混ぜるので、薄い光が明るい絵の上で
+    弱くなる 光かは ``effects`` でなくクリップの中身で見る（:func:`is_light`）
     """
     if staging is not None:
         plain = _is_plain(clip.blend_mode) or _is_plain(staging)
@@ -920,18 +922,9 @@ def _blend_of(clip: Clip, effects: tuple[Effect, ...], *, staging: str | None = 
     blend = _selected(clip.blend_mode)
     if blend == BlendMode.NORMAL and _exceeds_unit(effects):
         return BlendMode.OVER_UNIT
-    if blend == BlendMode.ADD and _adds_light(effects):
+    if blend == BlendMode.ADD and is_light(clip):
         return BlendMode.ADD_LIGHT
     return blend
-
-
-def _adds_light(effects: tuple[Effect, ...]) -> bool:
-    """効果の並びに、下の絵へそのまま足す光を描く物があるか（無効にした物は数えない）"""
-    for effect in effects:
-        definition = registry.get(effect.kind) if effect.enabled else None
-        if definition is not None and definition.adds_light_with(effect.params):
-            return True
-    return False
 
 
 def _exceeds_unit(effects: tuple[Effect, ...]) -> bool:
@@ -3378,6 +3371,8 @@ class FrameRenderer:
         if not before:
             return
         below_track, below_clip = before[-1]
+        # 光の不透明度は描くエフェクトの中にある 残すと、光の写しだけが薄くなる
+        below_clip = at_full_light(below_clip)
         picture = _as_normal(
             below_clip,
             effects=tuple(

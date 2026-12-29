@@ -1858,6 +1858,15 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
         )
         placement = {**placement, "pos_x": AnimatedValue(0.0), "pos_y": AnimatedValue(0.0)}
 
+    if content.name in _LIGHTS and _measured(content):
+        # AviUtl2 の光は、積んだフィルタを通らずに直に下の絵へ描かれる 透明度・フェード・
+        # 拡大率・ぼかし・単色化・震える など 18 種を積んでも絵は同じだった（#595 の
+        # fad_by_*） 切って残すと、同じ絵のまま、積んであった物も見える
+        if any(effect.enabled and effect.kind == "motion_blur" for effect in effects):
+            # これだけは光を重ね描きして明るくした 重ねる数はコマと共に増え、決まりが分からない
+            log.note_missing(f"{content.name}に積んだモーションブラー")
+        effects = [replace(effect, enabled=False) for effect in effects]
+
     # 位置・拡大・回転は変形エフェクトへ AviUtl では描画設定だが、こちらでは
     # クリップの持ち物ではないので、同じ見た目になるエフェクトへ写す
     if placement is not None and any(
@@ -3398,11 +3407,15 @@ def _gone_after(values: Mapping[str, ParamInput], reach: float | None) -> float:
         ways += [(slow, weak - pull), (-fast, -strong - pull)]
     found = math.inf
     for speed, push in ways:
-        if push > 0.0:
+        if speed >= 0.0 and push >= 0.0:
+            if speed > 0.0 or push > 0.0:
+                # 下の式の分子を有理化した形 加速度がごく小さいと、下の式は根と speed が同じ
+                # 数になって 0 秒と出て、上限を越える粒が 1 粒と見積もられる
+                root = math.sqrt(speed * speed + 2.0 * push * edge)
+                found = min(found, 2.0 * edge / (root + speed))
+        elif push > 0.0:
             # speed t + push t^2 / 2 が edge を最後に越える時 この先は増え続ける
             found = min(found, (math.sqrt(speed * speed + 2.0 * push * edge) - speed) / push)
-        elif push == 0.0 and speed > 0.0:
-            found = min(found, edge / speed)
     return found
 
 

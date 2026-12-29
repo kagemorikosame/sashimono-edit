@@ -233,19 +233,6 @@ class EffectDefinition:
         default=None, compare=False, kw_only=True
     )
 
-    #: 今の値で、描いた絵が下へそのまま足す光かを返す 無ければいつも偽
-    #:
-    #: 真のとき、エンジンは加算の重ね方を
-    #: :attr:`~sashimono.engine.gpu.compositor.BlendMode.ADD_LIGHT` に替える ふつうの加算は
-    #: 「下と色を足して白で切る」後に不透明度で混ぜるので、薄い光が明るい絵の上で弱くなる
-    adds_light: Callable[[Mapping[str, ParamValue]], bool] | None = field(
-        default=None, compare=False, kw_only=True
-    )
-
-    def adds_light_with(self, params: Mapping[str, ParamValue]) -> bool:
-        """``params`` のときに光として足すか :attr:`adds_light` が無ければ偽"""
-        return self.adds_light is not None and self.adds_light(self._settled(params))
-
     def exceeds_unit_with(self, params: Mapping[str, ParamValue]) -> bool:
         """``params`` のときに 1 を越える色を出すか :attr:`exceeds_unit` が無ければ偽
 

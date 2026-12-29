@@ -642,7 +642,9 @@ def probes(folder: Path) -> tuple[Probe, ...]:
     bare = {name: [DEFAULTS[name], [DEFAULTS[name][0]]] for name in SCENERY}
     for index, (name, forms) in enumerate(bare.items()):
         for form, lines in zip(("full", "bare"), forms, strict=True):
-            below = (under,) if name == "周辺ボケ光量" else ()
+            # 走査線は黒い線 黒の上では、省略の値が違っても差が見えない
+            seen = name in ("周辺ボケ光量", "走査線")
+            below = (under,) if seen else ()
             found.append(Probe(f"omt{index:02d}_{form}", (*below, [lines, draw()]), STILL))
     for form, lines in (
         ("full", DEFAULTS["パーティクル出力"]),
@@ -1064,6 +1066,107 @@ def third_rest_probes() -> tuple[Probe, ...]:
     return tuple(found)
 
 
+def faded_light_probes() -> tuple[Probe, ...]:
+    """透明度を付けたフレアとレンズフレア 光の量をそのまま割らない所を、部品ごとに離して読む"""
+    found: list[Probe] = []
+
+    def add(name: str, *layers: list[list[str]]) -> None:
+        found.append(Probe(f"fad_{name}", layers, STILL))
+
+    none = {"点滅": "0.00", "光芒変化速度": "0.0", "光芒強さ": "0.00"}
+    none |= {"虹輪強さ": "0.00", "光輪強さ": "0.00"}
+    empty = {**none, "光芒拡大率": "0.0"}
+    # 色の分かっている平らな四角 20 個 明るさと透明度だけの関係がそのまま読める
+    box = {**empty, "光輪強さ": "1.00", "光輪拡大率": "0.3", "形状": "四角形", "形状角度": "0.00"}
+    lens = {
+        "lens": {"点滅": "0.00", "光芒変化速度": "0.0"},
+        "box": box,
+        "weak": {**box, "光輪強さ": "0.50"},
+        "ring": {**empty, "虹輪強さ": "1.00", "虹輪開閉率": "1.5"},
+        "core": none,
+        "rays": {**none, "光芒強さ": "0.50"},
+    }
+    still = {"点滅": "0.00", "光芒変化速度": "0.0"}
+    flare = {
+        "flare": still,
+        "round": {**still, "光芒強さ": "0.00", "水平光芒": "0.0"},
+        "streak": {**still, "光芒強さ": "0.00"},
+    }
+    parts = {name: generator("レンズフレア", **values) for name, values in lens.items()}
+    parts |= {name: generator("フレア", **values) for name, values in flare.items()}
+    for faded in ("0.00", "10.00", "25.00", "50.00", "75.00", "90.00"):
+        for name, block in parts.items():
+            add(f"{name}_{faded[:-3]}", [block, _with(draw(), 透明度=faded)])
+    # 芯だけが曲線で減る 曲線を細かく読むため、芯を大きくして透明度を 5 ずつ動かす
+    wide = generator("レンズフレア", **{**none, "サイズ": "900.0"})
+    wide_flare = generator("フレア", **{**flare["round"], "サイズ": "900.0", "光芒色": "ffffff"})
+    for name, block in (("wide", wide), ("wideflare", wide_flare)):
+        for faded in range(0, 80, 5):
+            add(f"{name}_{faded}", [block, _with(draw(), 透明度=f"{faded}.00")])
+    # 下の絵と、透明度の掛け方 どれも同じ形に減るかを見る
+    plate = [_with(square(1080, "808080"), 縦横比="0.00"), draw()]
+    for name in ("box", "lens"):
+        block = parts[name]
+        half = _with(draw(), 透明度="50.00")
+        add(f"{name}_plate", plate, [block, half])
+        add(f"{name}_plate_add", plate, [block, _with(half, 合成モード="加算")])
+        add(f"{name}_add", [block, _with(half, 合成モード="加算")])
+    # 筋の減り方 サイズを変えると筋の長さと太さも変わるので、サイズは既定のままにする
+    line = {**flare["streak"], "光芒色": "ffffff"}
+    for faded in range(0, 60, 5):
+        block = _with(draw(), 透明度=f"{faded}.00")
+        add(f"line_{faded}", [generator("フレア", **line), block])
+    for size in ("100.0", "600.0"):
+        add(f"line_size{size[:-2]}", [generator("フレア", **{**line, "サイズ": size}), draw()])
+    # 後ろのフィルタ・台本・グループ制御・部分フィルタ・置き方が光に効くか
+    # 光に効かない物があるので、ふつうの四角を対にして書き方が正しい事も確かめる
+    bright = [_with(square(1080, "606060"), 縦横比="0.00"), draw()]
+    shown = {"square": square(300), "lens": parts["lens"], "flare": parts["flare"]}
+    clear = filter_block("透明度", 透明度="50.00")
+    pieces = {
+        "none": [],
+        "clear": [clear],
+        "fade": [filter_block("フェード", イン="0.20", アウト="0.00")],
+        "zoom": [filter_block("拡大率", 拡大率="50.000")],
+        "blur": [filter_block("ぼかし", 範囲="60", 縦横比="0.00")],
+        "mono": [DEFAULTS["単色化"]],
+        "clip": [filter_block("クリッピング", 上="500", 下="0", 左="0", 右="0")],
+        "shake": [filter_block("震える", 振幅="200.0", 角度="40.0", 間隔="0.0")],
+    }
+    more = {**base.FIFTH_DEFAULTS, **base.SIXTH_DEFAULTS}
+    others = (
+        *("縁取り", "グロー", "発光", "色ずれ", "極座標変換", "ノイズ", "振動", "砕け散る"),
+        *("オフスクリーン描画", "簡易変形", "マスク", "モーションブラー", "点滅"),
+    )
+    pieces |= {f"more{index:02d}": [more[key]] for index, key in enumerate(others)}
+    pieces["shadow"] = [filter_block("ドロップシャドウ", X="40", Y="40", 濃さ="100.0", 拡散="0")]
+    pieces["invert"] = [_with(more["反転"], 上下反転="1", 輝度反転="1")]
+    pieces["split"] = [filter_block("オブジェクト分割", 横分割数="4", 縦分割数="4")]
+    placing = {
+        "half": _with(draw(), 透明度="50.00"),
+        "moved": _with(draw(), X="300.00"),
+        "small": _with(draw(), 拡大率="50.000"),
+        "turned": _with(draw(), Z軸回転="30.00"),
+    }
+    groups = {
+        "clear": [generator("グループ制御"), clear],
+        "mono": [generator("グループ制御"), DEFAULTS["単色化"]],
+        "moved": [generator("グループ制御", X="300.00")],
+        "small": [generator("グループ制御", 拡大率="50.000")],
+        "turned": [generator("グループ制御", Z軸回転="30.00")],
+    }
+    for name, block in shown.items():
+        for key, filters in pieces.items():
+            add(f"by_{key}_{name}", bright, [block, *filters, draw()])
+        for key, placed in placing.items():
+            add(f"by_draw_{key}_{name}", bright, [block, placed])
+        for key, group in groups.items():
+            add(f"by_group_{key}_{name}", bright, group, [block, draw()])
+        area = _with(DEFAULTS["部分フィルタ"], サイズ="400")
+        add(f"by_area_{name}", bright, [block, draw()], [area, DEFAULTS["単色化"]])
+    return tuple(found)
+
+
 def fourth_rest_probes(folder: Path) -> tuple[Probe, ...]:
     """レンズフレアの虹輪と光輪を光芒なしで離して読む 下の絵への重ね方と、止まる道筋の粒も見る"""
     dots = (folder / "dots.png").resolve()
@@ -1125,10 +1228,6 @@ def fourth_rest_probes(folder: Path) -> tuple[Probe, ...]:
             add(f"{head}_{level}_add", plate, [block, _with(draw(), 合成モード="加算")])
     add("blf_black", [generator("レンズフレア", 点滅="0.00", 光芒変化速度="0.0"), draw()])
     add("bfl_black", [generator("フレア", 点滅="0.00"), draw()])
-    for faded in ("5.00", "10.00", "25.00", "50.00", "75.00"):
-        for name, head in (("レンズフレア", "blf"), ("フレア", "bfl")):
-            block = generator(name, 点滅="0.00", 光芒変化速度="0.0")
-            add(f"{head}_faded{faded}", [block, _with(draw(), 透明度=faded)])
     for blur, power in (("60.0", "100.0"), ("60.0", "15.0"), ("150.0", "30.0"), ("150.0", "0.0")):
         bokeh = generator(
             "周辺ボケ光量", ボケ=blur, 光量="100.0", 半径="50.0", 境界="50.0", 光の強さ=power
@@ -1278,6 +1377,7 @@ def command_build(work: Path, only: str, *, crashing: bool) -> int:
     every += (
         third_rest_probes()
         + fourth_rest_probes(folder)
+        + faded_light_probes()
         + spin_probes()
         + bokeh_probes(folder)
         + dimming_probes(folder)

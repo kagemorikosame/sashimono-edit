@@ -165,6 +165,16 @@ float shape_edge(int shape, vec2 p, float r) {
     if (shape == 4) return star_edge(p, r);
     return length(p) - r;
 }
+// 縁を外へ soft だけぼかした形の、中心から一番遠い所 描く範囲を絞る所はどこもこれで見る
+// 尖った形ほど、ぼかした先が遠くへ伸びる（星の先の半角は 18 度なので soft / sin(18 度)）
+// r + soft で切ると、小さい星や三角の先がまっすぐ欠ける
+float shape_reach(int shape, float r, float soft) {
+    if (shape == 1) return 1.4143 * (r + soft);
+    if (shape == 2) return r + 2.0 * soft;
+    if (shape == 3) return r + 1.1548 * soft;
+    if (shape == 4) return r + 3.2361 * soft;
+    return r + soft;
+}
 vec2 turned_back(vec2 p, float degrees) {
     // 時計回りに degrees だけ回して描くための、元の座標への戻し
     float a = radians(degrees);
@@ -241,9 +251,8 @@ void main() {
         vec2 base = floor(q / cell);
         // 粒の中心は自分の升目の中にあり、そこから左右へ sway、どの向きへも半径だけ広がる
         // 隣の升目より遠くは、その分の升目の数だけ調べる
-        // 四角の角は半径の √2 倍、星の先はぼかした分だけ伸びて 0.675 + 0.325 / sin(18 度) =
-        // 1.727 倍まで届く（三角の先は 1.325 倍） 足りないと、升目の境で先端が切れる
-        float r_reach = max(radius, 0.75) * (shape == 0 ? 1.0 : shape == 4 ? 1.728 : 1.4143);
+        // 形の先は半径より遠くへ届く（flake の縁とぼかしの幅） 足りないと、升目の境で切れる
+        float r_reach = max(radius, 0.75) * shape_reach(shape, 0.675, 0.325);
         int reach_y = min(int(floor(r_reach / cell)) + 1, REACH_LIMIT);
         int reach_x = min(int(floor((r_reach + abs(sway)) / cell)) + 1, REACH_LIMIT);
         for (int iy = 0; iy <= 2 * REACH_LIMIT; ++iy) {
@@ -328,6 +337,11 @@ _SPREAD_PEAK_SPEC = TrackSpec(SPREAD_PEAK, tr_later("拡散"), 0, 180, 180, pixe
 #: 雨の升目を広げる面積の倍率（:func:`rain_cell_scale` が入れる） 描く回数が上限を越える雨だけ
 #: 1 より大きい クリップの間は変えない
 CELL_SCALE = "cell_scale"
+
+#: AviUtl2 と同じ効き方の光に掛ける、クリップの不透明度（:func:`with_scenery` が移す）
+#: 芯・筋・輪で薄くなり方が違うので、描いた絵にまとめて掛けられない
+LIGHT_OPACITY = "light_opacity"
+_LIGHT_OPACITY_SPEC = TrackSpec(LIGHT_OPACITY, tr_later("不透明度"), 0, 1, 1, pixels=False)
 _CELL_SCALE_SPEC = TrackSpec(CELL_SCALE, tr_later("升目"), 1, 1e12, 1, pixels=False)
 
 _RAIN = _shader(
@@ -900,11 +914,12 @@ float scenery_rays(vec2 d, float count, float reach, float change) {
 #: AviUtl2 と同じ効き方の、フレアとレンズフレアの光 どれも sRGB の値の足し算
 _LIGHT = """
 // 芯とにじみ サイズと 光芒拡大率 の 6 通りの半径ごとの明るさに合わせた（差は平均 1.4/255）
-float light_core(float r, float size) {
-    float x = r / size;
-    return clamp(0.365 * exp(-(x / 0.174) * (x / 0.174)) + 0.698 / (1.0 + pow(x / 0.367, 1.563))
-        - 0.023, 0.0, 1.0);
+// core_amount は白で止める前の量（真ん中は 1.04） x は半径をサイズで割った物
+float core_amount(float x) {
+    return max(0.365 * exp(-(x / 0.174) * (x / 0.174)) + 0.698 / (1.0 + pow(x / 0.367, 1.563))
+        - 0.023, 0.0);
 }
+float light_core(float r, float size) { return min(core_amount(r / size), 1.0); }
 
 // 細い光芒 芯の近くでは見えず、長さの 4 割あたりがいちばん明るい（xlf_rays_scale の筋の形）
 float light_rays(vec2 p, float reach, float count, float change) {
@@ -929,11 +944,41 @@ float light_rays(vec2 p, float reach, float count, float change) {
 
 // 足す光（sRGB）を、クリップの色と不透明度へ直す AviUtl2 が何も無い所へ書いた絵も、不透明度が
 // いちばん明るい色と同じ値で、色は白まで明るかった（blf_black bfl_black）
-// 重ねる側は、色に不透明度を掛けた光をそのまま足す（EffectDefinition.adds_light）
+// 重ねる側は、色に不透明度を掛けた光をそのまま足す（is_light）
+uniform float light_opacity;
 vec4 light_added(vec3 light) {
     light = clamp(light, 0.0, 1.0);
     float alpha = max(light.r, max(light.g, light.b));
     return vec4(alpha > 0.0 ? scenery_to_linear(light / alpha) : vec3(0.0), alpha);
+}
+
+// 芯と光芒に 透明度 を掛けた時の、残る割合 l は薄くする前の光の量（白で止める前の芯で数える
+// 止めた後で数えると、芯の真ん中の白い所がどこも縁と同じに見えて暗くなる） shown は描く量
+// AviUtl2 は一律には薄めず、真ん中を残して外から消し、透明度 2/3 で全部消した（fad_wide）
+// 真ん中の残り方と、芯の半径の縮み方の 2 つで、サイズ 230〜900 の芯が 1 本の決まりに乗った
+// 光芒も同じ光の量の所は同じだけ薄くなった（fad_rays）ので、光の量を芯の半径に読み替える
+float core_left(float l, float shown) {
+    float t = 1.0 - clamp(light_opacity, 0.0, 1.0);
+    if (t <= 0.0) return 1.0;
+    float shrink = (1.0 - 1.5 * t) * (1.0 - 0.5 * t);
+    if (t >= 2.0 / 3.0 || shrink <= 0.0 || shown <= 0.0) return 0.0;
+    // light_core は遠いほど暗いので、挟んで半径へ戻す（4 倍より外は 0）
+    float near = 0.0, far = 16.0;
+    for (int i = 0; i < 18; ++i) {
+        float middle = 0.5 * (near + far);
+        if (core_amount(middle) >= l) near = middle; else far = middle;
+    }
+    return (1.0 - 0.3 * t * (1.0 + 2.0 * t)) * light_core(near / shrink, 1.0) / min(shown, 1.0);
+}
+
+// 横の筋に 透明度 を掛けた時の、残る割合 5% 刻みで測った値（fad_line の x = 200 の明るさ）を
+// 直線でつなぐ 10% ごとに段が付いて落ち、半分で消えた 1 つの式では段の所が 1 割ほど外れる
+const float STREAK_LEFT[11] = float[](1.0, 0.857, 0.823, 0.837, 0.793, 0.552, 0.512, 0.350, 0.315,
+    0.089, 0.0);
+float streak_left() {
+    float at = clamp((1.0 - light_opacity) * 20.0, 0.0, 10.0);
+    int low = int(min(floor(at), 9.0));
+    return mix(STREAK_LEFT[low], STREAK_LEFT[low + 1], at - float(low));
 }
 """
 
@@ -959,9 +1004,12 @@ vec4 flare_light(vec2 p) {
     float r = length(p);
     vec3 hue = scenery_to_srgb(color.rgb);
     float away = 1.0 - 1.0 / (1.0 + pow(r / (0.18 * s), 2.2));
-    vec3 light = mix(vec3(1.0), hue, away) * light_core(r, s / 1.13);
-    light += hue * light_rays(p, s * ray_length * 0.007, ray_count, ray_change)
+    float core = light_core(r, s / 1.13);
+    float rays = light_rays(p, s * ray_length * 0.007, ray_count, ray_change)
         * clamp(ray_strength, 0.0, 1.0) * 0.06;
+    float left = core_left(core_amount(r * 1.13 / s) + rays, core + rays);
+    vec3 light = (mix(vec3(1.0), hue, away) * core + hue * rays) * left;
+    float streak = 0.9 * streak_left();
     int lines = int(clamp(streak_count, 0.0, 16.0));
     for (int i = 0; i < 16; ++i) {
         if (i >= lines || streak_length <= 0.0) break;
@@ -969,7 +1017,7 @@ vec4 flare_light(vec2 p) {
         vec2 along = vec2(cos(a), sin(a));
         float t = abs(dot(p, along)) / streak_length;
         float y = dot(p, vec2(-along.y, along.x)) / max(streak_height * 42.0, 0.3);
-        float line = 0.9 * (1.0 - smoothstep(0.0, 1.0, t)) / (1.0 + y * y);
+        float line = streak * (1.0 - smoothstep(0.0, 1.0, t)) / (1.0 + y * y);
         vec3 tinted = mix(vec3(1.0), hue, smoothstep(0.0, 0.8, t)) * line;
         // 筋と芯は、足して白を越えないように重なっていた（どちらも明るい所で足し算より暗い）
         light = 1.0 - (1.0 - min(light, 1.0)) * (1.0 - tinted);
@@ -1108,19 +1156,20 @@ vec3 ring_light(vec2 p, vec2 toward, float s) {
         int step_ = int(min(floor(t), 7.0));
         light += mix(RAINBOW[step_], RAINBOW[step_ + 1], t - float(step_)) / 255.0;
     }
-    return light * clamp(ring_strength, 0.0, 1.0);
+    // 虹輪と光輪は、芯と違って 1 つずつ一律に薄くなってから足される（fad_ring fad_box）
+    return light * clamp(ring_strength, 0.0, 1.0) * clamp(light_opacity, 0.0, 1.0);
 }
 
 vec3 with_halos(vec3 light, vec2 p, vec2 toward, float s) {
     float reach = length(toward);
     vec2 along = reach > 0.0 ? toward / reach : vec2(1.0, 0.0);
-    float strength = clamp(halo_strength, 0.0, 1.0);
+    float strength = clamp(halo_strength, 0.0, 1.0) * clamp(light_opacity, 0.0, 1.0);
     if (strength <= 0.0) return light;
     for (int i = 0; i < HALOS; ++i) {
         vec2 at = toward * HALO_AT[i];
         float r = 0.5 * HALO_SIZE[i] * s * max(halo_scale, 0.0);
         vec2 q = p - at;
-        if (r <= 0.0 || dot(q, q) > 2.1 * (r + 1.0) * (r + 1.0)) continue;
+        if (r <= 0.0 || length(q) > shape_reach(halo_shape, r, 0.5)) continue;
         float cover;
         if (halo_shape == 0) {
             // 円だけは、芯から離れるほど芯へ向かう向きに潰れる（画面の高さの半分で 1/2）
@@ -1143,10 +1192,11 @@ vec4 lens_light(vec2 p) {
     if (ray_scale > 0.0) {
         // 光芒拡大率 は芯と光芒をまとめて伸ばす 既定の 1.1 が測りの元の大きさ
         float grown = s * ray_scale / 1.1;
-        light = vec3(light_core(length(p), grown))
-            + light_rays(p, grown * ray_length * 0.8, ray_count, ray_change)
-                * clamp(ray_strength, 0.0, 1.0) * 0.122 * ray_scale;
-        light *= scenery_to_srgb(color.rgb);
+        float r = length(p);
+        float rays = light_rays(p, grown * ray_length * 0.8, ray_count, ray_change)
+            * clamp(ray_strength, 0.0, 1.0) * 0.122 * ray_scale;
+        float core = light_core(r, grown) + rays;
+        light = core * core_left(core_amount(r / grown) + rays, core) * scenery_to_srgb(color.rgb);
     }
     vec2 toward = vec2(direction_x, direction_y);
     light += ring_light(p, toward, s);
@@ -1625,9 +1675,31 @@ _VIGNETTE_PARAMETERS: tuple[ParameterSpec, ...] = (
 )
 
 
-def _adds_light(params: Mapping[str, ParamValue]) -> bool:
-    """AviUtl2 と同じ効き方の光か 標準の効き方は、今ある作品の見た目を守るため前の重ね方のまま"""
-    return params.get("manner") == "aviutl"
+def is_light(clip: Clip) -> bool:
+    """AviUtl2 と同じ効き方の光（フレア・レンズフレア）を描くクリップか
+
+    加算の時は下の絵へ光をそのまま足し（``BlendMode.ADD_LIGHT``）、グループ制御に積んだ効果は
+    掛けない 標準の効き方は、今ある作品の見た目を守るため前の重ね方のまま
+    効果の並びでなくクリップの中身で見る 台本を積むと、光は先に描いて絵として渡すので、
+    並びからは描く効果が抜ける
+    """
+    source = clip.source
+    if source is None or source.kind not in (FLARE.kind, LENS_FLARE.kind):
+        return False
+    return FLARE.spec("manner").coerce(source.params.get("manner")) == "aviutl"
+
+
+def at_full_light(clip: Clip) -> Clip:
+    """``with_scenery`` が光へ移した不透明度を外したクリップ（直前オブジェクトの写しに使う）"""
+    return replace(
+        clip,
+        effects=tuple(
+            replace(e, params={**e.params, LIGHT_OPACITY: AnimatedValue(1.0)})
+            if is_drawing(e) and LIGHT_OPACITY in e.params
+            else e
+            for e in clip.effects
+        ),
+    )
 
 
 def register_scenery() -> None:
@@ -1648,9 +1720,10 @@ def register_scenery() -> None:
                     _CELL_SCALE_SPEC,
                 )
                 if source is RAIN
+                else (*source.parameters, _LIGHT_OPACITY_SPEC)
+                if source in (FLARE, LENS_FLARE)
                 else source.parameters,
                 fragment_shader=shader,
-                adds_light=_adds_light if source in (FLARE, LENS_FLARE) else None,
                 # 雨は調べる升目が多いときに描画を分けて重ねる（:func:`rain_passes`）
                 passes=_RAIN_PASS_CEILING if source is RAIN else 1,
                 pass_count=rain_passes if source is RAIN else None,
@@ -1724,6 +1797,11 @@ def with_scenery(
             # プレビューで軽く描く 描く回数が上限を越える雨は拡散を狭める
             params[SPREAD_LIMIT] = AnimatedValue(rain_spread_limit(params, rain_passes_limit, span))
             params[PASS_LIMIT] = int(rain_passes_limit)
+    if is_light(clip):
+        # 重ねる時にもう一度掛けないよう、クリップの方は 1 にする グループ制御の不透明度と
+        # フェードはこの後に掛かり、描いた絵を一律に薄める（AviUtl2 には無い掛け方）
+        params[LIGHT_OPACITY] = clip.opacity
+        clip = replace(clip, opacity=AnimatedValue(1.0))
     drawing = Effect(
         kind=drawing_kind(source.kind),
         params=params,
