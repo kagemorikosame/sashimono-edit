@@ -14,13 +14,14 @@ import numpy as np
 import pytest
 
 from sashimono.compat.aviutl.aup2 import Aup2Project, parse_aup2
-from sashimono.compat.aviutl.exo import parse_exo
+from sashimono.compat.aviutl.exo import LAYER_LIMIT, ExoParseError, load_exo, parse_exo
 from sashimono.compat.aviutl.group_reach import SoundControl, _window, with_sound_controls
 from sashimono.compat.aviutl.mapping import map_object, map_objects
 from sashimono.compat.aviutl.motion import bake_budget
 from sashimono.compat.aviutl.report import CompatibilityReport
-from sashimono.compat.looks import aup2_commands
+from sashimono.compat.looks import aup2_commands, exo_commands, template_placement
 from sashimono.compat.mapped import MappedObject
+from sashimono.core.commands import Command
 from sashimono.core.io.serialize import FORMAT_VERSION, project_version
 from sashimono.core.model import (
     GROUP_LAYERS,
@@ -33,6 +34,7 @@ from sashimono.core.model import (
     MediaItem,
     Project,
     ProjectSettings,
+    TrackKind,
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
@@ -660,6 +662,95 @@ def test_a_template_fades_by_the_rate_of_the_project(tmp_path: Path) -> None:
         (item,) = entry.load(report=CompatibilityReport(), rate=FrameRate(rate))
         assert (item.clip.timeline_start, item.clip.duration) == (10, 20)
         assert _levels(item.clip)[0, 0] == pytest.approx(10.5 / frames, abs=1e-3)
+
+
+def _drawn_shape(size: int) -> tuple[str, str]:
+    return f"図形\n図形の種類=円\nサイズ={size}", "標準描画\nX=0.00\nY=0.00\nZ=0.00"
+
+
+def _alias(tmp_path: Path, *objects: tuple[int, tuple[int, int], tuple[str, ...]]) -> Path:
+    """物を複数選んで保存した .object の書き方（番号の節・0 始まりのレイヤー・全体設定なし）"""
+    path = tmp_path / "複数.object"
+    path.write_text(_text(*objects).removeprefix(HEAD), encoding="utf-8")
+    return path
+
+
+def _landed(path: Path, way: str, mode: str) -> tuple[list[tuple[int, int, str]], Project]:
+    """置いた物の（トラックの番号, 開始, 中身の種類）と、置いた後の作品"""
+    from sashimono.compat.catalog import TemplateEntry
+
+    project = Project.create(
+        ProjectSettings(width=160, height=90, frame_rate=RATE, layer_mode=mode)
+    )
+    commands: tuple[Command, ...]
+    if way == "棚":
+        objects = TemplateEntry(name="複数", path=path).load(rate=RATE)
+        commands = template_placement(objects, project, 0, lambda _: None).commands
+    else:
+        commands = tuple(exo_commands(load_exo(path), path, project, lambda _: None)[1])
+    for command in commands:
+        project = command.apply(project)
+    kinds = (TrackKind.MIXED, TrackKind.VIDEO)
+    tracks = [track for track in project.timeline.tracks if track.kind in kinds]
+    return [
+        (number, clip.timeline_start, clip.source.kind if clip.source is not None else "")
+        for number, track in enumerate(tracks, start=1)
+        for clip in track.clips
+    ], project
+
+
+@pytest.mark.parametrize("mode", [LayerMode.MIXED, LayerMode.SEPARATED])
+@pytest.mark.parametrize("way", ["棚", "取り込み"])
+@pytest.mark.parametrize("layers", [(0, 1), (2, 4)])
+def test_an_alias_of_several_objects_keeps_its_layers(
+    layers: tuple[int, int], way: str, mode: str, tmp_path: Path
+) -> None:
+    """0 始まりのまま読むと、1・2 本目の物が同じレイヤーに重なって置く所で断られ、
+    3・5 本目の物は 1 本ずつ奥へずれる"""
+    path = _alias(tmp_path, *((layer, FULL, _drawn_shape(50 + 20 * layer)) for layer in layers))
+    landed, _ = _landed(path, way, mode)
+    assert [number for number, _, _ in landed] == [layer + 1 for layer in layers]
+
+
+@pytest.mark.parametrize("way", ["棚", "取り込み"])
+def test_a_group_in_an_alias_reaches_the_next_layer(way: str, tmp_path: Path) -> None:
+    """グループ制御と受け持つ物が同じレイヤーになると、置けないか、グループが何も動かさない"""
+    path = _alias(tmp_path, (0, FULL, (_picture_group(1),)), (1, FULL, _drawn_shape(50)))
+    landed, _ = _landed(path, way, LayerMode.MIXED)
+    assert [number for number, _, _ in landed] == [1, 2]
+    assert landed[0][2] != landed[1][2]
+
+
+def test_a_sound_group_in_an_alias_turns_the_next_layer_down(tmp_path: Path) -> None:
+    """音のグループは読むときに受け持つ物へ写すので、レイヤーが重なると黙って元の大きさで鳴る"""
+    path = _alias(tmp_path, (0, FULL, (_group("50", layers=1),)), (1, FULL, (SOUND, _play())))
+    (item,) = map_objects(load_exo(path), RATE, report=CompatibilityReport())
+    assert item.layer == 2
+    assert _levels(item.clip)[0, 0] == 0.5
+
+
+@pytest.mark.parametrize(
+    ("text", "layer"),
+    [
+        ("[Object]\nframe=0,29\n[Object.0]\neffect.name=図形\n", 1),
+        ("[0]\nlayer=3\nframe=0,29\n[0.0]\neffect.name=図形\n", 3),
+        (
+            "[exedit]\nwidth=160\n[0]\nlayer=1\n[0.0]\n_name=図形\n[1]\nlayer=2\n[1.0]\n_name=図形\n",
+            1,
+        ),
+    ],
+)
+def test_other_files_keep_their_layer_numbers(text: str, layer: int) -> None:
+    """1 つだけのエイリアスと AviUtl1 の .exo（1 始まり）まで 1 を足すと、今まで正しく
+    置けていた物が 1 本手前へずれる"""
+    assert parse_exo(text).objects[0].layer == layer
+
+
+def test_a_shifted_layer_past_the_limit_is_refused() -> None:
+    """足した後の番号を見ないと、上限を 1 つ越えた番号が通り、その数だけトラックを作りに行く"""
+    text = _text((0, FULL, _drawn_shape(50)), (LAYER_LIMIT, FULL, _drawn_shape(50)))
+    with pytest.raises(ExoParseError, match="大きすぎる"):
+        parse_exo(text.removeprefix(HEAD))
 
 
 @pytest.mark.parametrize("mode", [LayerMode.MIXED, LayerMode.SEPARATED])

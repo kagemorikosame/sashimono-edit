@@ -6,8 +6,9 @@
 - ``[0]`` ``[1]`` … — オブジェクト 1 つ
 - ``[0.0]`` ``[0.1]`` … — そのオブジェクトに積まれたフィルタ 1 つ
 
-エイリアスは中身がほぼ同じで、オブジェクト 1 つ分だけが入っている 同じ読み手で
-扱えるので、区別せずに読んでから使う側で解釈する
+エイリアスは中身がほぼ同じで、ふつうはオブジェクト 1 つ分だけが入っている 同じ読み手で
+扱えるので、区別せずに読んでから使う側で解釈する AviUtl2 で複数を選んで保存した物だけは
+``[0]`` ``[1]`` と番号で並び、レイヤーが 0 始まりになる（:func:`_from_zero_layers`）
 
 世代が 2 つある 読み方が変わるのは次の 4 点だけで、あとは同じ
 
@@ -35,7 +36,7 @@ AviUtl1 の ``.exo`` は ``[0]`` ``[0.1]`` と番号で書き、区間を ``star
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from sashimono.compat.aviutl.encoding import decode_utf16_hex, read_text
@@ -320,6 +321,8 @@ def parse_exo(text: str, *, encoding: str = "utf-8") -> ExoFile:
 
     generation = _generation_of(sections)
     objects = build_objects(sections, order, generation)
+    if generation >= 2 and "width" not in settings:
+        objects = _from_zero_layers(objects, sections)
     if not objects and not settings:
         raise ExoParseError("オブジェクトも設定も見つからない")
     return ExoFile(settings=settings, objects=objects, encoding=encoding, generation=generation)
@@ -342,8 +345,8 @@ def _section_key(name: str) -> tuple[int, int | None] | None:
     """節の名前を ``(オブジェクト, 要素)`` へ 全体設定なら ``None``
 
     ``[0.1]``（AviUtl1 の ``.exo``）、``[vo.1]``（AviUtl1 の ``.exa``）、
-    ``[Object.1]``（AviUtl2）を受ける 後の 2 つはエイリアスにしか現れず、
-    オブジェクトは 1 つだけなので 0 番として扱う
+    ``[Object.1]``（AviUtl2）を受ける 後の 2 つは物が 1 つの
+    エイリアスにしか現れないので 0 番として扱う（AviUtl2 の複数入りは番号で書く）
     """
     head, separator, tail = name.partition(".")
     lowered = head.strip().lower()
@@ -417,6 +420,30 @@ def build_objects(
             )
         )
     return tuple(built)
+
+
+def _from_zero_layers(
+    objects: tuple[ExoObject, ...], sections: dict[tuple[int, int | None], dict[str, str]]
+) -> tuple[ExoObject, ...]:
+    """物を複数入れた AviUtl2 のエイリアスのレイヤーを 1 始まりへ揃える
+
+    AviUtl2（v2.1.6a）は複数を選んで保存したときだけ節を番号にし、``layer=`` へ置いてあった
+    レイヤーを **0 始まり**のまま書く（1・2 本目の物は 0 と 1、3・5 本目の物は 2 と 4 先頭からの
+    差にはしない） そのまま読むと、写す側が 0 を 1 へ丸めるので 1 本目と 2 本目が同じレイヤーに
+    重なり、1 本目のグループ制御は隣の物に届かなくなる
+
+    物が 1 つの物は ``[Object]`` で ``layer=`` を書かないので触らない
+    """
+    if len(objects) < 2:
+        return objects
+    shifted = tuple(
+        replace(obj, layer=obj.layer + 1) if "layer" in sections.get((obj.index, None), {}) else obj
+        for obj in objects
+    )
+    top = max(obj.layer for obj in shifted)
+    if top > LAYER_LIMIT:
+        raise ExoParseError(f"レイヤーの番号 {top} が大きすぎる（{LAYER_LIMIT} まで）")
+    return shifted
 
 
 def _span(header: dict[str, str], generation: int) -> tuple[int, ...]:
