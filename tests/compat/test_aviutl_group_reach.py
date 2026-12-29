@@ -15,7 +15,7 @@ import pytest
 
 from sashimono.compat.aviutl.aup2 import Aup2Project, parse_aup2
 from sashimono.compat.aviutl.exo import parse_exo
-from sashimono.compat.aviutl.group_reach import _window
+from sashimono.compat.aviutl.group_reach import SoundControl, _window, with_sound_controls
 from sashimono.compat.aviutl.mapping import map_object, map_objects
 from sashimono.compat.aviutl.motion import bake_budget
 from sashimono.compat.aviutl.report import CompatibilityReport
@@ -35,6 +35,7 @@ from sashimono.core.model import (
     ProjectSettings,
 )
 from sashimono.core.timebase import FrameRate
+from sashimono.effects import registry
 from sashimono.engine.audio.mixer import _apply_effects
 
 RATE = FrameRate(30)
@@ -311,6 +312,94 @@ class TestSoundGroup:
         )
         assert len(window.keyframes) < 30
 
+    @pytest.mark.parametrize("picture", [False, True])
+    def test_deep_nests_are_read(self, picture: bool) -> None:
+        """自分を呼ぶ形で探すと、1000 段ほどの入れ子で読み込み全体が止まる"""
+        control = _picture_group(1) if picture else _group("100", layers=1)
+        last = (SHAPE,) if picture else (SOUND, _play())
+        groups = [(layer, FULL, (control,)) for layer in range(1500)]
+        items, missing = _items(parse_aup2(_text(*groups, (1500, FULL, last))))
+        assert not missing
+        assert len(items) == (1501 if picture else 1)
+
+    @staticmethod
+    def _points(items: list[MappedObject]) -> int:
+        return sum(
+            len(value.keyframes)
+            for item in items
+            for effect in item.clip.effects
+            for value in effect.params.values()
+            if isinstance(value, AnimatedValue)
+        )
+
+    def test_no_frames_are_made_without_room(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """作ってから枠を見ると、枠が尽きた後も長い音の数だけ計算しては捨て、読み込みが止まる"""
+        eased = AnimatedValue(
+            keyframes=(
+                Keyframe(0, 0.0, Interpolation.EASE_IN_OUT, curve="back"),
+                Keyframe(12_000, 100.0),
+            )
+        )
+        volume = registry.require("audio_volume").create(volume=eased)
+        control = SoundControl(layer=1, start=0, end=12_000, volume=(volume,))
+        clip = Clip(timeline_start=10, duration=11_000)
+        item = MappedObject(clip=clip, layer=2, kind="音声ファイル")
+        reads = 0
+        original = AnimatedValue.at
+
+        def counted(value: AnimatedValue, frame: float) -> float:
+            nonlocal reads
+            reads += 1
+            return original(value, frame)
+
+        monkeypatch.setattr(AnimatedValue, "at", counted)
+        report = CompatibilityReport()
+        with bake_budget(100) as tally:
+            with_sound_controls([item], [control], report, fps=30.0)
+        assert reads < 100
+        assert tally.stopped == 1
+
+    @pytest.mark.parametrize(("room", "applied"), [(3, 1), (6, 2), (0, 0)])
+    def test_the_edges_of_a_still_control_are_counted(self, room: int, applied: int) -> None:
+        """止めた値の境目の点を数えないと、枠が尽きた後も音の数だけ点が増え続ける"""
+        sounds = [(layer, FULL, (SOUND, _play())) for layer in range(1, 6)]
+        document = parse_aup2(_text((0, (10, 19), (_group("50"),)), *sounds))
+        report = CompatibilityReport()
+        with bake_budget(room):
+            items = map_objects(document.root.as_exo(), RATE, report=report)
+        assert self._points(items) == room
+        assert [_levels(item.clip)[15, 0] for item in items].count(0.5) == applied
+        # 当てなかった分は、下がるはずの音が元の大きさで鳴る 理由を残す
+        left_out = "音のグループ・オーディオバッファ（焼く点が多すぎるので当てない）"
+        assert report.missing[left_out] == 5 - applied
+
+    def test_a_control_is_not_applied_by_halves(self) -> None:
+        # 500% は 2 つの音量調整で写す 動く方だけ枠で落とすと、残りの 4 倍が全部の音に掛かる
+        loud = _group("0,500,直線移動,0")
+        document = parse_aup2(_text((0, (10, 19), (loud,)), (1, FULL, (SOUND, _play()))))
+        for room in range(8):
+            with bake_budget(room):
+                (item,) = map_objects(document.root.as_exo(), RATE, report=CompatibilityReport())
+            assert _levels(item.clip)[10, 0] in (0.0, 1.0)
+
+    def test_a_moving_fade_uses_the_value_of_each_frame(self) -> None:
+        """AviUtl2 は動く イン をそのフレームの長さで掛けた 先頭の 0.1 秒で止めると、4 フレーム目
+        から元の大きさで鳴る"""
+        fade = "音量フェード\nイン=0.10,1.00,直線移動,0\nアウト=0.00"
+        heard = _heard((0, FULL, (_group(), fade)), (1, (10, 29), (SOUND, _play())))
+        expected = [(f + 0.5) / (30 * (0.1 + 0.9 * f / 29)) for f in range(10, 30)]
+        assert heard[:, 0] == pytest.approx(expected, abs=1e-3)
+
+    def test_a_moving_fade_out_of_room_is_counted(self) -> None:
+        # 黙って先頭の長さで止めると、フェードが短い理由を追えない
+        fade = "音量フェード\nイン=0.10,1.00,直線移動,0\nアウト=0.00"
+        text = _text((0, FULL, (_group(), fade)), (1, (10, 29), (SOUND, _play())))
+        report = CompatibilityReport()
+        with bake_budget(10) as tally:
+            map_objects(parse_aup2(text).root.as_exo(), RATE, report=report)
+        assert tally.stopped == 1
+        assert any("焼く点が多すぎる" in line for line in report.missing)
+
 
 class TestMonaural:
     @pytest.mark.parametrize(
@@ -401,6 +490,26 @@ class TestFirstGeneration:
         assert isinstance(width, AnimatedValue) and not width.is_animated
         assert width.static == 100.0
         assert "部分フィルタの大きさが動く（最初の値で止める）" in missing
+
+    @pytest.mark.parametrize(("shape", "aspect"), [("円", 100.0), ("四角形", 100.0)])
+    def test_a_still_region_stays_in_the_range(self, shape: str, aspect: float) -> None:
+        """範囲へ収めずに渡すと、前に読めていた .exo のぼけ方が、読み直しただけで変わる"""
+        (item,), _ = _first_generation(
+            (1, (f"部分フィルタ\nサイズ=400\nぼかし=600\nマスクの種類={shape}", "単色化\n強さ=100"))
+        )
+        (region,) = (e for e in item.clip.effects if e.kind == "partial_filter")
+        assert region.params["feather"] == AnimatedValue(1000.0)
+        assert region.params["feather_aspect"] == AnimatedValue(aspect)
+
+    def test_only_the_stopped_item_of_a_region_is_counted(self) -> None:
+        # まとめて見ると、ぼかしを動かしていないのに「ぼかしが動く」と出て、探す所を間違える
+        body = "部分フィルタ\nサイズ=100,200,反復移動,0|3\nぼかし=5\nマスクの種類=円"
+        report = CompatibilityReport()
+        text = "[exedit]\nwidth=160\nheight=90\nrate=30\nscale=1\nlength=30\n"
+        text += f"[0]\nstart=1\nend=30\nlayer=1\n[0.0]\n_name={body}\n"
+        with bake_budget(0):
+            map_objects(parse_exo(text), RATE, report=report)
+        assert "部分フィルタのぼかしが動く（最初の値で止める）" not in report.missing
 
 
 class TestOwnSound:
@@ -532,6 +641,25 @@ class TestPictureGroup:
         depth = transform.params["pos_z"]
         assert isinstance(depth, AnimatedValue) and depth.static == 400.0
         assert not report.missing
+
+
+def test_a_template_fades_by_the_rate_of_the_project(tmp_path: Path) -> None:
+    """30fps と決めて読むと、60fps の作品へ置いたエイリアスのフェードが半分の時間で上がる
+
+    AviUtl2 は同じ .object を 30fps と 60fps のどちらの作品へ置いても 30 フレームのまま、
+    フェードは 0.50 秒のままで保存した（2026-12-29 v2.1.6a）
+    """
+    from sashimono.compat.catalog import TemplateEntry
+
+    fade = "音量フェード\nイン=0.50\nアウト=0.00"
+    text = _text((1, FULL, (_group(), fade)), (2, (10, 29), (SOUND, _play())))
+    path = tmp_path / "フェード.object"
+    path.write_text(text.removeprefix(HEAD), encoding="utf-8")
+    entry = TemplateEntry(name="フェード", path=path)
+    for rate, frames in ((30, 15), (60, 30)):
+        (item,) = entry.load(report=CompatibilityReport(), rate=FrameRate(rate))
+        assert (item.clip.timeline_start, item.clip.duration) == (10, 20)
+        assert _levels(item.clip)[0, 0] == pytest.approx(10.5 / frames, abs=1e-3)
 
 
 @pytest.mark.parametrize("mode", [LayerMode.MIXED, LayerMode.SEPARATED])

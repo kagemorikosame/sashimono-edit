@@ -12534,10 +12534,10 @@ def _shelf_entry(host: EditorHost, arguments: dict[str, Any]) -> TemplateEntry:
     return entry
 
 
-def _shelf_objects(entry: TemplateEntry) -> list[MappedObject]:
+def _shelf_objects(host: EditorHost, entry: TemplateEntry) -> list[MappedObject]:
     """棚の 1 本を読む 読めない理由は画面と同じ文で返す 道具ごと落ちると AI は直し方が分からない"""
     try:
-        return entry.load()
+        return entry.load(rate=_project(host).rate)
     except (*TemplateError, OSError) as exc:
         raise ToolError(
             fill_later("{label_text} を読み込めません: {exc}", label_text=entry.label, exc=exc)
@@ -12562,7 +12562,7 @@ def _probe_quietly(host: EditorHost) -> Callable[[Path], MediaItem | None]:
 def _place_template(host: EditorHost, arguments: dict[str, Any]) -> object:
     """棚のテンプレートを置く 右クリックの〔追加〕→〔エイリアス〕の棚の項目と同じ手順"""
     entry = _shelf_entry(host, arguments)
-    objects = _shelf_objects(entry)
+    objects = _shelf_objects(host, entry)
     placement = template_placement(
         objects,
         _project(host),
@@ -12599,7 +12599,7 @@ def _apply_template(host: EditorHost, arguments: dict[str, Any]) -> object:
     """
     entry = _shelf_entry(host, arguments)
     _, clip = _target_clip(host, arguments)
-    objects = _shelf_objects(entry)
+    objects = _shelf_objects(host, entry)
     # 効果だけのテンプレート（YMM4 のアニメーション効果など）はテキスト以外にも着せられる
     # 先にテキストかを見て断ると、画面の棚ではできる着せ方が AI だけできない
     commands = restyle(objects, clip, keep_wrap=host.look_rules.keep_wrap)

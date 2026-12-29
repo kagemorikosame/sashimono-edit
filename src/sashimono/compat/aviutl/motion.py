@@ -53,6 +53,7 @@ __all__ = [
     "baked_object",
     "borrowed_object",
     "from_aviutl1",
+    "has_room",
     "parse_motion",
     "unkept",
 ]
@@ -422,7 +423,7 @@ def _scripted(
     else:
         steps = list(dict.fromkeys(round(k * period) for k in range(int(count) + 1)))
         tail = _tail_frames(steps[-1], length)
-    if not _room(len(steps) + len(tail)):
+    if not has_room(len(steps) + len(tail)):
         # 枠に入らない物は、折り返し点を作る前に断る 作ってから数えると、捨てる点のために
         # 読み込みの時間とメモリを使う（PR #647 の CodeRabbit の指摘）
         _too_many(log, label)
@@ -866,7 +867,7 @@ def unkept() -> Iterator[Unkept]:
             trial.counting = before
 
 
-def _room(count: int) -> bool:
+def has_room(count: int) -> bool:
     """焼く枠に ``count`` 個が入るか 取りはしない 値を出す前に見て、入らない物の計算を省く"""
     trial = _trial.get()
     if trial is not None:

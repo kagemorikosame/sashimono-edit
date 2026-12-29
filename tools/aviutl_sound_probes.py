@@ -321,6 +321,21 @@ def probes(folder: Path) -> tuple[SoundProbe, ...]:
             ),
         ),
     ]
+    # 動くフェード 秒の欄にも移動方法を付けられる その時々の値で掛かるか、先頭の値で止まるか
+    slower, longer = "0.10,1.00,直線移動,0", "0.10,0.90,直線移動,0"
+    for name, fade in (
+        ("in", block("音量フェード", イン=slower, アウト="0.00")),
+        ("in_back", block("音量フェード", イン="1.00,0.10,直線移動,0", アウト="0.00")),
+        ("out", block("音量フェード", イン="0.00", アウト=longer)),
+        ("both", block("音量フェード", イン=slower, アウト=longer)),
+    ):
+        found += [
+            SoundProbe(f"fade_moves_{name}", (Item(0, [*low(), fade]),)),
+            SoundProbe(f"fade_moves_{name}_group", (Item(0, [group(), fade]), Item(1, low()))),
+            SoundProbe(
+                f"fade_moves_{name}_late", (Item(0, [group(), fade]), Item(1, low(), (10, 29)))
+            ),
+        ]
     return tuple(found)
 
 
@@ -447,6 +462,11 @@ def windows() -> Iterator[tuple[int, int]]:
         yield start, start + 3
 
 
+def needed_samples(count: int) -> int:
+    """``count`` 本の見本を測るのに要る標本の数 最後の見本の後ろの間は、AviUtl2 が書き出さない"""
+    return max(0, count * (LENGTH + GAP) - GAP) * (RATE // FPS)
+
+
 def rows(samples: np.ndarray, count: int) -> list[dict[str, list[list[float]]]]:
     per_frame = RATE // FPS
     found = []
@@ -500,8 +520,14 @@ def command_measure(work: Path) -> int:
     if not path.is_file():
         print(f"{path} がありません 先に aviutl2_export.py --format avi で書き出してください")
         return 1
+    reference_sound = read_sound(path)
+    needed = needed_samples(len(chosen))
+    if len(reference_sound) < needed:
+        # 足りないまま測ると、空の区間の大きさが NaN になり、測れていない差を結果として残す
+        print(f"{path} の音が短い（{len(reference_sound)} / {needed} 標本） 書き出し直してください")
+        return 1
     sides: dict[str, list[dict[str, list[list[float]]]]] = {
-        "aviutl": rows(read_sound(path), len(chosen))
+        "aviutl": rows(reference_sound, len(chosen))
     }
     missing = []
     for name, layered in (("layered", True), ("split", False)):

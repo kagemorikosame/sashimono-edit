@@ -806,6 +806,19 @@ class TestObjectBaking:
         held = "部分フィルタの範囲が動く（焼く点が多すぎるので最初の値で止める）"
         assert (held in report.missing) == (not kept)
 
+    def test_a_blur_under_zero_between_its_points_does_not_shrink_the_region(self) -> None:
+        # 補間移動 の 0・1・100 は 1 フレーム目が -0.9 点の値だけを 0 で止めると、範囲が一瞬縮む
+        body = (
+            "[Object]\nframe=0,30,60\n[Object.0]\neffect.name=部分フィルタ\n"
+            "サイズ=400\nぼかし=0,1,100,補間移動,0\nマスクの種類=円\n"
+            "[Object.1]\neffect.name=単色化\n強さ=100.0\n"
+        )
+        item, _, _ = _in_budget(10_000, body)
+        (region,) = (effect for effect in item.clip.effects if effect.kind == "partial_filter")
+        width = _animated(region.params["region_width"])
+        assert min(width.at(frame) for frame in range(61)) == 400.0
+        assert width.at(60) == pytest.approx(600.0)
+
     @pytest.mark.parametrize(("room", "kept"), [(3, True), (2, False)])
     def test_particle_values_held_at_their_first_value_are_not_counted(
         self, room: int, kept: bool

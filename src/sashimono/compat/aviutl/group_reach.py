@@ -27,7 +27,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
 from sashimono.compat.aviutl.exo import ExoObject
-from sashimono.compat.aviutl.motion import parse_motion, take_keyframes
+from sashimono.compat.aviutl.motion import has_room, parse_motion, take_keyframes
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.mapped import MappedObject
 from sashimono.core.commands.fixed import loose_slot
@@ -103,33 +103,32 @@ def widened_groups(
     if not places:
         return tuple(objects)
     uneven = False
+    # 届く数は 1 度だけ読む グループの組ごとに書かれた行を読み直すと、数千段の入れ子で何十秒も掛かる
+    known = {at: _reach_of(result[at]) or 0 for at in places}
     # 手前（番号の大きい側）から広げる 内のグループが先に広がっていれば、外は 1 度見れば足りる
-    for index in sorted(places, key=lambda at: -result[at].layer):
+    ordered = sorted(places, key=lambda at: result[at].layer)
+    layers = [result[at].layer for at in ordered]
+    for index in reversed(ordered):
         outer = result[index]
-        reach = _reach_of(outer)
-        assert reach is not None
-        inners = sorted(
-            (
-                result[at]
-                for at in places
-                if at != index and result[at].group_target and _overlap(outer, result[at])
-            ),
-            key=lambda obj: obj.layer,
-        )
-        for inner in inners:
-            distance = inner.layer - outer.layer
-            inner_reach = _reach_of(inner)
-            assert inner_reach is not None
-            if reach == 0 or not _reaches(reach, distance):
+        reach = known[index]
+        for number in range(bisect_right(layers, outer.layer), len(ordered)):
+            at = ordered[number]
+            distance = layers[number] - outer.layer
+            if reach == 0 or distance > reach:
+                # 近い順に見ているので、この先のグループにはどれも届かない
+                break
+            inner = result[at]
+            if not inner.group_target or not _overlap(outer, inner):
                 continue
-            wanted = 0 if inner_reach == 0 else distance + inner_reach
+            wanted = 0 if known[at] == 0 else distance + known[at]
             if wanted != 0 and wanted <= reach:
                 continue
             if inner.start <= outer.start and inner.end >= outer.end:
                 reach = wanted
             else:
                 uneven = True
-        if reach != _reach_of(outer):
+        if reach != known[index]:
+            known[index] = reach
             head = outer.entries[0]
             entry = replace(head, params={**head.params, REACH_KEY: str(reach)})
             result[index] = replace(outer, entries=(entry, *outer.entries[1:]))
@@ -146,11 +145,9 @@ def widened_groups(
             continue
         for index in places:
             group = result[index]
-            reach = _reach_of(group)
             if (
-                reach is not None
-                and group.layer != obj.layer
-                and _reaches(reach, obj.layer - group.layer)
+                group.layer != obj.layer
+                and _reaches(known[index], obj.layer - group.layer)
                 and _overlap(group, obj)
             ):
                 log.note_missing("グループ制御の対象から外したオブジェクト（外せずに動く）")
@@ -185,20 +182,44 @@ type _Span = tuple[SoundControl, int, int]
 
 
 def _group_spans(
-    controls: Sequence[SoundControl], layer: int, start: int, end: int, target: bool
+    groups: Sequence[SoundControl], layer: int, start: int, end: int, target: bool
 ) -> list[_Span]:
     """``layer`` の物の ``[start, end)`` の音を動かすグループ 近い物から
 
-    物を受け持つのは届くうちで一番近いグループ 1 つで、その外のグループは、近いグループを
-    動かすことで効く（AviUtl2 で内のグループを対象から外すと、外の対象レイヤー数が 0 でも
-    内の分しか効かなかった） 時間の途中で受け持つグループが変われば、範囲を分けて解く
+    ``groups`` は :func:`_near_first` で並べた物 物を受け持つのは届くうちで一番近いグループ 1 つで、
+    その外のグループは、近いグループを動かすことで効く（AviUtl2 で内のグループを対象から外すと、
+    外の対象レイヤー数が 0 でも内の分しか効かなかった） 時間の途中で受け持つグループが変われば、
+    範囲を分けて解く
     """
     if not target:
         return []
     found: list[_Span] = []
+    # 自分を呼ぶ形にすると、1000 段ほどの入れ子で Python の深さの上限に当たり、読み込み全体が止まる
+    waiting = _holders(groups, layer, start, end)[::-1]
+    while waiting:
+        span = waiting.pop()
+        found.append(span)
+        group, low, high = span
+        if group.group_target:
+            waiting += _holders(groups, group.layer, low, high)[::-1]
+    return found
+
+
+def _near_first(controls: Sequence[SoundControl]) -> list[SoundControl]:
+    """音のグループだけを、番号の大きいレイヤーから"""
+    return sorted((c for c in controls if not c.buffer), key=lambda c: (-c.layer, c.start))
+
+
+def _holders(groups: Sequence[SoundControl], layer: int, start: int, end: int) -> list[_Span]:
+    """``layer`` の ``[start, end)`` を直に受け持つグループと、その範囲"""
+    found: list[_Span] = []
     left = [(start, end)]
-    groups = (c for c in controls if not c.buffer and _reaches(c.reach, layer - c.layer))
-    for group in sorted(groups, key=lambda c: (-c.layer, c.start)):
+    for index in range(bisect_right(groups, -layer, key=lambda c: -c.layer), len(groups)):
+        if not left:
+            break
+        group = groups[index]
+        if not _reaches(group.reach, layer - group.layer):
+            continue
         rest: list[tuple[int, int]] = []
         for a, b in left:
             low, high = max(a, group.start), min(b, group.end)
@@ -206,7 +227,6 @@ def _group_spans(
                 rest.append((a, b))
                 continue
             found.append((group, low, high))
-            found += _group_spans(controls, group.layer, low, high, group.group_target)
             rest += [(x, y) for x, y in ((a, low), (high, b)) if x < y]
         left = rest
     return found
@@ -232,9 +252,15 @@ def with_sound_controls(
     """
     if not controls:
         return list(items)
+    groups = _near_first(controls)
     return [
         _controlled(
-            item, controls, log, fps, (item.layer, item.clip.timeline_start) not in off_target
+            item,
+            controls,
+            groups,
+            log,
+            fps,
+            (item.layer, item.clip.timeline_start) not in off_target,
         )
         if _is_heard(item)
         else item
@@ -245,12 +271,13 @@ def with_sound_controls(
 def _controlled(
     item: MappedObject,
     controls: Sequence[SoundControl],
+    groups: Sequence[SoundControl],
     log: CompatibilityReport,
     fps: float,
     target: bool,
 ) -> MappedObject:
     start, end = item.clip.timeline_start, item.clip.timeline_end
-    stages = [_group_spans(controls, item.layer, start, end, target)]
+    stages = [_group_spans(groups, item.layer, start, end, target)]
     # オーディオバッファは奥のレイヤーから順に、そこまでの音を 1 つにして鳴らし直す
     for buffer in sorted((c for c in controls if c.buffer), key=lambda c: (c.layer, c.start)):
         low, high = max(start, buffer.start), min(end, buffer.end)
@@ -258,7 +285,7 @@ def _controlled(
             stages.append(
                 [
                     (buffer, low, high),
-                    *_group_spans(controls, buffer.layer, low, high, buffer.group_target),
+                    *_group_spans(groups, buffer.layer, low, high, buffer.group_target),
                 ]
             )
     effects: list[Effect] = []
@@ -266,12 +293,11 @@ def _controlled(
         if number and _pans(item) and any(_mixes(control) for control, _, _ in spans):
             # 物の左右の欄は列の最後に掛かる 混ぜるフィルタがその前に来ると、振る前の音を混ぜる
             log.note_missing("左右に振った音をまとめて混ぜるモノラル化（混ぜてから振る）")
-        for part in ("filters", "volume"):
-            for control, low, high in spans:
-                for effect in getattr(control, part):
-                    made = _windowed(effect, control, (low, high), (start, end), fps, log)
-                    if made is not None:
-                        effects.append(made)
+        placed = [
+            _placed(control, (low, high), (start, end), fps, log) for control, low, high in spans
+        ]
+        for part in (0, 1):
+            effects += [effect for made in placed for effect in made[part]]
     if not effects:
         return item
     if item.with_sound:
@@ -297,6 +323,31 @@ def _pans(item: MappedObject) -> bool:
     return False
 
 
+def _placed(
+    control: SoundControl,
+    part: tuple[int, int],
+    whole: tuple[int, int],
+    fps: float,
+    log: CompatibilityReport,
+) -> tuple[list[Effect], list[Effect]]:
+    """``control`` の（フィルタ, 音量と左右）を ``whole`` に置いた物へ写す
+
+    1 つでも焼く枠に入らなければ、この制御は丸ごと当てない 500% は音量調整 2 つ、モノラル化は
+    音量調整と組で写すので、片方だけを残すと、下げるはずの音が何倍にもなる
+    """
+    found: list[list[Effect]] = []
+    for effects in (control.filters, control.volume):
+        made: list[Effect] = []
+        for effect in effects:
+            windowed = _windowed(effect, control, part, whole, fps, log)
+            if windowed is None:
+                log.note_missing("音のグループ・オーディオバッファ（焼く点が多すぎるので当てない）")
+                return [], []
+            made += windowed
+        found.append(made)
+    return found[0], found[1]
+
+
 def _windowed(
     effect: Effect,
     control: SoundControl,
@@ -304,15 +355,29 @@ def _windowed(
     whole: tuple[int, int],
     fps: float,
     log: CompatibilityReport,
-) -> Effect | None:
-    """``control`` のエフェクトを ``whole`` に置いた物の時刻へ直す ``part`` の外では何もしない"""
+) -> tuple[Effect, ...] | None:
+    """``control`` のエフェクトを ``whole`` に置いた物の時刻へ直す ``part`` の外では何もしない
+
+    何も変えない物は空 点が焼く枠に入らなければ ``None``
+    """
     (low, high), (start, end) = part, whole
+    source, length = low - control.start, high - low
     if effect.kind == _FADE:
         if (control.start, control.end) == (start, end) == (low, high):
             # 端がそろっていても、途中に別のグループが挟まると受け持つ区間は前後に分かれる
             # 区間ごとにそのまま積むと、フェードが 2 回掛かり、間の音まで小さくなる
-            return effect
-        effect = _fade_as_volume(effect, control.end - control.start, fps)
+            points = sum(
+                len(value.keyframes)
+                for value in effect.params.values()
+                if isinstance(value, AnimatedValue)
+            )
+            return (effect if take_keyframes(points, log, _LABEL) else _still(effect),)
+        moves = any(isinstance(v, AnimatedValue) and v.is_animated for v in effect.params.values())
+        # 動く時間はフレームごとに持つ 写すときの境目の 3 点まで入るかを、作る前に確かめる
+        if moves and not has_room(length + 3):
+            take_keyframes(length + 3, log, _LABEL)
+            effect = _still(effect)
+        effect = _fade_as_volume(effect, control.end - control.start, fps, source, length)
     definition = registry.require(effect.kind)
     neutral = _NEUTRAL[effect.kind]
     params = dict(effect.params)
@@ -323,15 +388,69 @@ def _windowed(
         if not value.is_animated and value.static == rest:
             continue
         changed = True
-        window = _window(value, rest, low - control.start, low - start, high - low, end - start)
-        if not take_keyframes(len(window.keyframes), log, "グループ制御(音声)の動き"):
-            # 受け持つ物の数だけ点が増える 枠を越える物は動きを捨てて先頭の値で止める
-            still = AnimatedValue(value.at(low - control.start))
-            window = _window(still, rest, 0, low - start, high - low, end - start)
+        window = _affordable(value, rest, source, low - start, length, end - start, log)
+        if window is None:
+            return None
         params[name] = window
-    if not changed:
-        return None
-    return definition.create(**params)
+    return (definition.create(**params),) if changed else ()
+
+
+#: 焼く枠の記録に出す名前
+_LABEL = "グループ制御(音声)の動き"
+
+
+def _still(effect: Effect) -> Effect:
+    """動く値を先頭の値で止めた ``effect``"""
+    return replace(
+        effect,
+        params={
+            name: AnimatedValue(value.at(0)) if isinstance(value, AnimatedValue) else value
+            for name, value in effect.params.items()
+        },
+    )
+
+
+def _affordable(
+    value: AnimatedValue,
+    rest: float,
+    source: int,
+    at: int,
+    length: int,
+    duration: int,
+    log: CompatibilityReport,
+) -> AnimatedValue | None:
+    """焼く枠に入ると分かってから作る :func:`_window` 入らなければ区間の頭の値で止める
+
+    受け持つ物の数だけ点が増える 作ってから数えると、枠が尽きていても長い区間を物の数だけ
+    計算しては捨てる 止めた値も、受け持ちの境目に最大 3 点を持つので同じく枠から取る
+    それも入らなければ ``None``（呼ぶ側が制御を当てずに数える）
+    """
+    still = AnimatedValue(value.at(source))
+    for wanted in (value, still) if value.is_animated else (still,):
+        need = _points_needed(wanted, source, at, length, duration)
+        if not has_room(need):
+            # 入らないと分かっている物を取りに行き、止めた記録と数えを残す
+            take_keyframes(need, log, _LABEL)
+            continue
+        window = _window(wanted, rest, source, at, length, duration)
+        take_keyframes(len(window.keyframes), log, _LABEL)
+        return window
+    return None
+
+
+def _points_needed(value: AnimatedValue, source: int, at: int, length: int, duration: int) -> int:
+    """:func:`_window` が作る点の数の上限 フレームは 1 つも計算しない"""
+    edges = (at > 0) + (at + length < duration)
+    if not value.is_animated:
+        return edges + 1 if edges else 0
+    first, stop = _near(value, source, length)
+    keys, last = value.keyframes, source + length - 1
+    count = stop - first + 1 + edges + (keys[first].frame > source)
+    for index in {first, stop - 1}:
+        if first <= index < stop and _is_cut(keys[index], keys[index + 1], source, last):
+            # 途中で切る曲線は、形が変わればフレームごとの値で持つ
+            count += min(keys[index + 1].frame, last) - max(keys[index].frame, source) + 1
+    return count
 
 
 def _window(
@@ -367,10 +486,9 @@ def _cut(value: AnimatedValue, source: int, length: int) -> tuple[Keyframe, ...]
     見るのは区間に掛かる点だけ 長い音のグループは点もフレームも多く、全部を引き比べると
     読み込みが止まって見える（1 時間の反復移動で 10 秒を越えた）
     """
-    keys, last = value.keyframes, source + length - 1
-    first = max(bisect_right(keys, source, key=_frame_of) - 1, 0)
-    stop = min(bisect_left(keys, last, key=_frame_of), len(keys) - 1)
-    near = keys[first : max(stop, first) + 1]
+    first, stop = _near(value, source, length)
+    last = source + length - 1
+    near = value.keyframes[first : stop + 1]
     part = AnimatedValue(keyframes=near)
     if source > 0:
         part = part.split_at(source)[1]
@@ -385,9 +503,7 @@ def _cut(value: AnimatedValue, source: int, length: int) -> tuple[Keyframe, ...]
         if index < 0 or len(near) < 2:
             continue
         left, right = near[index], near[index + 1]
-        if left.interpolation in (Interpolation.LINEAR, Interpolation.HOLD) or (
-            source <= left.frame and right.frame <= last
-        ):
+        if not _is_cut(left, right, source, last):
             continue
         whole = AnimatedValue(keyframes=(left, right))
         low, high = max(left.frame, source) - source, min(right.frame, last) - source
@@ -401,41 +517,69 @@ def _cut(value: AnimatedValue, source: int, length: int) -> tuple[Keyframe, ...]
     return inside
 
 
+def _near(value: AnimatedValue, source: int, length: int) -> tuple[int, int]:
+    """``source`` から ``length`` フレームに掛かる点の、最初と最後の番号"""
+    keys = value.keyframes
+    first = max(bisect_right(keys, source, key=_frame_of) - 1, 0)
+    stop = min(bisect_left(keys, source + length - 1, key=_frame_of), len(keys) - 1)
+    return first, max(first, stop)
+
+
+def _is_cut(left: Keyframe, right: Keyframe, source: int, last: int) -> bool:
+    """区間の端で途中から切られる曲線か 直線と瞬間移動は、切っても形が変わらない"""
+    return left.interpolation not in (Interpolation.LINEAR, Interpolation.HOLD) and (
+        left.frame < source or last < right.frame
+    )
+
+
 def _frame_of(key: Keyframe) -> int:
     return key.frame
 
 
-def _fade_as_volume(effect: Effect, duration: int, fps: float) -> Effect:
+def _fade_as_volume(effect: Effect, duration: int, fps: float, source: int, length: int) -> Effect:
     """グループの長さで掛かるフェードを、フレームごとの音量にする
 
     フェードのエフェクトはクリップの端から数えるので、グループと端が違う物へそのまま足すと
     掛かる所がずれる 音量はフレームの間は同じ値なので、フレームの真ん中の値を持たせる
     （AviUtl2 は標本ごとに滑らかに変わる 差はフレーム半分の変わり方まで）
+
+    イン と アウト には動きも付けられ、AviUtl2 はそのフレームの値を長さとして使った（先頭の値で
+    止めない ``fade_moves_*`` の見本で差 0.001〜0.03） 動く物は、使う ``source`` から
+    ``length`` フレームの分だけをフレームごとに持つ
     """
-
-    def frames(name: str) -> float:
-        value = effect.params[name]
-        return value.static * fps if isinstance(value, AnimatedValue) else 0.0
-
-    fade_in, fade_out = frames("fade_in"), frames("fade_out")
+    fade_in, fade_out = effect.params["fade_in"], effect.params["fade_out"]
+    assert isinstance(fade_in, AnimatedValue)
+    assert isinstance(fade_out, AnimatedValue)
     # AviUtl2 の アウト は、最後のフレームの頭で 0 になった（クリップの終わりではない）
     last = duration - 1
 
     def gain(frame: int) -> float:
         middle = frame + 0.5
-        level = min(1.0, middle / fade_in) if fade_in > 0.0 else 1.0
-        if fade_out > 0.0:
-            level = min(level, (last - middle) / fade_out)
+        rising, falling = fade_in.at(frame) * fps, fade_out.at(frame) * fps
+        level = min(1.0, middle / rising) if rising > 0.0 else 1.0
+        if falling > 0.0:
+            level = min(level, (last - middle) / falling)
         return 100.0 * max(level, 0.0)
 
-    marks = {0, last, last - 1}
-    corners = [fade_in - 0.5, last - fade_out - 0.5]
-    if fade_in + fade_out > 0.0:
-        # 2 つのフェードが重なるときの山
-        corners.append(last * fade_in / (fade_in + fade_out) - 0.5)
-    for corner in corners:
-        marks |= {math.floor(corner), math.ceil(corner)}
-    keys = tuple(Keyframe(f, gain(f)) for f in sorted(marks) if 0 <= f < duration)
+    if fade_in.is_animated or fade_out.is_animated:
+        levels = [Keyframe(f, gain(f)) for f in range(source, source + length)]
+        # 上がり切って 100 のまま続く所などは、両端の点だけで足りる
+        keys = tuple(
+            key
+            for index, key in enumerate(levels)
+            if index in (0, len(levels) - 1)
+            or not levels[index - 1].value == key.value == levels[index + 1].value
+        )
+    else:
+        rising, falling = fade_in.static * fps, fade_out.static * fps
+        marks = {0, last, last - 1}
+        corners = [rising - 0.5, last - falling - 0.5]
+        if rising + falling > 0.0:
+            # 2 つのフェードが重なるときの山
+            corners.append(last * rising / (rising + falling) - 0.5)
+        for corner in corners:
+            marks |= {math.floor(corner), math.ceil(corner)}
+        keys = tuple(Keyframe(f, gain(f)) for f in sorted(marks) if 0 <= f < duration)
     if all(key.value == 100.0 for key in keys):
         volume = AnimatedValue(100.0)
     elif len(keys) == 1:

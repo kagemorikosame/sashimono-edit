@@ -5194,7 +5194,7 @@ class MainWindow(QMainWindow):
         from sashimono.compat.looks import restyle_refusal
         from sashimono.ui.template_dialog import TemplateDialog
 
-        dialog = TemplateDialog(parent=self)
+        dialog = TemplateDialog(parent=self, rate=self.project.rate)
         answer = dialog.exec()
         # 開くたびに作る窓 閉じたら捨てる 消えるのは呼んだイベントループへ戻ったときなので、
         # この後で結果を読む間は残る
@@ -5237,7 +5237,7 @@ class MainWindow(QMainWindow):
         if not isinstance(entry, TemplateEntry):
             return False
         try:
-            objects = entry.load()
+            objects = entry.load(rate=self.project.rate)
         except (*TemplateError, OSError) as exc:
             self.statusBar().showMessage(
                 tr("{name} を読み込めません: {error}", name=entry.label, error=exc), 6000

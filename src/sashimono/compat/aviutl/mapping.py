@@ -2776,20 +2776,22 @@ def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: Compatibility
     with unkept() as read:
         # 読んだ値の点は作品に残らず、組み直した欄の点が残る（:func:`_combined` が数える）
         size = track("サイズ", 100.0)
-        blur = track("ぼかし", 0.0)
         aspect = animated_value(
             entry.params.get("縦横比"), points=points, log=log, label="部分フィルタの縦横比"
         )
+    # 止めたかどうかは ぼかし と分けて見る まとめると、止まっていない方まで動くと数える
+    with unkept() as blurred:
+        blur = track("ぼかし", 0.0)
     if not _measured(entry):
         # AviUtl1 の動きは測っていないので、前のまま最初の値で止めて数える
         if aspect.is_animated or size.is_animated or read.held:
             log.note_missing("部分フィルタの大きさが動く（最初の値で止める）")
-        if blur.is_animated or read.held:
+        if blur.is_animated or blurred.held:
             log.note_missing("部分フィルタのぼかしが動く（最初の値で止める）")
         size, blur, aspect = (AnimatedValue(item.static) for item in (size, blur, aspect))
         if not _is_off(entry.params.get("シーンの長さを合わせる", "0")):
             log.note_missing("部分フィルタのシーンの長さを合わせる")
-    elif read.held:
+    elif read.held or blurred.held:
         # 焼く点が枠に入らず止めて写し直した 値に動きが残らないので、ここで書かないと気付けない
         log.note_missing("部分フィルタの範囲が動く（焼く点が多すぎるので最初の値で止める）")
 
@@ -2846,17 +2848,23 @@ def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: Compatibility
         log,
     )
     definition = registry.require(PARTIAL_FILTER)
+
+    def kept(value: AnimatedValue) -> ParamInput:
+        # 数で渡すと、作る所が項目の範囲（なじませ幅は 1000 まで）へ収める AviUtl1 は測って
+        # いないので、前のまま収めた値にする AviUtl2 は収めない値で絵が合った
+        return value if _measured(entry) else value.static
+
     return definition.create(
         shape=shape,
         center_x=track("X", 0.0),
         center_y=animated_value(
             entry.params.get("Y"), points=points, log=log, label="部分フィルタの Y", convert=_flip
         ),
-        region_width=width,
-        region_height=height,
+        region_width=kept(width),
+        region_height=kept(height),
         rotation=track("回転", 0.0),
-        feather=feather,
-        feather_aspect=feather_aspect,
+        feather=kept(feather),
+        feather_aspect=kept(feather_aspect),
         invert=not _is_off(entry.params.get("マスクの反転", "0")),
     )
 
@@ -2872,7 +2880,8 @@ def _combined(
 
     サイズ と ぼかし は足し合わせるだけなので、動く点と動き方がそろっていれば、点の値を
     作り直せば途中も合う 縦横比 は掛かり、0 で縮む向きが入れ替わるので、点の値だけでは
-    途中がずれる フレームごとの値で持つ
+    途中がずれる フレームごとの値で持つ ぼかし の 0 止めも同じで、補間移動 の曲線は点が
+    どれも 0 以上でも点の間で負になる（0・1・100 で 1 フレーム目が -0.9） 曲線の全体で見る
     """
     moving = [item for item in (size, blur, aspect) if item.is_animated]
     if not moving:
@@ -2888,7 +2897,7 @@ def _combined(
     if (
         not aspect.is_animated
         and all(shape_of(item) == shape_of(moving[0]) for item in moving)
-        and all(key.value >= 0.0 for key in blur.keyframes)
+        and _never_negative(blur)
     ):
         if not take_keyframes(len(first), log, "部分フィルタの範囲"):
             return AnimatedValue(at(first[0].frame))
@@ -2902,6 +2911,14 @@ def _combined(
     if all(key.value == keys[0].value for key in keys):
         return AnimatedValue(keys[0].value)
     return AnimatedValue(static=keys[0].value, keyframes=keys)
+
+
+def _never_negative(value: AnimatedValue) -> bool:
+    """点の間も含めて 0 を下回らないか 曲線の幅は少し広めに出るので、100 分の 1 画素は見逃す"""
+    if not value.is_animated:
+        return True
+    low, _ = value.bounds(value.keyframes[0].frame, value.keyframes[-1].frame)
+    return low >= -0.01 and all(key.value >= 0.0 for key in value.keyframes)
 
 
 def _equal_setting(value: str, expected: str) -> bool:

@@ -19,12 +19,15 @@ from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
 from sashimono.ai.operations import find_operation
 from sashimono.compat.catalog import TemplateCatalog, TemplateEntry
 from sashimono.compat.looks import capture_preset
+from sashimono.compat.mapped import MappedObject
 from sashimono.compat.subtitle_looks import template_choice
 from sashimono.core.commands.fixed import with_fixed_items
-from sashimono.core.model import AnimatedValue, Clip, Project, Track, TrackKind
+from sashimono.core.model import AnimatedValue, Clip, Project, ProjectSettings, Track, TrackKind
+from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.sources import TEXT
 from sashimono.ui.main_window import MainWindow
+from sashimono.ui.template_dialog import TemplateDialog
 from tests.ai.test_look_tools import _EXO_TWO_LAYERS, _SUBTITLE_OBJECT
 from tests.compat.test_subtitle_looks import _styled_alias
 
@@ -179,6 +182,41 @@ def _new_tracks(window: MainWindow, before: Project) -> list[list[float]]:
             sizes.append(size.static)
         found.append(sizes)
     return found
+
+
+def test_the_shelf_reads_with_the_rate_of_the_project(
+    qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """渡し忘れると、60fps の作品へ置いたテンプレートのフェードだけが半分の時間になる"""
+    entry = _two_layers(tmp_path)
+    project = Project.create(ProjectSettings(frame_rate=FrameRate(60)))
+    window = MainWindow(project, confirm_unsaved=False)
+    rates: list[object] = []
+    original = TemplateEntry.load
+
+    def watched(self: TemplateEntry, **options: Any) -> list[MappedObject]:
+        rates.append(options.get("rate"))
+        return original(self, **options)
+
+    monkeypatch.setattr(TemplateEntry, "load", watched)
+
+    def opened(self: TemplateDialog) -> QDialog.DialogCode:
+        """棚の窓を開いた人の代わりに、一覧で選んだときの読み込みだけをする"""
+        monkeypatch.setattr(self, "_selected_entry", lambda: entry)
+        self._on_selected()
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(TemplateDialog, "exec", opened)
+    try:
+        # 右クリックの〔追加〕・AI の道具・棚の窓
+        assert window.place_template_entry(entry, 30)
+        window._timeline.add_sources.templates = lambda: (entry,)
+        _run(window, "place_template", template_id=template_choice(entry).key, at_frame=300)
+        window.show_templates()
+    finally:
+        window.close()
+        window.deleteLater()
+    assert rates == [FrameRate(60)] * 3
 
 
 class TestCrowdedLayers:

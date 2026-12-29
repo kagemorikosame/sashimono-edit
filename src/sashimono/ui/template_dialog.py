@@ -42,6 +42,8 @@ from sashimono.compat.catalog import (
     template_catalog,
 )
 from sashimono.compat.mapped import MappedObject
+from sashimono.core.model import ProjectSettings
+from sashimono.core.timebase import FrameRate
 from sashimono.ui.library_thumbnails import LookThumbnails, Thumbnail
 from sashimono.ui.library_view import (
     VISIBLE_DELAY_MS,
@@ -129,6 +131,7 @@ class TemplateDialog(QDialog):
         roots: tuple[Path, ...] | None = None,
         thumbnails: LookThumbnails | None = None,
         options: LibraryOptions | None = None,
+        rate: FrameRate | None = None,
     ) -> None:
         """``roots`` を渡すと、既定のフォルダではなくその置き場だけを並べる
 
@@ -136,8 +139,10 @@ class TemplateDialog(QDialog):
         （``tools/shots.py``）は決まった置き場だけを並べたいので、その口を開ける
         ``thumbnails`` と ``options`` は一覧の小さな見本（#277） 省くとプリセットの一覧と
         同じ係と設定を使う
+        ``rate`` は置く先の作品のフレームレート 省くと新しい作品と同じ
         """
         super().__init__(parent)
+        self._rate = rate if rate is not None else ProjectSettings().frame_rate
         self._options = options if options is not None else library_options()
         self._thumbnails = thumbnails if thumbnails is not None else shared_thumbnails()
         self._thumbnails.ready.connect(self._on_thumbnail)
@@ -393,7 +398,7 @@ class TemplateDialog(QDialog):
 
         self._report.clear()
         try:
-            self._loaded = entry.load(report=self._report)
+            self._loaded = entry.load(report=self._report, rate=self._rate)
         except TemplateError as exc:
             self._contents = f"読み込めません: {exc}"
             self._detail.setText(self._contents)
