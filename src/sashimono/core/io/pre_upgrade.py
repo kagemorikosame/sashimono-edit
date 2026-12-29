@@ -39,7 +39,7 @@ from sashimono.core.io.atomic import (
     FolderChangedError,
     TargetChangedError,
     copy_atomic,
-    copy_beside,
+    copy_beside_written,
     copy_out_of_folder,
     find_same_copy,
     name_fits,
@@ -47,7 +47,13 @@ from sashimono.core.io.atomic import (
     verify_folder,
 )
 from sashimono.core.io.bounded import read_bounded
-from sashimono.core.io.folder_pin import Folder, folder_of, verify_pinned
+from sashimono.core.io.folder_pin import (
+    Folder,
+    LeftInShelterError,
+    folder_of,
+    mark_of,
+    verify_pinned,
+)
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     LINKED_COPY,
@@ -82,22 +88,38 @@ class PlacedCopy(NamedTuple):
     mark: tuple[int, int, int, int]
 
 
-def _remember_placed(copy: Path, made: list[PlacedCopy] | None) -> None:
-    """新しく置いた写し ``copy`` を、置いたフォルダの手で見た身元と一緒に ``made`` へ覚える
+def _remember_placed(
+    copy: Path,
+    written: os.stat_result,
+    made: list[PlacedCopy] | None,
+    folder: tuple[int, int] | None,
+) -> None:
+    """新しく置いた写し ``copy`` を、書いた手の身元 ``written`` と置いたフォルダの身元と一緒に
+    ``made`` へ覚える
 
-    見られなければ覚えない（取り消す時に同じ物かを照らせない物は消さない）
+    印は書いた手の ``fstat``（:func:`~sashimono.core.io.atomic.copy_atomic` が返す物）から取る
+    置いた後に名前で引き直すと、その間に同じ名前を替えられた時に替えた物（人の写し）の印を覚え、
+    取り消す時にそれを消す（#662） フォルダの身元は、置く所で照らした ``folder`` があればそれを
+    使い、無ければ開いて見る 見られなければ覚えない（取り消す時に照らせない物は消さない）
     """
     if made is None:
         return
-    try:
-        with folder_of(copy.parent) as held:
-            found = held.stat(copy.name)
-            made.append(PlacedCopy(copy, held.identity(), found.mark()))
-    except OSError:
-        return
+    if folder is None:
+        try:
+            with folder_of(copy.parent) as held:
+                folder = held.identity()
+        except OSError:
+            return
+    made.append(PlacedCopy(copy, folder, mark_of(written)))
 
 
-def withdraw_copies(made: list[PlacedCopy]) -> list[Path]:
+def withdraw_copies(
+    made: list[PlacedCopy],
+    left: list[Path] | None = None,
+    leftovers: list[Path] | None = None,
+    occupied: list[Path] | None = None,
+    failures: list[tuple[Path, str]] | None = None,
+) -> list[Path]:
     """この保存で新しく作った写し（``made``）を取り消す 消した物を返す
 
     本体の確かめ（許した後に書く先やフォルダが替わった）で保存を断った時に呼ぶ 断った保存の写しを
@@ -105,6 +127,18 @@ def withdraw_copies(made: list[PlacedCopy]) -> list[Path]:
     CodeRabbit の講評 前は同じ断り方で写しを作らなかった） 置いたフォルダと写しの身元が覚えた
     ままの物だけを、そのフォルダの手から消す 替わっていれば人の物かもしれないので触らない
     消せなかった物は残す（呼ぶ側が今ある物を知らせる）
+    照らした後に名前が替わり、替わった物を元の名前へ戻せずに仮のフォルダへ残した時は、残した
+    場所を ``left`` へ足す 呼ぶ側は断りの文に添える 元の名前に今ある物は写しではないので、
+    写しとして案内しない（#667 の CodeRabbit の指摘）
+    前に照らして消す途中で落ちて残った仮のフォルダ（:meth:`Folder.find_leftovers`）の場所は
+    ``leftovers`` へ分けて足す ``left`` に混ぜると、今回の写しを消せずに元の名前へ残した時も
+    呼ぶ側が写しの案内を抑え、今ある写しの場所が知らされない（2 回目の講評）
+    照らすと写しと違う物が元の名前にあった時（照らす前に替わっていたか、照らした後に替わって
+    Linux と macOS で元の名前へ戻した）は、消さずにその名前を ``occupied`` へ足す 呼ぶ側は
+    その名前の物を前の版で開ける写しとして案内しない 消した写しの名前（返す物）も同じ Windows
+    では照らした後に改名された写しを開いた手で消し、元の名前には別の物が残りうる（3 回目の講評）
+    入出力の失敗で取り消せなかった写しは、名前と訳を ``failures`` へ足す 呼ぶ側は写しの案内に
+    訳を添える 黙ると、何を直せば取り消せるのか分からない（4 回目の講評）
     """
     gone: list[Path] = []
     for placed in made:
@@ -112,11 +146,25 @@ def withdraw_copies(made: list[PlacedCopy]) -> list[Path]:
             with folder_of(placed.path.parent, steady=True) as held:
                 if held.identity() != placed.folder:
                     continue
-                found = held.stat(placed.path.name)
-                if found.mark() != placed.mark:
+                # 前に照らして消す途中で落ちて残った物があれば、場所を断りの文へ渡す（#667）
+                if leftovers is not None:
+                    found = held.find_leftovers()
+                    leftovers.extend(path for path in found if path not in leftovers)
+                # 照らすのと消すのは 1 つの手で行う 照らしてから名前で消すと、その間に同じ名前へ
+                # 替えられた別の物（人の写し）を消す（#662）
+                if not held.remove_verified(placed.path.name, placed.mark):
+                    if occupied is not None:
+                        occupied.append(placed.path)
                     continue
-                held.unlink(placed.path.name)
-        except OSError:
+        except LeftInShelterError as exc:
+            if left is not None:
+                left.append(Path(exc.filename))
+            continue
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            if failures is not None:
+                failures.append((placed.path, exc.strerror or str(exc)))
             continue
         gone.append(placed.path)
     return gone
@@ -170,8 +218,8 @@ def place_pre_upgrade_copy(
     )
     if same is not None:
         return same
-    placed = _place_new_copy(snapshot, path, copy, fits, origin, folder)
-    _remember_placed(placed, made)
+    placed, written = _place_new_copy(snapshot, path, copy, fits, origin, folder)
+    _remember_placed(placed, written, made, folder)
     return placed
 
 
@@ -182,15 +230,18 @@ def _place_new_copy(
     fits: bool,
     origin: CopiedOut,
     folder: tuple[int, int] | None,
-) -> Path:
-    """使い回せる写しが無い時に、写しを新しく置く（:func:`place_pre_upgrade_copy` の後半）"""
+) -> tuple[Path, os.stat_result]:
+    """使い回せる写しが無い時に、写しを新しく置く（:func:`place_pre_upgrade_copy` の後半）
+
+    置いた場所と書いた手の身元（:func:`_remember_placed` が印に使う）を返す
+    """
     if not fits:
-        return copy_beside(snapshot, path, origin=origin, durable=True, folder=folder)
+        return copy_beside_written(snapshot, path, origin=origin, durable=True, folder=folder)
     # 権限は使い捨ての写し（持ち主の読み書きを足した物）ではなく、元の作品の物を改めて付ける
     # 付けないと、作品の隣に残る写しの権限が作品と食い違い、作品では断っていた書き換えを
     # 写しでは許す（#639）
     try:
-        copy_atomic(
+        written = copy_atomic(
             snapshot,
             copy,
             durable=True,
@@ -202,13 +253,13 @@ def _place_new_copy(
         raise
     except TargetChangedError:
         # 前の写しがある 上書きせず、新しい名前で置く
-        return copy_beside(snapshot, path, origin=origin, durable=True, folder=folder)
+        return copy_beside_written(snapshot, path, origin=origin, durable=True, folder=folder)
     except OSError as exc:
         # 上限が 255 より短いファイルシステムでも同じに、短くできる別名へ切り替える
         if not name_too_long(exc):
             raise
-        return copy_beside(snapshot, path, origin=origin, durable=True, folder=folder)
-    return copy
+        return copy_beside_written(snapshot, path, origin=origin, durable=True, folder=folder)
+    return copy, written
 
 
 def place_read_copy(

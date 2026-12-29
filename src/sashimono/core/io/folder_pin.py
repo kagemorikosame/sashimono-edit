@@ -27,26 +27,35 @@ Qt を使わない AI の道具（``ai/safety.py``）と書き出しの片付け
 from __future__ import annotations
 
 import contextlib
+import errno
+import logging
 import os
+import re
 import sys
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
 from sashimono import native
+from sashimono.core.i18n import tr
 
 __all__ = [
     "Folder",
     "FolderSwappedError",
+    "LeftInShelterError",
     "NameStatus",
     "PinnedFolder",
     "Placed",
     "folder_of",
+    "in_shelter",
     "is_pinned",
+    "mark_of",
     "owner_only_access",
     "pin_folder",
+    "place_text",
     "verify_pinned",
 ]
 
@@ -90,9 +99,78 @@ def owner_only_access() -> bytes:
 #: （:meth:`Folder.place_inherited`） アプリは立てない
 STOP_BEFORE_PLACING = False
 
+#: 試験が、照らしてから消すまでの間に名前を替える競りを作るための口
+#: （:meth:`Folder.remove_verified`） 段の名前（``"checked"`` は照らし終えて手を下す直前
+#: ``"rechecking"`` は Linux と macOS で 1 度目に照らした後・移す前にもう 1 度見る前
+#: ``"sheltered"`` は仮のフォルダへ移した後）を受け取る 外からは決まった順で割り込めない
+#: ので、試験はここで替える アプリは入れない
+BETWEEN_CHECK_AND_REMOVE: Callable[[str], object] | None = None
+
+#: 照らして消す所（:meth:`Folder.remove_verified` Linux と macOS）が作る仮のフォルダの名前の形
+#: 印は Rust の側（``native/src/safe_io.rs`` の ``remove_verified``）が 16 進の数字で作る
+#: 空のフォルダを消す所（:meth:`Folder.remove_empty` Linux と macOS）が照らす間に移す名前
+#: （``.emptied``）も拾う 空でなかった時に元へ戻せないとその名前のまま残り、拾わないと中身の
+#: ある物が知らされないまま隠れる（#667 の CodeRabbit の 2 回目の講評）
+_WITHDRAWING = re.compile(r"\.sashimono-[0-9a-f]+\.(?:withdrawing|emptied)")
+
+#: 仮のフォルダを、落ちて残った物と見なすまでの時間（秒） 移してから消すか戻すまでは一瞬だが、
+#: ほかの窓やプロセスが今まさに使っている物を知らせないよう十分に取る 知らせるだけで消さない
+#: ので、見誤っても害は無い
+WITHDRAWING_STALE_SECONDS = 10 * 60
+
+
+def in_shelter(path: Path) -> bool:
+    """``path`` が照らして消す途中で残った仮のフォルダか、その中の物か
+
+    :meth:`Folder.find_leftovers` が返す場所と、:class:`LeftInShelterError` の場所を、消せ
+    なかった普通の控えと見分けて知らせるのに使う
+    """
+    return any(_WITHDRAWING.fullmatch(part) for part in (path.name, path.parent.name))
+
+
+def place_text(path: Path) -> str:
+    """残した場所 ``path`` を知らせる文字 場所が分からない（相対の道）時はそう書く
+
+    照らして消す所は、処理の間に親のフォルダを改名され今の場所も取れない時、仮のフォルダの
+    中の道筋（相対の道）だけを返す（:meth:`Folder.remove_verified`） 前の道へつなげると、
+    何も無い場所を知らせる 残したフォルダとファイルの名前を出して、探す手掛かりにする
+    """
+    if path.is_absolute():
+        return str(path)
+    if path.parent == Path():
+        # 仮のフォルダその物（:meth:`Folder.find_leftovers`）
+        return tr("{name}（親のフォルダが動いたので場所が分からない）", name=path.name)
+    return tr(
+        "{folder} の中の {name}（親のフォルダが動いたので場所が分からない）",
+        folder=path.parent.name,
+        name=path.name,
+    )
+
+
+_log = logging.getLogger(__name__)
+
 
 class FolderSwappedError(OSError):
     """持っているフォルダと、その場所の今のフォルダが違う（差し替えられた）"""
+
+
+class LeftInShelterError(OSError):
+    """照らした後に替わった物を元の名前へ戻せず、仮のフォルダに残した（``filename`` が場所）
+
+    消してはいない 人が見て元の名前へ戻すかを決められるよう、呼ぶ側は場所を知らせる
+    """
+
+
+def mark_of(status: os.stat_result) -> tuple[int, int, int, int]:
+    """開いた手の ``os.fstat`` から、:meth:`NameStatus.mark` と同じ印を作る
+
+    触った時刻は :func:`sashimono.native.safe_io_stat` と同じ物差し（Linux と macOS は属性を
+    変えた時刻 Windows は作った時刻） 物差しが違うと、同じ物でも違うと見て消せない
+    """
+    # 条件式で分けると mypy が OS の分かれ道と見ず、ほかの OS で無い欄と読んで落ちる
+    if sys.platform == "win32":
+        return (status.st_dev, status.st_ino, status.st_size, status.st_birthtime_ns)
+    return (status.st_dev, status.st_ino, status.st_size, status.st_ctime_ns)
 
 
 class NameStatus(NamedTuple):
@@ -257,6 +335,88 @@ class Folder:
     def unlink(self, name: str) -> None:
         """``name`` を消す 無ければ ``FileNotFoundError``"""
         native.safe_io_unlink(self._handle, str(self.path), name)
+
+    def find_leftovers(self) -> list[Path]:
+        """照らして消す途中で落ちて残った仮のフォルダ（:meth:`remove_verified`）のうち、中に物が
+        ある物の場所を返す 何も消さない
+
+        移してから消すか戻すまでの間に落ちると、仮のフォルダに物が残る 残るのはほぼ必ず消す
+        つもりだった自分の控えや写しで、人の物が入るのは落ちるのと同時に名前が替わった時だけ
+        どちらも消さずに、次に同じフォルダで消す時に場所を知らせる（呼ぶ側が知らせる）
+        消さないのは、アプリが作った物かを確かめる永続の記録を持つと、記録を消す所・信じる所に
+        新しい競りが増え、許していない物を消す道まで出来るため（#667 の 3〜5 回目の講評）
+        名前の形（:data:`_WITHDRAWING`）が合い、リンクでないフォルダで、十分に古い物
+        （:data:`WITHDRAWING_STALE_SECONDS`）だけを見る 開けない物は中を確かめられないので知らせる
+        並べられなければ空を返す（消す所そのものは続ける）
+        中は持っている手から開いて見て、場所はその手の今の場所を返す（:meth:`remove_verified` と
+        同じ形 分からなければ相対の道で、知らせる所が :func:`place_text` で書く） 名前の道
+        ``self.path`` で開き直すと、親を改名された後は何も無い所を見て、残りを知らせから落とす
+        （#667 の 9 回目の講評）
+        """
+        try:
+            names = self.names()
+        except OSError:
+            return []
+        limit = time.time_ns() - WITHDRAWING_STALE_SECONDS * 1_000_000_000
+        left: list[Path] = []
+        for name in names:
+            if _WITHDRAWING.fullmatch(name) is None:
+                continue
+            try:
+                found = self.stat(name)
+            except OSError:
+                continue
+            if found.regular or found.link or found.mtime_ns >= limit:
+                continue
+            try:
+                filled, now = native.safe_io_look_inside(self._handle, str(self.path), name)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                # 開けない物は中を確かめられないので知らせる 場所は手が今も名前の道にある時だけ
+                # その道で書く
+                filled, now = True, str(self.path / name) if self._still_here() else None
+            if filled:
+                place = Path(now) if now is not None else Path(name)
+                _log.warning("照らして消す途中で残った物を %s に残しています", place)
+                left.append(place)
+        return left
+
+    def _still_here(self) -> bool:
+        """持っている手が、今も名前の道 ``self.path`` にあるか"""
+        try:
+            self.verify()
+        except OSError:
+            return False
+        return True
+
+    def remove_verified(self, name: str, mark: tuple[int, int, int, int]) -> bool:
+        """普通のファイル ``name`` を、印（:meth:`NameStatus.mark`）が ``mark`` の時だけ消す
+
+        消せたら真 違う物なら消さずに偽 無ければ ``FileNotFoundError`` 名前で照らしてから名前で
+        消すと、その間に同じ名前へ替えられた別の物（人の写しや新しい控え）を消す（#662）
+        照らすのも消すのも 1 つの手で行う（:func:`sashimono.native.safe_io_remove_verified`
+        Windows は開いた手に消す印を付け、Linux と macOS は自分だけの仮のフォルダへ移してから
+        照らす） 照らした後に替わった物を元の名前へ戻せなければ、消さずに仮のフォルダに残し、
+        その場所を載せて :class:`LeftInShelterError` を上げる
+        """
+        removed, left = native.safe_io_remove_verified(
+            self._handle, str(self.path), name, mark, BETWEEN_CHECK_AND_REMOVE
+        )
+        if left is not None:
+            # 分かれば今の絶対の道が返る（処理の間に親を改名されても実物を指す） 分からなければ
+            # 仮のフォルダの中の道筋（相対の道）が返る 前の道 ``self.path`` へはつながない
+            # つなげると、親を改名された後は何も無い場所を知らせる（#667 の 8 回目の講評）
+            # 相対の道のまま渡し、知らせる所が :func:`place_text` で「場所が分からない」と書く
+            place = Path(left)
+            _log.warning("照らした後に替わった物を元の名前へ戻せず、%s に残しました", place)
+            raise LeftInShelterError(
+                errno.EEXIST,
+                # 元の場所は名前だけで書く 親を改名された後は ``self.path`` が古い道になる
+                f"照らした後に {name} が替わり、元の名前へ戻せなかったので残しました",
+                str(place),
+            )
+        return removed
 
     def remove_empty(self, name: str, identity: tuple[int, int]) -> bool:
         """中の空のフォルダ ``name`` を、身元（:meth:`identity` と同じ形）が ``identity`` なら消す
