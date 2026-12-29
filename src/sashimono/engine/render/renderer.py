@@ -58,7 +58,13 @@ from sashimono.core.timebase import FrameRate, seconds_to_frame
 from sashimono.effects.definition import registry
 from sashimono.effects.easing import ease
 from sashimono.effects.retouch import OFFSCREEN_KIND
-from sashimono.effects.scenery import at_full_light, is_drawing, is_light, is_scenery, with_scenery
+from sashimono.effects.scenery import (
+    at_full_opacity,
+    is_drawing,
+    is_light,
+    is_scenery,
+    with_scenery,
+)
 from sashimono.effects.sources import CAMERA, PREVIOUS_OBJECT, PROPS_KIND
 from sashimono.effects.space import CAMERA_OPTION, MATERIAL
 from sashimono.engine.audio_shapes import spectrum_window
@@ -2037,6 +2043,7 @@ class FrameRenderer:
         """
         drawings = tuple(effect for effect in gpu_effects if is_drawing(effect))
         rest = tuple(effect for effect in gpu_effects if not is_drawing(effect))
+        # 光の中へ移した不透明度は戻さない この後は絵として渡るので、ここでしか掛けられない
         bare = _as_normal(clip, effects=drawings, opacity=AnimatedValue(1.0))
         layer = self._layer("scenery_scripted", depth)
         outer = self._compositor
@@ -2378,7 +2385,7 @@ class FrameRenderer:
         板の無いカメラより下の絵だけ）になる（#650 の承認の講評）
         """
         layer = self._layer("below", depth)
-        shape = replace(clip, opacity=AnimatedValue(1.0))
+        shape = at_full_opacity(clip)
         outer_role, outer_seen = self._seen_role, self._framebuffer_seen.get(depth)
         self._seen_role = "framebuffer_seen_shape"
         try:
@@ -2757,9 +2764,8 @@ class FrameRenderer:
             return
         effects, solid = picture
         shown = replace(
-            camera,
+            at_full_opacity(camera),
             effects=effects,
-            opacity=AnimatedValue(1.0),
             timeline_start=solid.timeline_start,
             duration=solid.duration,
         )
@@ -2952,7 +2958,7 @@ class FrameRenderer:
                     partial(
                         self._draw_camera,
                         target,
-                        _as_normal(camera_clip, opacity=AnimatedValue(1.0)),
+                        _as_normal(at_full_opacity(camera_clip)),
                         [_Shot(target, rest, (), None)],
                         frame,
                         rate,
@@ -3371,8 +3377,7 @@ class FrameRenderer:
         if not before:
             return
         below_track, below_clip = before[-1]
-        # 光の不透明度は描くエフェクトの中にある 残すと、光の写しだけが薄くなる
-        below_clip = at_full_light(below_clip)
+        below_clip = at_full_opacity(below_clip)
         picture = _as_normal(
             below_clip,
             effects=tuple(
@@ -3380,7 +3385,6 @@ class FrameRenderer:
                 for effect in below_clip.effects
                 if not (effect.fixed and effect.kind in PICTURE_FIXED)
             ),
-            opacity=AnimatedValue(1.0),
         )
         # 直前オブジェクトを重ねたときは下の写しをさらに写す 段ごとに合成先を分けないと、
         # 写している最中の絵へ下の写しを描き込んでしまう

@@ -11,7 +11,7 @@ AviUtl のオブジェクトは「中身 1 つ + フィルタの列」ででき�
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from fractions import Fraction
@@ -99,6 +99,7 @@ from sashimono.effects.scenery import (
     SNOW,
     VIGNETTE,
     WATER,
+    is_light,
 )
 from sashimono.effects.sources import (
     CAMERA,
@@ -1525,13 +1526,48 @@ def map_objects(
         # 非表示のレイヤーの物は効かない 写せない所は、表示へ戻す時のために数えておく
         if control is not None and obj.layer not in hidden:
             controls.append(control)
-    return with_sound_controls(
-        mapped,
-        controls,
-        log,
-        fps=float(rate.fps),
-        off_target=frozenset((obj.layer, obj.start) for obj in objects if not obj.group_target),
-    )
+    off_target = frozenset((obj.layer, obj.start) for obj in objects if not obj.group_target)
+    _note_blurred_lights(mapped, log, hidden, off_target)
+    return with_sound_controls(mapped, controls, log, fps=float(rate.fps), off_target=off_target)
+
+
+def _note_blurred_lights(
+    mapped: Sequence[MappedObject],
+    log: CompatibilityReport,
+    hidden: frozenset[int],
+    off_target: frozenset[tuple[int, int]],
+) -> None:
+    """グループ制御に積んだ モーションブラー が掛かる光を記録する
+
+    描く側はグループに積んだ効果を光に当てない（``engine/render/groups.py``） AviUtl2 でも
+    ほかの効果は効かないが、これだけは直に積んだ時と同じだけ光を明るくした（#595 の
+    ``fad_by_group_motion_*``） 光を 1 つずつ写す所からはグループが見えないので、ここで数える
+    """
+    groups = [
+        item
+        for item in mapped
+        if item.clip.is_group
+        and item.layer not in hidden
+        and any(effect.enabled and effect.kind == "motion_blur" for effect in item.clip.effects)
+    ]
+    if not groups:
+        return
+    for item in mapped:
+        clip = item.clip
+        if not is_light(clip) or (item.layer, clip.timeline_start) in off_target:
+            continue
+        for group in groups:
+            assert group.clip.source is not None
+            reach = group.clip.source.params.get(GROUP_LAYERS)
+            if (
+                isinstance(reach, int)
+                and group.layer < item.layer
+                and (reach == 0 or item.layer - group.layer <= reach)
+                and group.clip.timeline_start < clip.timeline_end
+                and clip.timeline_start < group.clip.timeline_end
+            ):
+                log.note_missing(f"{item.kind}に掛かるグループ制御のモーションブラー")
+                break
 
 
 def _bends(control: SoundControl | None) -> bool:
@@ -1863,7 +1899,8 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
         # 拡大率・ぼかし・単色化・震える など 18 種を積んでも絵は同じだった（#595 の
         # fad_by_*） 切って残すと、同じ絵のまま、積んであった物も見える
         if any(effect.enabled and effect.kind == "motion_blur" for effect in effects):
-            # これだけは光を重ね描きして明るくした 重ねる数はコマと共に増え、決まりが分からない
+            # これだけは光を重ね描きして明るくした（頭のコマは弱く、次のコマから一定）
+            # 重ね方の決まりが分からない
             log.note_missing(f"{content.name}に積んだモーションブラー")
         effects = [replace(effect, enabled=False) for effect in effects]
 

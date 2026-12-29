@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -106,6 +107,35 @@ def _heard(*objects: tuple[int, tuple[int, int], tuple[str, ...]], **more: float
 
 
 FULL = (0, 29)
+
+
+class TestBlurredLights:
+    """グループ制御に積んだ モーションブラー と光（#595 の ``fad_by_group_motion_*``）"""
+
+    BLUR = "モーションブラー\n間隔=1.00\n分解能=10"
+    LIGHT = ("フレア", "標準描画")
+
+    def _noted(self, *objects: Any, off: tuple[int, ...] = (), hidden: int = -1) -> bool:
+        _, missing = _items(parse_aup2(_text(*objects, off=off)), frozenset({hidden}))
+        return any("グループ制御のモーションブラー" in line for line in missing)
+
+    def test_the_brighter_light_is_reported(self) -> None:
+        """AviUtl2 では光が 2 倍近く明るくなる 黙って読むと、暗くなった理由が分からない"""
+        group = (0, FULL, ("グループ制御\n対象レイヤー数=1", self.BLUR))
+        for name in ("フレア", "レンズフレア"):
+            assert self._noted(group, (1, FULL, (name, "標準描画")))
+
+    def test_what_is_not_changed_is_not_reported(self) -> None:
+        """届かない光やふつうの絵まで数えると、同じ絵が出ているのに直せない物として出る"""
+        group = (0, FULL, ("グループ制御\n対象レイヤー数=1", self.BLUR))
+        assert not self._noted(group, (1, FULL, ("図形", "標準描画")))
+        assert not self._noted(group, (2, FULL, self.LIGHT))
+        assert not self._noted(group, (1, (60, 89), self.LIGHT))
+        assert not self._noted(group, (1, FULL, self.LIGHT), off=(1,))
+        plain = (0, FULL, ("グループ制御\n対象レイヤー数=1", "ぼかし\n範囲=5"))
+        assert not self._noted(plain, (1, FULL, self.LIGHT))
+        layer = _items(parse_aup2(_text(group)))[0][0].layer
+        assert not self._noted(group, (1, FULL, self.LIGHT), hidden=layer)
 
 
 class TestSoundGroup:

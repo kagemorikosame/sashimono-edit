@@ -7,10 +7,12 @@
 
 from __future__ import annotations
 
+import ast
 import logging
 import math
 from collections.abc import Iterator
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, ClassVar
 
 import numpy as np
@@ -18,6 +20,8 @@ import pytest
 
 from sashimono.core.io import project_from_dict, project_to_dict
 from sashimono.core.model import (
+    GROUP_KIND,
+    GROUP_LAYERS,
     AnimatedValue,
     Clip,
     Effect,
@@ -49,9 +53,16 @@ from sashimono.effects.scenery import (
     rain_passes,
     with_scenery,
 )
-from sashimono.effects.sources import FILTER, PREVIOUS_OBJECT, SourceDefinition, source_registry
+from sashimono.effects.sources import (
+    FILTER,
+    PREVIOUS_OBJECT,
+    TRANSITION,
+    SourceDefinition,
+    source_registry,
+)
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
+from sashimono.engine.render import renderer as renderer_module
 
 SETTINGS = ProjectSettings(width=192, height=108, frame_rate=FrameRate(60))
 WIDE = ProjectSettings(width=960, height=540, frame_rate=FrameRate(60))
@@ -928,6 +939,43 @@ class TestMeasuredLights:
         )
         assert gone[180, 320, 0] == 255.0
         assert gone[180, 380, 0] > 0.5 * full[180, 380, 0] > 10.0
+
+    def test_a_faded_light_still_cuts_the_clip_above(self, gl_context: OffscreenGLContext) -> None:
+        """切り抜く形は、下の絵の薄さを受けない 受けると、下の光を消しただけで上のクリップまで
+        消える 止めた値・キーで動く値・場面転換の中のどれでも同じ"""
+        flare = _clip(FLARE.create(manner="aviutl", blink=0.0, size=300.0))
+        above = replace(_clip(_grey(0.5)), clip_to_below=True)
+        moving = AnimatedValue(1.0, (Keyframe(0, 1.0), Keyframe(60, 0.0)))
+        group = Clip(
+            timeline_start=0,
+            duration=120,
+            source=GeneratedSource(kind=GROUP_KIND, params={GROUP_LAYERS: 0}),
+            opacity=AnimatedValue(0.0),
+        )
+        change = Clip(timeline_start=30, duration=60, source=TRANSITION.create())
+        shown = []
+        for opacity in (AnimatedValue(0.0), moving):
+            for clips in ((), (group,), (change,)):
+                faded = replace(flare, opacity=opacity)
+                order = (faded, above, *clips) if clips == (change,) else (*clips, faded, above)
+                (picture,) = _render(_project(*order, settings=SMALL), gl_context, 60)
+                shown.append(float(picture[180, 320, 0]))
+        # グループ制御の不透明度は、切り抜かれた上のクリップにも掛かる（受け持つ物なので）
+        assert shown[1] == shown[4] == 0.0
+        assert [shown[at] for at in (0, 2, 3, 5)] == pytest.approx([128.0] * 4, abs=2.0)
+
+    def test_every_full_opacity_copy_goes_through_one_helper(self) -> None:
+        """不透明度を戻した写しを自分で作ると、光の中へ移した分が残る（切り抜きの形と
+        直前オブジェクトの写しが、下の光と一緒に消えた）"""
+        source = Path(renderer_module.__file__).read_text(encoding="utf-8")
+        owners = [
+            node.name
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.FunctionDef)
+            and "opacity=AnimatedValue(1.0)" in (ast.get_source_segment(source, node) or "")
+        ]
+        # 光を先に 1 枚描く所（光の中の分は、ここで 1 度だけ掛ける）と、カメラを新しく作る所
+        assert owners == ["_lone_camera", "_draw_scripted_scenery"]
 
     def test_effects_of_a_group_do_not_reach_the_light(self) -> None:
         """AviUtl2 の光は、グループ制御の置き方だけを受ける 色まで変えると別の絵になる"""

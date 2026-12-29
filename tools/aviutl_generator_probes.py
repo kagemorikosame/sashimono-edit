@@ -1151,6 +1151,7 @@ def faded_light_probes() -> tuple[Probe, ...]:
     groups = {
         "clear": [generator("グループ制御"), clear],
         "mono": [generator("グループ制御"), DEFAULTS["単色化"]],
+        "motion": [generator("グループ制御"), more["モーションブラー"]],
         "moved": [generator("グループ制御", X="300.00")],
         "small": [generator("グループ制御", 拡大率="50.000")],
         "turned": [generator("グループ制御", Z軸回転="30.00")],

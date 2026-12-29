@@ -1692,10 +1692,15 @@ def is_light(clip: Clip) -> bool:
     return _FLARE_MANNER.coerce(source.params.get("manner")) == "aviutl"
 
 
-def at_full_light(clip: Clip) -> Clip:
-    """``with_scenery`` が光へ移した不透明度を外したクリップ（直前オブジェクトの写しに使う）"""
+def at_full_opacity(clip: Clip) -> Clip:
+    """不透明度を 1 に戻した写し 描くための写しで不透明度を外す所はどこもこれを使う
+
+    ``with_scenery`` は光の不透明度を描くエフェクトの中へ移す ``Clip.opacity`` だけを戻すと、光では
+    薄さが残り、切り抜きの形や直前オブジェクトの写しが光と一緒に消える
+    """
     return replace(
         clip,
+        opacity=AnimatedValue(1.0),
         effects=tuple(
             replace(e, params={**e.params, LIGHT_OPACITY: AnimatedValue(1.0)})
             if is_drawing(e) and LIGHT_OPACITY in e.params
