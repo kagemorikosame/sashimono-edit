@@ -71,6 +71,13 @@ _SHAKE_PACE = 1.5
 #: （1e-160 ほど）は長さが 0 か粗い値になり、それで割ると向きが崩れるか 0 で割って落ちる
 #: 単精度へ丸めた位置の差は 0 でなければ 1e-45 より長いので、描けるコマの向きは変わらない
 _VANISHING = 1e-60
+#: 回した上が、カメラの前とこれより近い（右の長さと前の長さの比）時は平行と見る
+#: 回した上には丸めの誤差が乗るので、平行でも右が 1e-16 ほど残る それで右を決めると、誤差の
+#: 向きがそのまま画面の向きになり、組が直角でなくなる（PR #673 の CodeRabbit の指摘 0.36 ずれた）
+#: 右が前から外れる大きさは 1e-16 をこの値で割った 1e-10 ほどに収まる 位置は単精度へ丸める
+#: （割合で 6e-8）ので、これより小さなずれは回した後では見分けられない 1000 先の 0.01 画素の
+#: ずれ（割合で 1e-5）は平行と見ない
+_LEANING = 1e-6
 
 #: 変形（固定の配置）のエフェクトの種類
 _TRANSFORM = "transform"
@@ -125,7 +132,7 @@ class CameraView:
             return False
         dx, dy, dz = (float(value) for value in self._aim())
         aim = (dx, dy, dz)
-        return any(aim) and not any(_cross(aim, self.up))
+        return any(aim) and _parallel(_length(_cross(aim, self.up)), _length(aim), self.up)
 
     def _aim(self) -> np.ndarray:
         """カメラから目標への向き（長さはそのまま）
@@ -200,17 +207,18 @@ class CameraView:
         # ずらすと、印がずらした向きに合わせて回った（#664 の o01〜o06 o09） 選び直すと、
         # 真上の近くで向きが 90 度ずれる 標準は今までどおり真上の手前から選び直す
         near = (
-            float(np.linalg.norm(right)) < _VANISHING
+            _parallel(float(np.linalg.norm(right)), 1.0, self.up)
             if self.manner == "aviutl2"
             else abs(float(np.dot(forward, up))) > 0.999999
         )
         if near:
             up = np.array([0.0, 0.0, 1.0])
             right = np.cross(forward, up)
-            if float(np.linalg.norm(right)) < _VANISHING:
+            if float(np.linalg.norm(right)) < _LEANING:
                 # 奥を向いていて、上も奥か手前を向いている 目標中心回転で上が倒れた後に、
                 # カメラが目標へ重なると起きる（PR #673 の CodeRabbit の指摘） 奥のままだと
-                # 右の長さが 0 になり、組が数でなくなる
+                # 右の長さが 0 になり、組が数でなくなる 標準はここへ真上と真下でしか来ないので、
+                # 奥とは平行にならない
                 right = np.cross(forward, np.array([1.0, 0.0, 0.0]))
         right /= float(np.linalg.norm(right))
         down = np.cross(forward, right)
@@ -349,6 +357,18 @@ def _length(vector: Sequence[float]) -> float:
     return math.sqrt(sum(value * value for value in vector))
 
 
+def _parallel(side: float, ahead: float, up: Sequence[float]) -> bool:
+    """カメラの前と上が平行で、右が決まらないか ``side`` は 2 つの外積の長さ ``ahead`` は前の長さ
+
+    上が元のまま（:data:`_UP`）なら外積に丸めが入らず、どれほど小さくても本物のずれ AviUtl2 は
+    割合で 1e-15 のずれでもその向きに描いた（#664 の r4 の 3 コマ）ので、長さ 0 だけを平行と見る
+    回した上は丸めの誤差が乗るので、割合（:data:`_LEANING`）で見る
+    """
+    if tuple(up) == _UP:
+        return side < _VANISHING
+    return side < _LEANING * ahead
+
+
 def _turned(
     vector: Sequence[float], axis: Sequence[float], degrees: float
 ) -> tuple[float, float, float]:
@@ -385,7 +405,7 @@ def _orbit_aviutl2(view: CameraView, params: Mapping[str, ParamValue], frame: in
     placed: tuple[float, ...] = tuple(value * (grown / length) for value in offset)
     up = view.up
     right = _cross([-value for value in placed], up)
-    if _length(right) >= _VANISHING:
+    if not _parallel(_length(right), abs(grown), up):
         # 真上と真下のカメラは右が決まらず、垂直に回しても動かなかった（above_v30 など）
         vertical = _number(params, "vertical", frame, 0.0)
         # 右の軸の周りに正で回すと下へ行くので、上へ回すには返す

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Mapping
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -318,8 +319,9 @@ def test_the_dolly_zoom_after_a_shake_keeps_the_shaken_target() -> None:
 
 
 def _is_a_frame(basis: np.ndarray) -> bool:
-    """3 本がどれも長さ 1 で、互いに直角か（数でない値があれば偽）"""
-    return bool(np.allclose(basis @ basis.T, np.eye(3), atol=1e-6))
+    """3 本がどれも長さ 1 で互いに直角、右・下・前がいつも同じ巻きか（数でない値があれば偽）"""
+    square = bool(np.abs(basis @ basis.T - np.eye(3)).max() < 1e-9)
+    return square and float(np.dot(np.cross(basis[0], basis[1]), basis[2])) > 0.0
 
 
 def test_landing_on_the_target_with_the_up_side_ahead_keeps_the_frame() -> None:
@@ -388,3 +390,67 @@ def test_places_past_the_range_still_give_numbers(manner: str) -> None:
     shake = _effect(SHAKE, amplitude=100.0, angle=180.0, interval=0.0)
     for effects in ((), (orbit,), (shake, orbit), (orbit, shake, orbit)):
         assert np.isfinite(_view(0, *effects, manner=manner, fields=far).basis()).all()
+
+
+def test_a_turned_up_side_along_the_view_keeps_the_frame_square() -> None:
+    # PR #673 の CodeRabbit の指摘の値 壊れると、回した上に手ぶれの向きが重なった 1 コマだけ、
+    # 丸めの誤差で決まった右を使い、直角でない組で絵が歪む
+    orbit = _effect(ORBIT, horizontal=0.0, vertical=53.13010235415598, distance=0.0)
+    shake = _effect(SHAKE, amplitude=100.0, angle=0.0, interval=0.0, seed=2902.0)
+    views = [
+        _view(frame, orbit, shake, pos_x=60.0, pos_y=0.0, pos_z=80.0) for frame in range(40, 53)
+    ]
+    assert views[6].target == (24.0, -95.0, 32.0)
+    assert all(_is_a_frame(view.basis()) for view in views)
+    # 前と上が平行なら、真上のカメラと同じく何も描かない 誤差の向きしだいにすると OS で変わる
+    assert [view.blind for view in views] == [index == 6 for index in range(13)]
+
+
+_LEANS = [
+    digit * 10.0**power * sign
+    for power in range(-18, -1)
+    for digit in (1.0, 2.0, 5.0)
+    for sign in (1.0, -1.0)
+]
+
+
+@pytest.mark.parametrize("size", [1.0, 25.0, 1000.0, 1e5])
+def test_a_nearly_parallel_up_side_keeps_the_frame_square(size: float) -> None:
+    # 上と前のずれを 1e-18 から 0.05 まで細かく刻む 壊れると、どこかの幅で組が直角でなくなる
+    pick = random.Random(203)
+    for lean in _LEANS:
+        for _ in range(12):
+            up = np.array([pick.gauss(0.0, 1.0) for _ in range(3)])
+            up /= np.linalg.norm(up)
+            aside = np.cross(up, [pick.gauss(0.0, 1.0) for _ in range(3)])
+            aside /= np.linalg.norm(aside)
+            ahead = (up + aside * lean) * size * pick.choice((1.0, -1.0))
+            view = replace(
+                _view(0, roll=pick.choice((0.0, 30.0))),
+                eye=(0.0, 0.0, 0.0),
+                target=(float(ahead[0]), float(ahead[1]), float(ahead[2])),
+                up=(float(up[0]), float(up[1]), float(up[2])),
+            )
+            assert _is_a_frame(view.basis()), (lean, view)
+            turned = camera3d._orbit_aviutl2(
+                view, _effect(ORBIT, horizontal=20.0, vertical=40.0, distance=0.0).params, 0
+            )
+            assert _is_a_frame(turned.basis()), (lean, view)
+
+
+@pytest.mark.parametrize("lean", [abs(lean) for lean in _LEANS])
+def test_the_smallest_sideways_gap_still_decides_the_untouched_up_side(lean: float) -> None:
+    # 壊れると、真上からわずかにずれたカメラの向きが変わる AviUtl2 は 0.01 画素（#664 の
+    # o01〜o06）でも、割合で 1e-15（r4）でも、ずれた向きに画面の上を合わせて描いた
+    view = _view(0, pos_x=lean * 1000.0, pos_y=1000.0, pos_z=0.0)
+    assert not view.blind
+    assert view.basis()[1] == pytest.approx((1.0, 0.0, 0.0), abs=0.06)
+
+
+def test_a_small_gap_from_a_turned_up_side_is_not_parallel() -> None:
+    # 壊れると、回した上でも 0.01 画素のずれを平行と見て、描く物を消す
+    up = (0.0, 0.0, 1.0)
+    view = replace(_view(0), eye=(0.01, 0.0, -1000.0), target=(0.0, 0.0, 0.0), up=up)
+    assert not view.blind
+    assert _is_a_frame(view.basis())
+    assert abs(view.basis()[1][0]) == pytest.approx(1.0, abs=1e-4)
