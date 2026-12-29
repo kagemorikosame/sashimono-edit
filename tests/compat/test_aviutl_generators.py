@@ -215,10 +215,13 @@ class TestParticleLimits:
         _, report = _particles(rate="10.0,1000.0,直線移動,0", life="10.0")
         assert any("同時に居る粒の数" in line for line in report.missing)
 
-    def test_the_overshoot_of_a_curved_rate_is_counted(self) -> None:
-        """補間移動 は 400,399,0 でも 600F で 440 ほどまで上がる キーの値の 400 x 10 秒で数えると
-        4096 を超えるのを見落とし、省かれる古い粒の記録が出ない"""
+    def test_a_curved_rate_is_counted_on_its_curve(self) -> None:
+        """補間移動 の頻度は曲線の上で数える AviUtl2 の 1 行の補間移動はキーの値の間を出ない（#661）
+        400,399,0 は 400 を超えないので、400 x 10 秒は上限の 4096 に届かず記録も出ない
+        前の近似は 440 ほどまで行き過ぎ、出ない記録を出していた"""
         _, report = _particles(frames="0,1200,2400", rate="400,399,0,補間移動,0", life="10.0")
+        assert not any("同時に居る粒の数" in line for line in report.missing)
+        _, report = _particles(frames="0,1200,2400", rate="420,419,0,補間移動,0", life="10.0")
         assert any("同時に居る粒の数" in line for line in report.missing)
 
     def test_a_very_long_object_is_counted_without_walking_every_frame(self) -> None:
