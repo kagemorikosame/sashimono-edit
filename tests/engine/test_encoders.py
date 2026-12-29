@@ -259,7 +259,8 @@ class TestAmfOptions:
             "quality": "speed",
             "maxrate": "15000000",
         }
-        assert exporter._video_options("libx264", settings) == {"quality": "speed"}
+        # AVX-512 を持つ機械では libx264 に使う命令の指定が足されるので、全体では比べない（#665）
+        assert exporter._video_options("libx264", settings)["quality"] == "speed"
 
 
 class TestExportCandidates:
