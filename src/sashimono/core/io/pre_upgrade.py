@@ -353,7 +353,7 @@ def _copy_target(
     """
     assert approved.identity is not None
     if read.target is None:
-        return copy_out_of_folder(
+        copied = copy_out_of_folder(
             path,
             snapshot,
             identity=approved.identity,
@@ -361,6 +361,8 @@ def _copy_target(
             with_access=with_access,
             into=into,
         )
+        _verify_same_content(path, read, copied)
+        return copied
     target = read.target
     if read.pointed is None:
         raise TargetChangedError(f"許した後にリンクの行き先が変わったので写しません: {path}")
@@ -375,7 +377,20 @@ def _copy_target(
     # 写している間にリンクを付け替えられていれば、許していない物の写しになる
     if not _is_approved_link(path, approved) or resolve_link(path, strict=True) != target:
         raise TargetChangedError(f"許した後にリンクが変わったので写しません: {path}")
+    _verify_same_content(path, read, copied)
     return copied
+
+
+def _verify_same_content(path: Path, read: _Read, copied: CopiedOut) -> None:
+    """写した中身が、版を確かめた時に読んだ中身と同じか 違えば :class:`TargetChangedError`
+
+    身元（大きさと更新時刻）だけで照らすと、版を確かめた直後に同じ大きさの別の中身へ書き換え
+    られた時に見落とす 更新時刻は時計の刻み（Windows で 0.5〜16 ミリ秒）でしか進まないので、
+    刻みの間の書き換えは前と同じ時刻になる（#665 Windows の CI で見落とした） 中身を読んで
+    いない時（世代の控えの :func:`snapshot_of`）は、比べる物が無いので身元だけで照らす
+    """
+    if read.raw is not None and hashlib.sha256(read.raw).digest() != copied.digest:
+        raise TargetChangedError(f"許した後に中身が変わったので写しません: {path}")
 
 
 def _snapshot_of(path: Path, approved: Expected, snapshot: Path, read: _Read) -> CopiedOut:
