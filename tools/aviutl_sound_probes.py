@@ -204,6 +204,10 @@ def probes(folder: Path) -> tuple[SoundProbe, ...]:
             "mono_outer_inner_pan",
             (Item(0, [group(), mono]), Item(1, [group(100, 100)]), Item(2, left)),
         ),
+        SoundProbe(
+            "mono_inner_outer_pan",
+            (Item(0, [group(100, 100)]), Item(1, [group(), mono]), Item(2, left)),
+        ),
         SoundProbe("mono_part", (Item(0, [group(), mono], (10, 19)), Item(1, left))),
         # 外のグループが内のグループだけに届き、内のグループが 2 本受け持つ
         SoundProbe(

@@ -18,7 +18,9 @@ from sashimono.compat.aviutl import motion as motion_module
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import _spec_value, map_object
 from sashimono.compat.aviutl.motion import (
+    _INTERPOLATIONS,
     _KEPT_COUNTS,
+    _SCRIPTED,
     _SPENT_COUNTS,
     BakeTally,
     Motion,
@@ -1658,3 +1660,73 @@ class TestClaimedPoints:
         assert (tally.left, tally.baked) == (2, 8)
         # 手間は捨てた分も引いたまま
         assert before - tally.scratch == 16
+
+
+class TestVaries:
+    """値を 1 つに決めてよいかの判定（``Motion.varies``）"""
+
+    METHODS = ("", "移動無し", *_INTERPOLATIONS, *sorted(_SCRIPTED), "回転", "知らない移動方法")
+    VALUES = ((0.0,), (5.0,), (0.0, 0.0), (5.0, 5.0), (5.0, 5.0, 5.0), (0.0, 5.0), (5.0, 0.0, 5.0))
+
+    def test_only_what_really_moves_differs_from_the_old_rule(self) -> None:
+        """判定を広げすぎると、動かない項目まで未対応に数えられ、AviUtl1 の読み込みで形が変わる
+        前の判定は「違う値があるか、参照式かスクリプトの旗があるか」だけだった"""
+        differ = {
+            (method, flags, values)
+            for method in self.METHODS
+            for flags in range(16)
+            for values in self.VALUES
+            if Motion(values, method, flags).varies
+            != (len(set(values)) > 1 or bool(flags & (4 | 8)))
+        }
+        # 移動量指定 は同じ値でも進む 回転 は組の相手の値の差で回る どちらも旗の無い行だけ
+        still = [values for values in self.VALUES if len(set(values)) == 1]
+        assert differ == {("移動量指定", flags, (5.0, 5.0)) for flags in range(4)} | {
+            ("回転", flags, values) for flags in range(4) for values in still
+        }
+
+    @pytest.mark.parametrize("flags", range(4))
+    def test_a_line_said_to_be_still_is_still(self, flags: int) -> None:
+        """固定と見た行が実際には動くと、動きを止めたことが記録に残らない"""
+        for method, values in itertools.product(self.METHODS, self.VALUES):
+            motion = Motion(values, method, flags)
+            line = ",".join([*(str(value) for value in values), *([method] if method else [])])
+            made = animated_value(
+                f"{line},{flags}" if method else line,
+                points=(0, 10, 20)[:: 2 if len(values) < 3 else 1],
+                log=CompatibilityReport(),
+                label="",
+                group=("0", "0,5,回転,0", "0") if method == "回転" else None,
+            )
+            moved = len({made.at(frame) for frame in range(21)}) > 1
+            assert not moved or motion.varies, (method, values)
+
+    @pytest.mark.parametrize("method", ["反復移動", "ランダム移動"])
+    def test_a_repeat_between_equal_values_reads_as_a_still_line(self, method: str) -> None:
+        """動く物と見ると、AviUtl1 の動かない 拡大率 Z と 中心の位置を変更 が未対応に数えられ、
+        簡易変形が 1 組目と 2 組目の間の形になる"""
+        corners = ",".join(["-150,-150,150,-150,150,150,-150,150"] + ["0"] * 8)
+
+        def read(tail: str) -> tuple[object, tuple[str, ...]]:
+            filters = (
+                f"_name=拡大率\n拡大率=100\nX=100\nY=100\nZ=100{tail and ',100' + tail}",
+                "_name=クリッピング\n上=5\n下=0\n左=0\n右=0\n"
+                f"中心の位置を変更=0{tail and ',0' + tail}",
+                f"_name=簡易変形\n時間経過=50{tail and ',50' + tail}\n分割数=30\n座標={corners}",
+            )
+            blocks = ["_name=図形\nサイズ=100\ntype=1\ncolor=ffffff", *filters]
+            blocks.append("_name=標準描画\nX=0.0\nY=0.0\nZ=0.0\n拡大率=100.00\n透明度=0.0")
+            body = "".join(f"[0.{at}]\n{block}\n" for at, block in enumerate(blocks))
+            document = parse_exo(
+                "[exedit]\nwidth=640\nheight=360\nrate=60\nscale=1\nlength=60\n"
+                f"[0]\nstart=1\nend=60\nlayer=1\n{body}"
+            )
+            assert document.generation == 1
+            report = CompatibilityReport()
+            item = map_object(document.objects[0], RATE, report=report)
+            assert item is not None
+            return [(effect.kind, effect.params) for effect in item.clip.effects], report.lines()
+
+        effects, lines = read(f",{method},0")
+        assert (effects, lines) == read("")
+        assert not any("Z" in line for line in lines)

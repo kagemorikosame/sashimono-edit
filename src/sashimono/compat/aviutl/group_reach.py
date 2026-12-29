@@ -29,6 +29,7 @@ from dataclasses import dataclass, replace
 from sashimono.compat.aviutl.exo import ExoObject
 from sashimono.compat.aviutl.motion import (
     Lined,
+    Motion,
     claimed_points,
     has_curve_room,
     has_room,
@@ -75,9 +76,18 @@ def _reach_of(obj: ExoObject) -> int | None:
     値が同じでも参照式なら動く 固定の数と見て広げると、行が数だけに書き換わり、写す側が
     動きを止めたと数えられない（PR #672 の CodeRabbit の指摘）
     """
-    content = obj.content
-    motion = parse_motion(content.params.get(REACH_KEY)) if content is not None else None
-    if motion is None or motion.varies:
+    motion = _reach_line(obj)
+    return None if motion is None or motion.varies else _first_reach(obj)
+
+
+def _reach_line(obj: ExoObject) -> Motion | None:
+    return parse_motion(obj.content.params.get(REACH_KEY)) if obj.content is not None else None
+
+
+def _first_reach(obj: ExoObject) -> int | None:
+    """写す側が使う対象レイヤー数 動く数は先頭の値で止める（``mapping._target_layers``）"""
+    motion = _reach_line(obj)
+    if motion is None:
         return None
     first = motion.first
     return max(0, int(first)) if math.isfinite(first) and abs(first) < 1e9 else None
@@ -104,19 +114,21 @@ def widened_groups(
     動くので、広げずに数える
     """
     result = list(objects)
-    places = [
-        index
+    # 届く数は 1 度だけ読む グループの組ごとに書かれた行を読み直すと、数千段の入れ子で何十秒も掛かる
+    known = {
+        index: reach
         for index, obj in enumerate(result)
         if obj.content is not None
         and obj.content.name == GROUP_CONTROL
         and obj.layer not in hidden
-        and _reach_of(obj) is not None
-    ]
-    if not places:
+        and (reach := _first_reach(obj)) is not None
+    }
+    if not known:
         return tuple(objects)
+    # 動く対象レイヤー数は広げない 先頭の値の分は動かしてしまうので、対象から外した物を数える
+    # 下の並び（``known``）には残す
+    places = [at for at in known if _reach_of(result[at]) is not None]
     uneven = False
-    # 届く数は 1 度だけ読む グループの組ごとに書かれた行を読み直すと、数千段の入れ子で何十秒も掛かる
-    known = {at: _reach_of(result[at]) or 0 for at in places}
     # 手前（番号の大きい側）から広げる 内のグループが先に広がっていれば、外は 1 度見れば足りる
     ordered = sorted(places, key=lambda at: result[at].layer)
     layers = [result[at].layer for at in ordered]
@@ -155,7 +167,7 @@ def widened_groups(
             or content.name in ("音声ファイル", SOUND_GROUP, AUDIO_BUFFER)
         ):
             continue
-        for index in places:
+        for index in known:
             group = result[index]
             if (
                 group.layer != obj.layer
@@ -357,9 +369,12 @@ def _placed(
         copied = _copied(control, part, whole, fps, log, strict=True)
         if copied is not None:
             return copied
-        # 読めるかどうかは枠によらないので、読み直しだけが ``None`` になることは無い
-        control = control.lined.adopt(log) or control
-    copied = _copied(control, part, whole, fps, log)
+    lined = control.lined
+    # 読めるかどうかは枠によらないので、読み直しだけが ``None`` になることは無い
+    straight = lined.value if lined is not None else None
+    copied = _copied(straight or control, part, whole, fps, log)
+    if copied is not None and lined is not None:
+        lined.adopt(log)
     if copied is None:
         log.note_missing("音のグループ・オーディオバッファ（焼く点が多すぎるので当てない）")
         return [], []

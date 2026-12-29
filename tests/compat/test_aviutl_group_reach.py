@@ -496,9 +496,33 @@ class TestSoundGroup:
             assert not value and lined is not None
             assert not report.lines() and tally.stopped == 0
             # 受け持つ音の数だけ受け取っても、読み直したのは 1 度なので 1 度だけ数える
-            assert lined.adopt(report) and lined.adopt(report)
+            assert lined.value
+            lined.adopt(report)
+            lined.adopt(report)
             assert tally.stopped == 1
         assert sum(report.missing.values()) == 1
+
+    def test_a_control_left_out_is_not_said_to_go_straight(self) -> None:
+        """直線にしても入らず当てなかった制御まで「直線で結んだ」と残すと、音が変わらない訳を
+        取り違える"""
+        curve = "0,100,20,補間移動,0"
+        sounds = [(layer, FULL, (SOUND, _play())) for layer in (1, 2)]
+        text = _text((0, (5, 24), (_group(curve),)), *sounds)
+        objects = parse_aup2(text.replace("frame=5,24", "frame=5,12,24", 1)).root.as_exo()
+
+        def read(room: int | None) -> tuple[list[MappedObject], CompatibilityReport, BakeTally]:
+            report = CompatibilityReport()
+            with bake_budget(room) as tally:
+                return map_objects(objects, RATE, report=report), report, tally
+
+        (whole, _), _, _ = read(None)
+        points = self._points([whole])
+        # 1 つ目の音は曲線のまま入り、2 つ目は境目の 3 点にも足りない
+        (first, second), report, _ = read(points + 2)
+        assert self._points([first]) == points
+        assert _levels(second.clip)[8, 0] == 1.0
+        assert report.missing["音のグループ・オーディオバッファ（焼く点が多すぎるので当てない）"]
+        assert not any("直線で結んだ" in line for line in report.lines())
 
     def test_a_failed_curve_leaves_the_room_for_the_retry(self) -> None:
         """曲線で写してみた手間を出力の枠から引くと、直線で写し直す分の枠が足りなくなり、
@@ -780,6 +804,13 @@ class TestPictureGroup:
         )
         assert alone == nested == [told]
         assert self._reaches(items) == [1, 1]
+
+    @pytest.mark.parametrize("line", ["1,1,直線移動,8|obj.frame", "1,2,直線移動,0"])
+    def test_a_moving_reach_still_counts_the_object_off_target(self, line: str) -> None:
+        # 広げないグループも先頭の値の分は動かす 並びごと外すと、外したはずの物が動く理由が残らない
+        group = _picture_group(1).replace("対象レイヤー数=1", f"対象レイヤー数={line}")
+        _, missing = _items(parse_aup2(_text((0, FULL, (group,)), (1, FULL, (SHAPE,)), off=(1,))))
+        assert "グループ制御の対象から外したオブジェクト（外せずに動く）" in missing
 
     def test_three_levels_are_followed(self) -> None:
         # 1 段しか広げないと、一番外のグループを動かしても中の絵が付いて来ない

@@ -240,13 +240,15 @@ class Motion:
         値が同じでも、参照式やスクリプトの移動方法なら変わる（``100,100,回転,4|360`` や
         ``1,1,直線移動,8|obj.frame``） 並んだ値だけで見ると、先頭の値で止めたことが記録に
         残らない 見る所ごとに書くと旗を忘れるので、ここ 1 つにまとめる
-        旗を書かない行も、:func:`animated_value` が動かす移動方法なら変わると見る
-        （``1,1,移動量指定,0`` は 1 フレームに 1 ずつ進む）
+        旗の無い行で、同じ値でも変わると見るのは 2 つだけ 移動量指定 は 0 でなければ 1 フレームに
+        その値ずつ進み、回転 は組の相手の値の差で回る 反復移動 と ランダム移動 は 2 つの値の間しか
+        動かないので、同じ値なら固定 これも変わると見ると、動かない拡大率 100 が未対応に数えられ、
+        簡易変形の形まで変わる（PR #672 の CodeRabbit の指摘）
         """
         return (
             self.moves
             or bool(self.flags & (FLAG_EXPRESSION | FLAG_SCRIPT))
-            or self.method in _SCRIPTED
+            or (self.method == "移動量指定" and len(self.values) == 2 and self.last != 0.0)
             or self.method == _SPIN
         )
 
@@ -1375,17 +1377,17 @@ def claimed_points() -> Iterator[Claim]:
 class Lined[T]:
     """中間点のある補間移動を直線で結んで読み直した物（:func:`borrowed_pair`）"""
 
-    _value: T
+    value: T
     #: 1 度目の読み込みには無かった記録と、止めた動きの数
     _notes: CompatibilityReport
     _stopped: int
     _told: bool = False
 
-    def adopt(self, log: CompatibilityReport) -> T:
-        """直線の物を使うと決めた時に受け取る 読み直しで変わったことはここで 1 度だけ記録する
+    def adopt(self, log: CompatibilityReport) -> None:
+        """直線の物を使えた時に呼ぶ 読み直しで変わったことはここで 1 度だけ記録する
 
-        読み直した時に記録すると、曲線のまま写せた物まで直線にした、止めたと数える
-        捨てると、読み直しで止まった動きに気付けない
+        読み直した時や、枠に入ると分かる前に記録すると、曲線のまま写せた物や、当てずに終わった物まで
+        直線にした、止めたと数える 捨てると、読み直しで止まった動きに気付けない
         """
         if not self._told:
             self._told = True
@@ -1393,7 +1395,6 @@ class Lined[T]:
             tally = _budget.get()
             if tally is not None:
                 tally.stopped += self._stopped
-        return self._value
 
 
 def _borrowed[T](build: Callable[[CompatibilityReport], T], log: CompatibilityReport) -> T:
