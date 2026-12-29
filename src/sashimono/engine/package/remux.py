@@ -36,6 +36,7 @@ from sashimono.engine.decode.audio import AudioDecoder
 from sashimono.engine.decode.probe import ProbeError, media_origin, moving_pictures, probe_media
 from sashimono.engine.decode.rational import as_fraction
 from sashimono.engine.decode.video import VideoDecoder
+from sashimono.engine.encoders import encoder_options
 
 __all__ = [
     "EDITING_CODECS",
@@ -996,6 +997,7 @@ class _Encoder:
                 # B フレームを使わない 使うと mov の書き手が頭に編集の表を足し、道の頭の時刻
                 # （素材の原点）が元とずれる 原点がずれると作品の時刻が全部別の絵を指す
                 "bf": "0",
+                **encoder_options("libx264", None),
             },
         )
         stream.time_base = source.time_base

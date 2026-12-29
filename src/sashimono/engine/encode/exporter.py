@@ -511,8 +511,14 @@ def _video_options(codec: str, settings: ExportSettings) -> dict[str, str]:
 
     本人の指定（:attr:`ExportSettings.options`）を後から重ねて勝たせる 既定を後にすると、
     品質を名指しした人の指定が黙って消える
+    まとめ書きの ``x264-params`` は中の項目を並べて重ねる 丸ごと置き換えると、本人が別の項目
+    （キーフレームの間隔など）を足しただけで既定の項目が消える 同じ項目は後の物が勝つ
     """
-    return {**encoder_options(codec, settings.video_bitrate), **settings.options}
+    options = encoder_options(codec, settings.video_bitrate)
+    ours, theirs = options.get("x264-params"), settings.options.get("x264-params")
+    if ours and theirs:
+        return {**options, **settings.options, "x264-params": f"{ours}:{theirs}"}
+    return {**options, **settings.options}
 
 
 def _encode_frame(

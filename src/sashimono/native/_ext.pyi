@@ -4,6 +4,7 @@
 
 from collections.abc import Buffer, Callable
 
+def cpu_has_avx512() -> bool: ...
 def limiter_reduction(wanted: Buffer, out: Buffer, decay: float) -> None: ...
 def limiter_limit(
     samples: Buffer, out: Buffer, ceiling: float, decay: float, keep: int

@@ -15,6 +15,7 @@ import av
 import av.error
 import pytest
 
+from sashimono import native
 from sashimono.core.model import MediaItem, VideoStreamInfo
 from sashimono.core.timebase import FrameRate
 from sashimono.engine import encoders
@@ -155,6 +156,61 @@ class _Recording:
         return [] if frame is None else [object()]
 
 
+def _x264_capabilities(options: dict[str, str]) -> str:
+    """libx264 を ``options`` で開いたとき、x264 が使うと言った CPU の命令の一覧"""
+    before = av.logging.get_level()
+    av.logging.set_level(av.logging.INFO)
+    try:
+        with av.logging.Capture() as logs:
+            context = av.CodecContext.create("libx264", "w")
+            assert isinstance(context, av.VideoCodecContext)
+            context.width, context.height, context.pix_fmt = 64, 64, "yuv420p"
+            context.time_base = Fraction(1, 30)
+            context.options = dict(options)
+            context.open()
+    finally:
+        av.logging.set_level(before)
+    return "".join(message for _level, _name, message in logs if "cpu capabilities" in message)
+
+
+class TestX264Options:
+    """AVX-512 を持つ CPU では、libx264 の使う命令を AVX2 までにする（#665）"""
+
+    def test_a_cpu_with_avx512_is_held_to_avx2(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 渡さないと、同じ作品を同じ設定で書き出しても、回ごとに違う絵のファイルになることがある
+        monkeypatch.setattr(native, "cpu_has_avx512", lambda: True)
+        assert encoders.encoder_options("libx264", None) == {"x264-params": "asm=avx2"}
+
+    def test_a_cpu_without_avx512_is_left_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # AVX2 の無い古い CPU や ARM へ渡すと、持たない命令を使わせて書き出しごと落としうる
+        monkeypatch.setattr(native, "cpu_has_avx512", lambda: False)
+        assert encoders.encoder_options("libx264", None) == {}
+
+    def test_x264_really_stays_below_avx512(self) -> None:
+        """渡した名前を x264 が受けずに黙って捨てると、選択肢だけが正しくて、揺れは残る
+
+        実際に開いて、x264 が使うと言った命令の一覧で見る AVX-512 の無い機械では一覧に出ない
+        のが当たり前なので、選択肢を渡した時に一覧が AVX2 で終わることだけを見る
+        """
+        said = _x264_capabilities({"x264-params": encoders.X264_WITHOUT_AVX512})
+        if "AVX2" not in _x264_capabilities({}):
+            pytest.skip("AVX2 の無い CPU")
+        assert "AVX2" in said
+        assert "AVX512" not in said
+        assert "AVX512" not in _x264_capabilities(encoders.encoder_options("libx264", None))
+
+    def test_the_users_own_x264_params_do_not_drop_it(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        # 丸ごと置き換えると、本人がキーフレームの間隔を足しただけで、回ごとに揺れる道へ戻る
+        # 本人の項目は後ろに置く 前に置くと、本人が asm を選んでも効かない
+        monkeypatch.setattr(native, "cpu_has_avx512", lambda: True)
+        settings = exporter.ExportSettings(
+            path=tmp_path / "a.mp4", options={"x264-params": "keyint=30"}
+        )
+        assert exporter._video_options("libx264", settings) == {"x264-params": "asm=avx2:keyint=30"}
+
+
 class TestAmfOptions:
     """AMF に渡す品質と上限のビットレート（2026-10-20 利用者の決定 AMD の実機で確かめていない）"""
 
@@ -173,7 +229,8 @@ class TestAmfOptions:
     @pytest.mark.parametrize("name", ["h264_nvenc", "h264_qsv", "libx264"])
     def test_other_encoders_get_nothing(self, name: str) -> None:
         # AMF の選択肢を NVENC や libx264 へ渡すと、知らない名前で開けずに書き出せなくなる
-        assert encoders.encoder_options(name, 12_000_000) == {}
+        assert "quality" not in encoders.encoder_options(name, 12_000_000)
+        assert "maxrate" not in encoders.encoder_options(name, 12_000_000)
 
     def test_the_probe_opens_amf_with_the_same_options_as_the_export(
         self, monkeypatch: pytest.MonkeyPatch, forget_usable: None

@@ -631,8 +631,10 @@ class TestPipeline:
         # 速くするために絵が変わったら本末転倒 順番も内容も 1 枚ずつのときと同じでなければならない
         serial = tmp_path / "serial.mp4"
         pipelined = tmp_path / "pipelined.mp4"
-        # Linux の CI で 1 回だけ 0 枚目が違って落ち、手元では再現しなかった（#635 #642）
-        # 次に落ちたとき切り分けられるよう、色の変換が GPU と CPU のどちらの道だったかを覚えておく
+        # Linux の CI で時々 0 枚目が違った原因は、x264 の AVX-512 の道が、使い終えたメモリの中身
+        # しだいで違う中身を書くことだった（#642 #665 encoders.X264_WITHOUT_AVX512） 描いた絵と
+        # 色の変換の後の絵はいつも同じだった ほかの原因でまた違ったら、色の変換が GPU と CPU の
+        # どちらの道だったかから切り分ける
         on_gpu: list[bool] = []
         original = exporter._FrameSource.__init__
 
