@@ -402,8 +402,52 @@ def test_a_turned_up_side_along_the_view_keeps_the_frame_square() -> None:
     ]
     assert views[6].target == (24.0, -95.0, 32.0)
     assert all(_is_a_frame(view.basis()) for view in views)
-    # 前と上が平行なら、真上のカメラと同じく何も描かない 誤差の向きしだいにすると OS で変わる
-    assert [view.blind for view in views] == [index == 6 for index in range(13)]
+    # 上を回した後なら、AviUtl2 は重なったコマも描いた（下の試験）
+    assert not any(view.blind for view in views)
+
+
+@pytest.mark.parametrize(
+    ("place", "turns", "shift", "right"),
+    [
+        # r17 の v180・v-180・v180b・v540・v360・v180h90 と r18 の two180_180・two0_180
+        ((-8, 1000, -98), ((0, 180),), (8, 89, 98), (0.9967, -0.0814)),
+        ((-22, 1000, 31), ((0, -180),), (22, -18, -31), (0.8155, 0.5788)),
+        ((-16, -1000, -72), ((0, 180),), (16, 36, 72), (-0.9762, 0.2169)),
+        ((-48, 1000, -61), ((0, 540),), (48, -36, 61), (0.7859, -0.6184)),
+        ((12, 1000, 53), ((0, 360),), (12, 26, 53), (-0.9753, 0.2208)),
+        ((-94, 1000, -46), ((-90, 180),), (46, 51, -94), (-0.8982, -0.4396)),
+        ((-64, 1000, -78), ((0, 180), (0, 180)), (-64, 69, -78), (0.7731, -0.6343)),
+        ((11, 1000, -32), ((0, 0), (0, 180)), (-11, 44, 32), (0.9457, 0.3251)),
+    ],
+)
+def test_a_shake_onto_a_turned_up_side_is_drawn_like_aviutl2(
+    monkeypatch: pytest.MonkeyPatch,
+    place: tuple[int, int, int],
+    turns: tuple[tuple[int, int], ...],
+    shift: tuple[int, int, int],
+    right: tuple[float, float],
+) -> None:
+    # 壊れると、垂直に 180 度回したカメラの手ぶれで、前と上がちょうど重なった 1 コマだけ絵が消えるか
+    # 違う向きになる AviUtl2 は丸めで残った向きに描いた OS で変わらない事も、この値で見る
+    monkeypatch.setattr(camera3d, "_shake_pick", lambda _r, _s, axis, _i: (*shift, 0)[axis])
+    orbits = [_effect(ORBIT, horizontal=h, vertical=v, distance=0.0) for h, v in turns]
+    shake = _effect(SHAKE, amplitude=100.0, angle=0.0, interval=0.0)
+    x, y, z = place
+    # 欄は上が正
+    view = _view(0, *orbits, shake, pos_x=float(x), pos_y=float(-y), pos_z=float(z))
+    assert not view.blind
+    basis = view.basis()
+    assert _is_a_frame(basis)
+    assert basis[0] == pytest.approx((right[0], 0.0, right[1]), abs=0.003)
+
+
+def test_a_shake_straight_above_without_an_orbit_is_still_blind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # r17 の plain 同じ重なりでも、上を回していなければ AviUtl2 は何も描かなかった
+    monkeypatch.setattr(camera3d, "_shake_pick", lambda _r, _s, axis, _i: (-64, 69, -78, 0)[axis])
+    shake = _effect(SHAKE, amplitude=100.0, angle=0.0, interval=0.0)
+    assert _view(0, shake, pos_x=-64.0, pos_y=-1000.0, pos_z=-78.0).blind
 
 
 _LEANS = [

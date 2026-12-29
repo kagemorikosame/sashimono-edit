@@ -24,6 +24,7 @@ from fractions import Fraction
 
 import numpy as np
 
+from sashimono.compat.aviutl import crt
 from sashimono.core.model import AnimatedValue, Effect, ParamValue
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.space import CAMERA_OPTION, DOLLY_ZOOM, ORBIT, SHAKE
@@ -71,12 +72,10 @@ _SHAKE_PACE = 1.5
 #: （1e-160 ほど）は長さが 0 か粗い値になり、それで割ると向きが崩れるか 0 で割って落ちる
 #: 単精度へ丸めた位置の差は 0 でなければ 1e-45 より長いので、描けるコマの向きは変わらない
 _VANISHING = 1e-60
-#: 回した上が、カメラの前とこれより近い（右の長さと前の長さの比）時は平行と見る
-#: 回した上には丸めの誤差が乗るので、平行でも右が 1e-16 ほど残る それで右を決めると、誤差の
-#: 向きがそのまま画面の向きになり、組が直角でなくなる（PR #673 の CodeRabbit の指摘 0.36 ずれた）
-#: 右が前から外れる大きさは 1e-16 をこの値で割った 1e-10 ほどに収まる 位置は単精度へ丸める
-#: （割合で 6e-8）ので、これより小さなずれは回した後では見分けられない 1000 先の 0.01 画素の
-#: ずれ（割合で 1e-5）は平行と見ない
+#: 回した上がカメラの前とこれより近い（右の長さと前の長さの比）時は、右を前と直角に直す
+#: 平行でも丸めの誤差で右が 1e-16 ほど残り、AviUtl2 はその残りの向きに描いた（#671 の r17） 残りは
+#: 前と直角とは限らず、そのまま使うと絵が歪む（PR #673 の CodeRabbit の指摘 0.36 ずれた）
+#: これより離れていれば、前から外れる大きさは 1e-16 をこの値で割った 1e-10 ほどに収まる
 _LEANING = 1e-6
 
 #: 変形（固定の配置）のエフェクトの種類
@@ -132,7 +131,7 @@ class CameraView:
             return False
         dx, dy, dz = (float(value) for value in self._aim())
         aim = (dx, dy, dz)
-        return any(aim) and _parallel(_length(_cross(aim, self.up)), _length(aim), self.up)
+        return any(aim) and _length(_cross(aim, self.up)) < _VANISHING
 
     def _aim(self) -> np.ndarray:
         """カメラから目標への向き（長さはそのまま）
@@ -206,15 +205,19 @@ class CameraView:
         # AviUtl2 と同じ効き方は、横へ少しでもずれていれば上を選び直さない 真上から X へ 0.01
         # ずらすと、印がずらした向きに合わせて回った（#664 の o01〜o06 o09） 選び直すと、
         # 真上の近くで向きが 90 度ずれる 標準は今までどおり真上の手前から選び直す
+        if self.manner == "aviutl2" and self.up != _UP and float(np.linalg.norm(right)) < _LEANING:
+            # 上が元のままなら外積に丸めが入らず、割合で 1e-15 のずれでもちょうど直角になる
+            aim = (0.0, 0.0, 1.0) if coincide else tuple(float(value) for value in self._aim())
+            right = np.array(_remaining(aim, self.up))
         near = (
-            _parallel(float(np.linalg.norm(right)), 1.0, self.up)
+            float(np.linalg.norm(right)) < _VANISHING
             if self.manner == "aviutl2"
             else abs(float(np.dot(forward, up))) > 0.999999
         )
         if near:
             up = np.array([0.0, 0.0, 1.0])
             right = np.cross(forward, up)
-            if float(np.linalg.norm(right)) < _LEANING:
+            if float(np.linalg.norm(right)) < _VANISHING:
                 # 奥を向いていて、上も奥か手前を向いている 目標中心回転で上が倒れた後に、
                 # カメラが目標へ重なると起きる（PR #673 の CodeRabbit の指摘） 奥のままだと
                 # 右の長さが 0 になり、組が数でなくなる 標準はここへ真上と真下でしか来ないので、
@@ -357,16 +360,20 @@ def _length(vector: Sequence[float]) -> float:
     return math.sqrt(sum(value * value for value in vector))
 
 
-def _parallel(side: float, ahead: float, up: Sequence[float]) -> bool:
-    """カメラの前と上が平行で、右が決まらないか ``side`` は 2 つの外積の長さ ``ahead`` は前の長さ
+def _remaining(aim: Sequence[float], up: Sequence[float]) -> tuple[float, float, float]:
+    """前とほとんど平行な上から決まる右（長さは揃えない） 前の向きの成分を除いて直角にする
 
-    上が元のまま（:data:`_UP`）なら外積に丸めが入らず、どれほど小さくても本物のずれ AviUtl2 は
-    割合で 1e-15 のずれでもその向きに描いた（#664 の r4 の 3 コマ）ので、長さ 0 だけを平行と見る
-    回した上は丸めの誤差が乗るので、割合（:data:`_LEANING`）で見る
+    残りは丸めの誤差なので、numpy の部品（OS で掛け算と足し算のまとめ方が違う）を通すと、OS で
+    画面の向きが変わる 掛け算と足し算を 1 つずつ行う Python の計算だけで求める
     """
-    if tuple(up) == _UP:
-        return side < _VANISHING
-    return side < _LEANING * ahead
+    right = _cross(aim, up)
+    whole = sum(value * value for value in aim)
+    # 1 度では、除いた後に残る丸めの分だけまだ傾く
+    for _ in range(2):
+        along = sum(one * other for one, other in zip(right, aim, strict=True)) / whole
+        x, y, z = (one - along * other for one, other in zip(right, aim, strict=True))
+        right = (x, y, z)
+    return right
 
 
 def _turned(
@@ -382,7 +389,9 @@ def _turned(
     angle = math.radians(degrees)
     once = _cross(unit, vector)
     twice = _cross(unit, once)
-    s, c = math.sin(angle), 1.0 - math.cos(angle)
+    # 上を回した後に前と上が重なると、画面の向きは sin(180 度) の端数で決まる OS の部品だと
+    # 最後のビットが違うので、どの OS でも同じ値になる物を使う
+    s, c = crt.sin(angle), 1.0 - crt.cos(angle)
     x, y, z = (v + s * one + c * two for v, one, two in zip(vector, once, twice, strict=True))
     return x, y, z
 
@@ -405,8 +414,9 @@ def _orbit_aviutl2(view: CameraView, params: Mapping[str, ParamValue], frame: in
     placed: tuple[float, ...] = tuple(value * (grown / length) for value in offset)
     up = view.up
     right = _cross([-value for value in placed], up)
-    if not _parallel(_length(right), abs(grown), up):
-        # 真上と真下のカメラは右が決まらず、垂直に回しても動かなかった（above_v30 など）
+    if _length(right) >= _VANISHING:
+        # 真上と真下のカメラは右が決まらず、垂直に回しても動かなかった（above_v30 など） 上を回した
+        # 後に手ぶれで重なった時は、丸めの誤差で残った右で回る（r18 の after30）
         vertical = _number(params, "vertical", frame, 0.0)
         # 右の軸の周りに正で回すと下へ行くので、上へ回すには返す
         placed = _turned(placed, right, -vertical)
