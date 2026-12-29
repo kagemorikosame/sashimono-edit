@@ -16,12 +16,16 @@ from collections.abc import Callable
 
 import pytest
 
-__all__ = ["GUARD_SECONDS", "dump_threads", "wait_until"]
+__all__ = ["GUARD_SECONDS", "STALL_SECONDS", "dump_threads", "wait_until"]
 
 #: 止まったまま終わらない崩れを見分ける上限（秒） 終わりを待つ試験はみなこれを使う
 #: CI で pytest を並べると、画面のスレッドで GL のコンテキストを作る所が、ほかの試験の
 #: 描画と GPU を取り合って数十秒止まることがある（#386） 試験が見るのは結果で速さではない
 GUARD_SECONDS = 600.0
+
+#: 待つ間の 1 回の仕事（画面の仕事を拾うなど）がこの秒だけ返らなければ、居場所を書き残す
+#: 落とすためではなく記録のためなので、使う人へ「編集画面が応答しません」と出る 60 秒と同じにする
+STALL_SECONDS = 60.0
 
 
 def wait_until(
@@ -35,7 +39,59 @@ def wait_until(
 
     :data:`GUARD_SECONDS` を越えたら、全部のスレッドの居場所を書き残して落とす
     書き残さないと、どこで止まったかが記録から分からない（#405）
+
+    1 回の仕事が :data:`STALL_SECONDS` 返らない時も、止まっている間に別のスレッドから書き残す
+    （#665） 上限を見るのは仕事が返った後なので、画面のスレッドが仕事の中で止まると、書き残す
+    頃にはもう止まった所を抜けていて、記録にはこの関数しか残らない
     """
+    if step is None:
+        _wait(done, what, None, pause)
+        return
+    with _StallRecorder(what, step) as recorder:
+        _wait(done, what, recorder.step, pause)
+
+
+class _StallRecorder:
+    """待つ間の 1 回の仕事が長く返らなければ、その最中に全部のスレッドの居場所を書き残す
+
+    書くのは 1 つの待ちで 1 度だけ 標準エラーへ書くので、試験が通れば表に出ない
+    """
+
+    def __init__(self, what: str, step: Callable[[], None]) -> None:
+        self._what = what
+        self._step = step
+        self._beat = time.monotonic()
+        self._over = threading.Event()
+        self._thread = threading.Thread(target=self._watch, name="stall-recorder", daemon=True)
+
+    def __enter__(self) -> _StallRecorder:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        # 終わりを待ってから戻る 残すと、残ったスレッドを数える試験に混ざる
+        self._over.set()
+        self._thread.join()
+
+    def step(self) -> None:
+        """1 回の仕事をする 始める時刻を覚え、返らない秒を数え直す"""
+        self._beat = time.monotonic()
+        self._step()
+
+    def _watch(self) -> None:
+        while (left := self._beat + STALL_SECONDS - time.monotonic()) > 0:
+            if self._over.wait(left):
+                return
+        print(f"--- {self._what}を待つ間の仕事が {STALL_SECONDS:g} 秒返らない", file=sys.stderr)
+        dump_threads()
+
+
+def _wait(
+    done: Callable[[], bool],
+    what: str,
+    step: Callable[[], None] | None,
+    pause: float,
+) -> None:
     deadline = time.monotonic() + GUARD_SECONDS
     while not done():
         if step is not None:

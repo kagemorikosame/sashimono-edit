@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import pytest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
@@ -22,7 +23,12 @@ from sashimono.core.io.serialize import save_project
 from sashimono.core.model import Clip, Project, ProjectSettings, Track, TrackKind
 from sashimono.core.timebase import FrameRate
 from sashimono.engine.decode import probe_media
-from sashimono.engine.package.archive import PACKAGE_SUFFIX, OpenedPackage, PackResult
+from sashimono.engine.package.archive import (
+    PACKAGE_SUFFIX,
+    Cancelled,
+    OpenedPackage,
+    PackResult,
+)
 from sashimono.ui import main_window as main_window_module
 from sashimono.ui.main_window import MainWindow
 from sashimono.ui.package_dialog import PackageExportDialog
@@ -30,7 +36,7 @@ from sashimono.ui.workspace import Preferences
 from tests.ai.conftest import allow_sending
 from tests.media_fixtures import SampleMedia
 from tests.ui.ai_tool_calls import call_tool
-from tests.waiting import GUARD_SECONDS, wait_until
+from tests.waiting import wait_until
 
 #: AI がファイルを書けるのは、書く先のフォルダを書き終えるまで押さえられる所だけ（Windows・Linux・
 #: macOS #610 :func:`~sashimono.ai.safety.pin_holds_the_folder` 押さえられない所では確かめの箱を
@@ -39,6 +45,9 @@ from tests.waiting import GUARD_SECONDS, wait_until
 HELD_WRITES = pytest.mark.skipif(
     not pin_holds_the_folder(), reason="この OS では書く先のフォルダを押さえられない"
 )
+
+#: 閉じる窓が固まったと見なして、試験の側から放すまでの秒 ふつうは待たずに閉じる
+GIVE_UP_SECONDS = 60.0
 
 
 def _project(sample: SampleMedia) -> Project:
@@ -170,10 +179,13 @@ def _held_open(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
     # 窓が読み込んだ名前を差し替える（公開の名前ではないので辞書から引く）
     real = vars(main_window_module)["unpack_package"]
 
-    def held(*args: object, **kwargs: object) -> object:
-        # 上限は試験の待ちの上限にそろえる 60 秒では、機械が重い時に試験が道具の答えを受けて
-        # 放すまでに過ぎ、展開が試験の外の理由で失敗する（3D の verify で時間切れ）
-        assert release.wait(GUARD_SECONDS)
+    def held(*args: object, **kwargs: Any) -> object:
+        # 秒では区切らない 機械が重いと、試験が道具の答えを受けて放すまでに過ぎ、展開が試験の
+        # 外の理由で失敗する 止めるよう頼まれたら抜ける 抜けないと、放す前に落ちた試験の
+        # 片付け（窓を閉じる）が、裏のスレッドの終わりを待ったまま止まる（#665）
+        while not release.wait(0.05):
+            if kwargs["cancelled"]():
+                raise Cancelled
         return real(*args, **kwargs)
 
     monkeypatch.setattr(main_window_module, "unpack_package", held)
@@ -200,6 +212,21 @@ def test_edits_made_while_unpacking_are_kept(
     assert window.project_path == before
     assert any(track.name == "展開中に足した" for track in window.document.project.timeline.tracks)
     assert "開いていません" in str(window.package_status()["message"])
+
+
+def test_closing_while_unpacking_does_not_wait_for_the_package(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """展開している間に窓を閉じた時に止める頼みが届かないと、窓が閉じずに展開の終わりまで固まる"""
+    package = tmp_path / f"持ち出し{PACKAGE_SUFFIX}"
+    package.write_bytes(b"")
+    release = _held_open(monkeypatch)
+    window._start_package_open(package, by_assistant=True)
+    closing = threading.Timer(GIVE_UP_SECONDS, release.set)
+    closing.start()
+    window.close()
+    closing.cancel()
+    assert not release.is_set(), "止める頼みで抜けず、試験が放すまで窓が閉じなかった"
 
 
 @HELD_WRITES
