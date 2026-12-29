@@ -1101,8 +1101,8 @@ def faded_light_probes() -> tuple[Probe, ...]:
     wide = generator("レンズフレア", **{**none, "サイズ": "900.0"})
     wide_flare = generator("フレア", **{**flare["round"], "サイズ": "900.0", "光芒色": "ffffff"})
     for name, block in (("wide", wide), ("wideflare", wide_flare)):
-        for faded in range(0, 80, 5):
-            add(f"{name}_{faded}", [block, _with(draw(), 透明度=f"{faded}.00")])
+        for percent in range(0, 80, 5):
+            add(f"{name}_{percent}", [block, _with(draw(), 透明度=f"{percent}.00")])
     # 下の絵と、透明度の掛け方 どれも同じ形に減るかを見る
     plate = [_with(square(1080, "808080"), 縦横比="0.00"), draw()]
     for name in ("box", "lens"):
@@ -1113,9 +1113,9 @@ def faded_light_probes() -> tuple[Probe, ...]:
         add(f"{name}_add", [block, _with(half, 合成モード="加算")])
     # 筋の減り方 サイズを変えると筋の長さと太さも変わるので、サイズは既定のままにする
     line = {**flare["streak"], "光芒色": "ffffff"}
-    for faded in range(0, 60, 5):
-        block = _with(draw(), 透明度=f"{faded}.00")
-        add(f"line_{faded}", [generator("フレア", **line), block])
+    for percent in range(0, 60, 5):
+        block = _with(draw(), 透明度=f"{percent}.00")
+        add(f"line_{percent}", [generator("フレア", **line), block])
     for size in ("100.0", "600.0"):
         add(f"line_size{size[:-2]}", [generator("フレア", **{**line, "サイズ": size}), draw()])
     # 後ろのフィルタ・台本・グループ制御・部分フィルタ・置き方が光に効くか

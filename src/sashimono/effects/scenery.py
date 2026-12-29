@@ -1577,6 +1577,9 @@ WATER = SourceDefinition(
     ),
 )
 
+#: フレアとレンズフレアの効き方
+_FLARE_MANNER = SelectSpec("manner", tr_later("効き方"), _MANNERS, "native")
+
 FLARE = SourceDefinition(
     kind="flare",
     label=tr_later("フレア"),
@@ -1591,7 +1594,7 @@ FLARE = SourceDefinition(
         _number("streak_count", tr_later("水平光芒数"), 0, 16, 1, step=1),
         _number("blink", tr_later("点滅"), 0, 1, 0, step=0.01),
         _color("color", tr_later("光芒色"), (153, 153, 255)),
-        SelectSpec("manner", tr_later("効き方"), _MANNERS, "native"),
+        _FLARE_MANNER,
     ),
 )
 
@@ -1612,7 +1615,7 @@ LENS_FLARE = SourceDefinition(
         _number("halo_scale", tr_later("光輪拡大率"), 0, 10, 1.0, step=0.01),
         _number("blink", tr_later("点滅"), 0, 1, 0.2, step=0.01),
         _color("color", tr_later("光芒色"), (255, 255, 255)),
-        SelectSpec("manner", tr_later("効き方"), _MANNERS, "native"),
+        _FLARE_MANNER,
         _number("ray_scale", tr_later("光芒拡大率"), 0, 10, 1.1, step=0.01),
         _number("ring_open", tr_later("虹輪開閉率"), 0, 10, 1.1, step=0.01),
         _number("ring_count", tr_later("虹輪数"), 0, 5, 1, step=1),
@@ -1686,7 +1689,7 @@ def is_light(clip: Clip) -> bool:
     source = clip.source
     if source is None or source.kind not in (FLARE.kind, LENS_FLARE.kind):
         return False
-    return FLARE.spec("manner").coerce(source.params.get("manner")) == "aviutl"
+    return _FLARE_MANNER.coerce(source.params.get("manner")) == "aviutl"
 
 
 def at_full_light(clip: Clip) -> Clip:

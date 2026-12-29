@@ -877,7 +877,12 @@ class TestMeasuredLights:
 
     def test_a_fading_core_shrinks(self, gl_context: OffscreenGLContext) -> None:
         """一律に薄めると、消えたはずの光の裾がうっすら残って画面全体が白む"""
-        core = {"size": 900.0, "ray_strength": 0.0, "ring_strength": 0.0, "halo_strength": 0.0}
+        core: dict[str, Any] = {
+            "size": 900.0,
+            "ray_strength": 0.0,
+            "ring_strength": 0.0,
+            "halo_strength": 0.0,
+        }
         source = LENS_FLARE.create(**{"manner": "aviutl", "blink": 0.0, **core})
         # AviUtl2 に描かせた、芯の中心から右への明るさ（fad_wide）
         measured = {
@@ -1003,7 +1008,7 @@ def test_no_shape_reaches_beyond_its_bounds(
             for angle in (0.0, 20.0)
         ]
     else:
-        values = {"depth": 0.0, "sway_width": 0.0, "shape": shape}
+        values: dict[str, Any] = {"depth": 0.0, "sway_width": 0.0, "shape": shape}
         clips = [_clip(SNOW.create(count=3000.0, size=s, **values)) for s in (2.0, 30.0, 60.0)]
         clips.append(_clip(SNOW.create(count=3000.0, size=30.0, each_angle=20.0, **values)))
     projects = [_project(clip, settings=WIDE) for clip in clips]

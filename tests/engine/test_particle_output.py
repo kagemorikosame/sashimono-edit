@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from collections.abc import Callable, Iterator
+from typing import Any
 
 import numpy as np
 import pytest
@@ -196,7 +197,10 @@ class TestTable:
         for rate in (120.0, 70.0, 33.3):
             for jump in (123, 41, 97):
                 keys = (Keyframe(0, 0.01, hold), Keyframe(jump, 1.0, hold))
-                values = {"lifetime": AnimatedValue(0.01, keys), "emitter_x": _keys((0, 0), (9, 9))}
+                values: dict[str, Any] = {
+                    "lifetime": AnimatedValue(0.01, keys),
+                    "emitter_x": _keys((0, 0), (9, 9)),
+                }
                 for frame in (jump + 1, 130):
                     still = _table(frame, rate=rate, **values)
                     keyed = _table(frame, rate=_keys((0, rate), (599, rate)), **values)
