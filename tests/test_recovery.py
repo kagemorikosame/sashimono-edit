@@ -2043,6 +2043,32 @@ class TestMovingOnlyWhatWasChecked:
             finally:
                 folder_pin.BETWEEN_CHECK_AND_REMOVE = old
 
+    def test_a_hook_that_raises_still_tells_where_it_left_things(self, tmp_path: Path) -> None:
+        # 壊れると、試験の口が例外を投げ、替わった物を元の名前へ戻せずに残した時、残した場所が
+        # 呼ぶ側へ届かない（#667 の 7 回目の講評） 例外はそのまま上げ、注記に場所を足す
+        named = tmp_path / "写し.sme"
+        named.write_bytes(b"ours")
+
+        class RefusedError(Exception):
+            pass
+
+        def swap(stage: str) -> None:
+            if stage == "checked":
+                named.rename(tmp_path / "退けた.sme")
+                named.write_bytes(b"theirs")
+            elif stage == "sheltered":
+                named.write_bytes(b"third")
+                raise RefusedError
+
+        with pytest.raises(RefusedError) as caught:
+            self._remove(tmp_path, swap)
+        [note] = getattr(caught.value, "__notes__", [])
+        [left] = list(tmp_path.glob(".sashimono-*.withdrawing/x"))
+        # macOS の一時の置き場はリンクの先なので、開いた手から取った場所は辿った道になる
+        assert str(left.resolve()) in note or str(left) in note
+        assert left.read_bytes() == b"theirs"
+        assert named.read_bytes() == b"third"
+
     def test_a_name_that_became_a_folder_is_not_moved(self, tmp_path: Path) -> None:
         # 壊れると、照らした後にフォルダへ替わった物を仮のフォルダへ移し、戻せない置き場では
         # 人のフォルダを元の名前から外す

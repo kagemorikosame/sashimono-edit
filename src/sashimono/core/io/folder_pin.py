@@ -370,6 +370,8 @@ class Folder:
             self._handle, str(self.path), name, mark, BETWEEN_CHECK_AND_REMOVE
         )
         if left is not None:
+            # 取れれば今の絶対の道が返る（処理の間に親を改名されても実物を指す） つなげても
+            # 絶対の道はそのまま残る 取れない置き場ではフォルダの中の道筋なので、ここでつなげる
             place = self.path / left
             _log.warning("照らした後に替わった物を元の名前へ戻せず、%s に残しました", place)
             raise LeftInShelterError(

@@ -2153,10 +2153,59 @@ mod os {
         if back {
             return super::Removal::Kept;
         }
-        let mut at = OsString::from(OsStr::from_bytes(shelter.as_bytes()));
+        // 場所は仮のフォルダの開いた手から今の場所を取る 処理の間に親のフォルダを改名されると、
+        // 呼ぶ側が覚えた古い道へ名前をつなげた場所には何も無い 取れなければフォルダの中の道筋へ
+        // 落ちる（知らせるだけなので、取れない事を失敗にしない）
+        let mut at = place_of(inside)
+            .unwrap_or_else(|| OsString::from(OsStr::from_bytes(shelter.as_bytes())));
         at.push("/");
         at.push(OsStr::from_bytes(WITHDRAWN.to_bytes()));
         super::Removal::Stranded(at)
+    }
+
+    /// 開いたフォルダ `opened` の今の場所（絶対の道） 取れない置き場では無し
+    ///
+    /// Linux は `/proc/self/fd/N` を読み、macOS は `F_GETPATH` で聞く どちらも取った道を
+    /// 開いた手と同じ物（装置と番号）か照らしてから返す 照らさないと、Linux で消えた物に付く
+    /// 「 (deleted)」や、聞いた後に替えられた道を場所と取り違える
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn place_of(opened: libc::c_int) -> Option<OsString> {
+        let found = os_place(opened)?;
+        let text = CString::new(found.clone()).ok()?;
+        let held = status(opened).ok()?;
+        // SAFETY: stat は値だけの構造体なので 0 で埋めてよい
+        let mut named: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: text は NUL で終わる 結果は自分の領域へ書かせる
+        if unsafe { libc::lstat(text.as_ptr(), &mut named) } != 0 {
+            return None;
+        }
+        (found.starts_with(b"/") && named.st_dev == held.st_dev && named.st_ino == held.st_ino)
+            .then(|| OsString::from(OsStr::from_bytes(&found)))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn os_place(opened: libc::c_int) -> Option<Vec<u8>> {
+        use std::os::unix::ffi::OsStringExt;
+        std::fs::read_link(format!("/proc/self/fd/{opened}"))
+            .ok()
+            .map(|found| found.into_os_string().into_vec())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn os_place(opened: libc::c_int) -> Option<Vec<u8>> {
+        let mut buffer = vec![0_u8; libc::PATH_MAX as usize];
+        // SAFETY: F_GETPATH は PATH_MAX の長さの領域へ NUL で終わる道を書く
+        if unsafe { libc::fcntl(opened, libc::F_GETPATH, buffer.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        let length = buffer.iter().position(|&byte| byte == 0)?;
+        buffer.truncate(length);
+        Some(buffer)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn place_of(_opened: libc::c_int) -> Option<OsString> {
+        None
     }
 
     /// Linux 誰も開いていない時だけ消す 開いている人がいれば消さない
@@ -4152,9 +4201,11 @@ fn safe_io_unlink(py: Python<'_>, handle: Handle, folder: PathBuf, name: OsStrin
 /// と同じ値）が `expected` の時だけ消す（[`os::remove_verified`]）
 ///
 /// 返すのは（消したか, 仮のフォルダに残した場所） 照らした後に替わった物を元の名前へ戻せない
-/// 時（Linux と macOS）だけ、残した場所（フォルダの中の道筋）を返す `between` は試験の口
-/// 照らした後に段の名前（`"checked"` `"sheltered"`）を渡して呼ぶ 投げた例外は、消し終えて
-/// から上げる（途中で止めると、移した物を仮のフォルダに置いたままにする）
+/// 時（Linux と macOS）だけ、残した場所を返す 場所は取れれば今の絶対の道、取れなければ
+/// フォルダの中の道筋 `between` は試験の口 段の名前（`"rechecking"` `"checked"`
+/// `"sheltered"`）を渡して呼ぶ 投げた例外は、消し終えてから上げる（途中で止めると、移した物を
+/// 仮のフォルダに置いたままにする） 戻せずに残した時は、残した場所を例外の注記に足して上げる
+/// （上げるだけだと場所が呼ぶ側へ届かない）
 #[pyfunction]
 #[pyo3(signature = (handle, folder, name, expected, between=None))]
 fn safe_io_remove_verified(
@@ -4180,6 +4231,12 @@ fn safe_io_remove_verified(
         os::remove_verified(handle, &folder, &name, expected, &mut hook)
     });
     if let Some(error) = raised {
+        if let Ok(Removal::Stranded(at)) = &outcome {
+            let place = folder.join(at);
+            let note = format!("元の名前へ戻せなかった物を {} に残した", place.display());
+            // 注記を足せなくても元の例外は上げる
+            let _ = error.value(py).call_method1("add_note", (note,));
+        }
         return Err(error);
     }
     match outcome.map_err(|error| os_error(error, &folder.join(&name)))? {
@@ -4615,5 +4672,40 @@ mod tests {
             assert_eq!(std::fs::read(kept).expect("残した物が無い"), b"theirs");
             assert_eq!(std::fs::read(&moved).expect("退けた物が無い"), b"ours");
         }
+    }
+
+    /// 処理の間に親のフォルダが改名されても、残した場所は今の場所で返す 古い道へつなげると、
+    /// 知らせた場所に何も無い（#667 の 7 回目の講評）
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_place_left_follows_a_renamed_folder() {
+        let scratch = Scratch::new("renamed");
+        let shelf = scratch.0.join("棚");
+        let renamed = scratch.0.join("移した棚");
+        std::fs::create_dir(&shelf).expect("作れない");
+        std::fs::write(shelf.join("写し.sme"), b"ours").expect("書けない");
+        let expected = mark(&shelf, "写し.sme");
+        let outcome = remove(&shelf, "写し.sme", expected, &mut |stage| match stage {
+            "checked" => {
+                std::fs::rename(shelf.join("写し.sme"), shelf.join("退けた.sme"))
+                    .expect("退けられない");
+                std::fs::write(shelf.join("写し.sme"), b"theirs").expect("替えられない");
+            }
+            "sheltered" => {
+                std::fs::rename(&shelf, &renamed).expect("改名できない");
+                std::fs::write(renamed.join("写し.sme"), b"third").expect("置けない");
+            }
+            _ => {}
+        });
+        let Ok(Removal::Stranded(at)) = outcome else {
+            panic!("仮のフォルダに残した場所を返さない");
+        };
+        let at = PathBuf::from(at);
+        assert!(
+            at.starts_with(&renamed),
+            "古い場所を返した: {}",
+            at.display()
+        );
+        assert_eq!(std::fs::read(&at).expect("残した物が無い"), b"theirs");
     }
 }
