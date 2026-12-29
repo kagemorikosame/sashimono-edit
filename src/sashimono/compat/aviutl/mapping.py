@@ -42,7 +42,9 @@ from sashimono.compat.aviutl.motion import (
     baked_object,
     borrowed_object,
     claimed_points,
+    is_curved,
     parse_motion,
+    straight_object,
     take_keyframes,
     unkept,
 )
@@ -1474,7 +1476,16 @@ def map_objects(
             continue
         # 読むのは 1 度だけ :func:`map_object` にも通して 2 度読むと、焼く枠を 2 重に使い、
         # 2 度目だけ枠に入らずに止まった動きが、記録に残らないまま先頭の値になる
-        control = borrowed_object(partial(_sound_control, obj), log)
+        read = partial(_sound_control, obj)
+        control = borrowed_object(read, log)
+        if control is not None and any(
+            isinstance(value, AnimatedValue) and is_curved(value) and len(value.keyframes) > 2
+            for effect in (*control.filters, *control.volume)
+            for value in effect.params.values()
+        ):
+            # 受け持つ音へ写す時に枠へ入らなければ、動きを止める前に補間移動だけを直線へ戻す
+            # 値が 2 つの物は 1 本のベジェのままで、戻しても点は減らない
+            control = replace(control, lined=straight_object(read))
         # 非表示のレイヤーの物は効かない 写せない所は、表示へ戻す時のために数えておく
         if control is not None and obj.layer not in hidden:
             controls.append(control)
@@ -2894,8 +2905,8 @@ def _combined(
 
     サイズ と ぼかし は足し合わせるだけなので、動く点と動き方がそろっていれば、点の値を
     作り直せば途中も合う 縦横比 は掛かり、0 で縮む向きが入れ替わるので、点の値だけでは
-    途中がずれる フレームごとの値で持つ ぼかし の 0 止めも同じで、補間移動 の曲線は点が
-    どれも 0 以上でも点の間で負になる（0・1・100 で 1 フレーム目が -0.9） 曲線の全体で見る
+    途中がずれる フレームごとの値で持つ ぼかし の 0 止めも同じで、曲線は点がどれも 0 以上でも
+    点の間で負になりうるので、曲線の全体で見る
     """
     moving = [item for item in (size, blur, aspect) if item.is_animated]
     if not moving:
@@ -2908,19 +2919,23 @@ def _combined(
         return value(size.at(frame), blur.at(frame), aspect.at(frame))
 
     first = moving[0].keyframes
+    # 補間移動の曲線があるために打つ点は、焼いた点と分けて取る まとめると、枠を越えた時に
+    # 曲線を直線へ戻さず、同じオブジェクトの回る動きまで止まる
+    curved = any(is_curved(item) for item in moving)
     with claimed_points() as claim:
         if (
             not aspect.is_animated
             and all(shape_of(item) == shape_of(moving[0]) for item in moving)
             and _never_negative(blur)
         ):
-            if not take_keyframes(len(first), log, "部分フィルタの範囲"):
+            if not take_keyframes(len(first), log, "部分フィルタの範囲", curved=curved):
                 return AnimatedValue(at(first[0].frame))
             keys = tuple(replace(key, value=at(key.frame)) for key in first)
         else:
             low = min(item.keyframes[0].frame for item in moving)
             high = max(item.keyframes[-1].frame for item in moving)
-            if not take_keyframes(high - low + 1, log, "部分フィルタの範囲"):
+            frames = high - low + 1
+            if not take_keyframes(frames, log, "部分フィルタの範囲", curved=curved):
                 return AnimatedValue(at(low))
             keys = tuple(Keyframe(frame, at(frame)) for frame in range(low, high + 1))
         if all(key.value == keys[0].value for key in keys):

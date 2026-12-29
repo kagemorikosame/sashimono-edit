@@ -13,11 +13,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from sashimono.compat.aviutl import motion
 from sashimono.compat.aviutl.aup2 import Aup2Project, parse_aup2
 from sashimono.compat.aviutl.exo import LAYER_LIMIT, ExoParseError, load_exo, parse_exo
 from sashimono.compat.aviutl.group_reach import SoundControl, _window, with_sound_controls
 from sashimono.compat.aviutl.mapping import map_exo, map_object, map_objects
-from sashimono.compat.aviutl.motion import bake_budget
+from sashimono.compat.aviutl.motion import BakeTally, animated_value, bake_budget, is_curved
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.looks import aup2_commands, exo_commands, template_placement
 from sashimono.compat.mapped import MappedObject
@@ -376,6 +377,76 @@ class TestSoundGroup:
         # 当てなかった分は、下がるはずの音が元の大きさで鳴る 理由を残す
         left_out = "音のグループ・オーディオバッファ（焼く点が多すぎるので当てない）"
         assert report.missing[left_out] == 5 - applied
+
+    def test_a_curved_group_uses_the_midpoint_formula(self) -> None:
+        """中間点を前の近似や直線で写すと、折り返しのそばで音の大きさが AviUtl2 とずれる"""
+        line = "0,100,20,補間移動,0"
+        text = _text((0, FULL, (_group(line),)), (1, (5, 24), (SOUND, _play())))
+        text = text.replace("frame=0,29", "frame=0,12,29")
+        with bake_budget() as tally:
+            scratch = tally.scratch
+            (item,), missing = _items(parse_aup2(text))
+        curve = animated_value(line, points=(0, 12, 29), log=CompatibilityReport(), label="")
+        assert len(curve.keyframes) > 3
+        expected = [curve.at(frame) / 100.0 for frame in range(5, 25)]
+        assert _levels(item.clip)[:20, 0] == pytest.approx(expected, abs=1e-3)
+        assert not missing
+        # 補間移動の点は、回転や反復移動を焼いてみる枠を使わない
+        assert (tally.scratch, tally.baked) == (scratch, 0)
+        assert tally.left < motion._BAKE_BUDGET
+
+    @pytest.mark.parametrize("curve_first", [True, False])
+    def test_a_curved_group_goes_straight_before_the_other_motion_stops(
+        self, curve_first: bool
+    ) -> None:
+        """先に取った曲線のせいで枠が尽きると、後ろの反復移動が先頭の値で止まり、音量や左右が
+        動かなくなる"""
+        curve, swing = "0,100,20,補間移動,0", "-50,50,反復移動,0|3"
+        group = _group(curve, swing) if curve_first else _group("100", swing)
+        extra = () if curve_first else (f"音量調整\n音量={curve}\n左右=0",)
+        sounds = [(layer, FULL, (SOUND, _play())) for layer in (1, 2)]
+        text = _text((0, FULL, (group, *extra)), *sounds)
+        objects = parse_aup2(text.replace("frame=0,29", "frame=0,12,29", 1)).root.as_exo()
+
+        def read(
+            room: int | None,
+        ) -> tuple[list[list[AnimatedValue]], tuple[str, ...], BakeTally]:
+            report = CompatibilityReport()
+            with bake_budget(room) as tally:
+                items = map_objects(objects, RATE, report=report)
+            moving = [
+                [
+                    value
+                    for effect in item.clip.effects
+                    for value in effect.params.values()
+                    if isinstance(value, AnimatedValue) and value.is_animated
+                ]
+                for item in items
+            ]
+            return moving, report.lines(), tally
+
+        (whole, _), lines, _ = read(None)
+        assert not any("枠に入らない" in line for line in lines)
+        (swinging,) = (value for value in whole if not is_curved(value))
+        points = sum(len(value.keyframes) for value in whole)
+        # 1 つ目の音は曲線のまま入り、2 つ目は反復移動と、直線へ戻した 3 点だけが入る
+        (first, second), lines, tally = read(points + len(swinging.keyframes) + 3)
+        assert first == whole
+        assert swinging in second
+        (straight,) = (value for value in second if value != swinging)
+        keys = [(key.frame, key.value) for key in straight.keyframes]
+        assert keys == [(0, 0.0), (12, 100.0), (29, 20.0)]
+        assert (tally.left, tally.stopped) == (0, 0)
+        assert any("補間移動の区切りが焼く枠に入らない" in line for line in lines)
+
+    def test_a_two_value_curve_is_not_said_to_go_straight(self) -> None:
+        # 値が 2 つの補間移動に戻す中間点は無い 直線にしたと書くと、止まった訳を取り違える
+        text = _text((0, FULL, (_group("0,100,補間移動,0"),)), (1, FULL, (SOUND, _play())))
+        report = CompatibilityReport()
+        with bake_budget(1) as tally:
+            map_objects(parse_aup2(text).root.as_exo(), RATE, report=report)
+        assert tally.stopped == 1
+        assert not any("直線で結んだ" in line for line in report.lines())
 
     def test_a_dropped_control_gives_its_points_back(self) -> None:
         """当てなかった制御の点が枠に残ると、点が足りるはずの後ろのグループまで当たらず、

@@ -27,7 +27,14 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
 from sashimono.compat.aviutl.exo import ExoObject
-from sashimono.compat.aviutl.motion import claimed_points, has_room, parse_motion, take_keyframes
+from sashimono.compat.aviutl.motion import (
+    claimed_points,
+    has_curve_room,
+    has_room,
+    is_curved,
+    parse_motion,
+    take_keyframes,
+)
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.mapped import MappedObject
 from sashimono.core.commands.fixed import loose_slot
@@ -175,6 +182,8 @@ class SoundControl:
     filters: tuple[Effect, ...] = ()
     #: 音量と左右
     volume: tuple[Effect, ...] = ()
+    #: 中間点のある補間移動を直線で結んだ写し 曲線が枠に入らない時に使う 補間移動が無ければ ``None``
+    lined: SoundControl | None = None
 
 
 #: 音の置き物と、それが効くフレームの範囲
@@ -335,19 +344,47 @@ def _placed(
     1 つでも焼く枠に入らなければ、この制御は丸ごと当てない 500% は音量調整 2 つ、モノラル化は
     音量調整と組で写すので、片方だけを残すと、下げるはずの音が何倍にもなる
     当てなければ、先に写した分の点は枠へ戻す 戻さないと、後ろの制御まで入らなくなる
+
+    補間移動の曲線があれば、どの動きも止めずに入るかをまず試し、入らなければ曲線を直線へ戻して
+    写す 順に取ると、先に取った曲線のせいで後ろの反復移動が先頭の値で止まる
+    """
+    if control.lined is not None:
+        copied = _copied(control, part, whole, fps, log, strict=True)
+        if copied is not None:
+            return copied
+        log.note_missing(
+            f"AviUtl の補間移動の区切りが焼く枠に入らない（中間点を直線で結んだ）: {_LABEL}"
+        )
+        control = control.lined
+    copied = _copied(control, part, whole, fps, log)
+    if copied is None:
+        log.note_missing("音のグループ・オーディオバッファ（焼く点が多すぎるので当てない）")
+        return [], []
+    return copied
+
+
+def _copied(
+    control: SoundControl,
+    part: tuple[int, int],
+    whole: tuple[int, int],
+    fps: float,
+    log: CompatibilityReport,
+    *,
+    strict: bool = False,
+) -> tuple[list[Effect], list[Effect]] | None:
+    """:func:`_placed` の写し 枠に入らなければ、取った点を戻して ``None``
+
+    ``strict`` なら、動きを 1 つでも先頭の値で止めることになれば ``None``（記録もしない）
     """
     found: list[list[Effect]] = []
     with claimed_points() as claim:
         for effects in (control.filters, control.volume):
             made: list[Effect] = []
             for effect in effects:
-                windowed = _windowed(effect, control, part, whole, fps, log)
+                windowed = _windowed(effect, control, part, whole, fps, log, strict)
                 if windowed is None:
-                    log.note_missing(
-                        "音のグループ・オーディオバッファ（焼く点が多すぎるので当てない）"
-                    )
                     claim.drop()
-                    return [], []
+                    return None
                 made += windowed
             found.append(made)
     return found[0], found[1]
@@ -360,6 +397,7 @@ def _windowed(
     whole: tuple[int, int],
     fps: float,
     log: CompatibilityReport,
+    strict: bool,
 ) -> tuple[Effect, ...] | None:
     """``control`` のエフェクトを ``whole`` に置いた物の時刻へ直す ``part`` の外では何もしない
 
@@ -371,15 +409,24 @@ def _windowed(
         if (control.start, control.end) == (start, end) == (low, high):
             # 端がそろっていても、途中に別のグループが挟まると受け持つ区間は前後に分かれる
             # 区間ごとにそのまま積むと、フェードが 2 回掛かり、間の音まで小さくなる
-            points = sum(
-                len(value.keyframes)
-                for value in effect.params.values()
-                if isinstance(value, AnimatedValue)
-            )
-            return (effect if take_keyframes(points, log, _LABEL) else _still(effect),)
+            values = [v for v in effect.params.values() if isinstance(v, AnimatedValue)]
+            curves = sum(len(v.keyframes) for v in values if is_curved(v))
+            points = sum(len(v.keyframes) for v in values if not is_curved(v))
+            fits = has_curve_room(curves) and has_room(points + curves)
+            if not fits and strict:
+                return None
+            if fits:
+                take_keyframes(curves, log, _LABEL, curved=True)
+                take_keyframes(points, log, _LABEL)
+                return (effect,)
+            # 入らないと分かっている物を取りに行き、止めた記録と数えを残す
+            take_keyframes(points + curves, log, _LABEL, curved=curves > 0)
+            return (_still(effect),)
         moves = any(isinstance(v, AnimatedValue) and v.is_animated for v in effect.params.values())
         # 動く時間はフレームごとに持つ 写すときの境目の 3 点まで入るかを、作る前に確かめる
         if moves and not has_room(length + 3):
+            if strict:
+                return None
             take_keyframes(length + 3, log, _LABEL)
             effect = _still(effect)
         effect = _fade_as_volume(effect, control.end - control.start, fps, source, length)
@@ -393,7 +440,7 @@ def _windowed(
         if not value.is_animated and value.static == rest:
             continue
         changed = True
-        window = _affordable(value, rest, source, low - start, length, end - start, log)
+        window = _affordable(value, rest, source, low - start, length, end - start, log, strict)
         if window is None:
             return None
         params[name] = window
@@ -423,22 +470,26 @@ def _affordable(
     length: int,
     duration: int,
     log: CompatibilityReport,
+    strict: bool,
 ) -> AnimatedValue | None:
     """焼く枠に入ると分かってから作る :func:`_window` 入らなければ区間の頭の値で止める
 
     受け持つ物の数だけ点が増える 作ってから数えると、枠が尽きていても長い区間を物の数だけ
     計算しては捨てる 止めた値も、受け持ちの境目に最大 3 点を持つので同じく枠から取る
-    それも入らなければ ``None``（呼ぶ側が制御を当てずに数える）
+    それも入らなければ ``None``（呼ぶ側が制御を当てずに数える） ``strict`` なら止めずに ``None``
     """
     still = AnimatedValue(value.at(source))
     for wanted in (value, still) if value.is_animated else (still,):
         need = _points_needed(wanted, source, at, length, duration)
-        if not has_room(need):
+        curved = is_curved(wanted)
+        if not (has_curve_room(need) if curved else has_room(need)):
+            if strict:
+                return None
             # 入らないと分かっている物を取りに行き、止めた記録と数えを残す
-            take_keyframes(need, log, _LABEL)
+            take_keyframes(need, log, _LABEL, curved=curved)
             continue
         window = _window(wanted, rest, source, at, length, duration)
-        take_keyframes(len(window.keyframes), log, _LABEL)
+        take_keyframes(len(window.keyframes), log, _LABEL, curved=curved)
         return window
     return None
 
