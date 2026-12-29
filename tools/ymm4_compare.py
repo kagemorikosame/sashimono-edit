@@ -586,7 +586,9 @@ def _gradient(image: np.ndarray) -> np.ndarray:
     gradient = np.zeros_like(luma)
     gradient[:, :-1] = np.abs(np.diff(luma, axis=1))
     np.maximum(gradient[:-1, :], np.abs(np.diff(luma, axis=0)), out=gradient[:-1, :])
-    return gradient
+    # numpy 2.6 の型はこの式を Any と見て strict の型検査が落ちる 配列の型の変数で受ける
+    edges: np.ndarray = gradient
+    return edges
 
 
 def measure(reference: np.ndarray, ours: np.ndarray) -> tuple[Measure, np.ndarray, np.ndarray]:

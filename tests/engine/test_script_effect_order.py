@@ -99,7 +99,8 @@ def _render_with(gl_context: OffscreenGLContext) -> np.ndarray:
 
 def _row(image: np.ndarray) -> np.ndarray:
     """真ん中の行の明るさ（赤） 四角は白なので 1 つの色で足りる"""
-    return image[48, :, 0].astype(int)
+    row: np.ndarray = image[48, :, 0].astype(int)
+    return row
 
 
 class TestOrder:

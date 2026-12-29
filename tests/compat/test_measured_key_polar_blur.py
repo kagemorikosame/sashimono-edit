@@ -531,7 +531,8 @@ class TestMotionBlur:
                 )
             )
             image = _render(gl, _shape(_square((255, 255, 255), 60), *head, blur, moving), 20)
-            return image[HEIGHT // 2, :, 0].astype(int)
+            row: np.ndarray = image[HEIGHT // 2, :, 0].astype(int)
+            return row
 
         region = registry.require("partial_filter").create(
             center_x=0.0, center_y=0.0, region_width=200, region_height=200, feather=40

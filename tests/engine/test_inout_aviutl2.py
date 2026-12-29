@@ -72,7 +72,8 @@ def draw(gl: OffscreenGLContext) -> Callable[[Effect, int], np.ndarray]:
 
 
 def _lit(image: np.ndarray) -> np.ndarray:
-    return image[:, :, :3].max(axis=2) >= 64
+    lit: np.ndarray = image[:, :, :3].max(axis=2) >= 64
+    return lit
 
 
 def _getup(force: float, *, aviutl2: bool = True) -> Effect:

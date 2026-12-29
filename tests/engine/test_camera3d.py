@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -13,7 +14,7 @@ import pytest
 from sashimono.core.model import AnimatedValue, Effect
 from sashimono.effects import registry
 from sashimono.effects.sources import CAMERA
-from sashimono.engine.camera3d import CameraView, camera_view, flat_effects, plane_pose
+from sashimono.engine.camera3d import FAR, CameraView, camera_view, flat_effects, plane_pose
 from sashimono.engine.gpu.projection import CAMERA_DISTANCE
 
 _SIZE = (640, 360)
@@ -167,3 +168,197 @@ def test_an_upright_plane_faces_a_camera_right_above_or_below(height: float) -> 
     forward = -np.asarray(view.eye) / abs(height)
     assert turn[:, 2] == pytest.approx(forward)
     assert turn.T @ turn == pytest.approx(np.eye(3), abs=1e-9)
+
+
+def _aviutl(eye: tuple[float, float, float], **values: float) -> CameraView:
+    """.aup2 から読んだカメラ（効き方が AviUtl2） ``eye`` は AviUtl2 の座標（Y は下が正）"""
+    params = dict(CAMERA.create().params)
+    params.update({"manner": "aviutl2", "pos_x": AnimatedValue(eye[0])})
+    params["pos_y"] = AnimatedValue(-eye[1])
+    params["pos_z"] = AnimatedValue(eye[2])
+    params.update({name: AnimatedValue(value) for name, value in values.items()})
+    return camera_view(params, 0, _SIZE)
+
+
+@pytest.mark.parametrize(
+    "eye",
+    [
+        (0.0, 0.01, 0.0),  # c04
+        (0.0, -0.01, 0.0),  # c05
+        (0.0, 1.0, 0.0),  # c10
+        (0.0, 10000.0, 0.0),  # g03
+    ],
+)
+def test_aviutl2_shows_nothing_when_looking_straight_up_or_down(
+    eye: tuple[float, float, float],
+) -> None:
+    # 壊れると、.aup2 の作品で真上か真下をちょうど向いたコマに、AviUtl2 が描かない絵が出る
+    # （#664 の見本 r04 は 30 コマのうち 29 コマがそう 箱の見本では面が 1 色で画面を埋めた）
+    assert _aviutl(eye).blind
+    # 標準の効き方は今までどおり描く（作った作品の見た目を変えない）
+    native = replace(_aviutl(eye), manner="native")
+    assert not native.blind
+
+
+@pytest.mark.parametrize(
+    "eye",
+    [
+        (0.01, 100.0, 0.0),  # t01 横へ 0.01 ずれれば描く
+        (0.0, 100.0, 0.01),  # t05
+        (0.01, 1_000_000.0, 0.0),  # g02 割合で 1e-8 でも描く
+        (0.0, 0.0, 0.0),  # c00 ちょうど重なれば奥を向いて描く
+        (0.0, 0.0, -100.0),  # c03
+    ],
+)
+def test_aviutl2_shows_the_picture_when_off_the_vertical(eye: tuple[float, float, float]) -> None:
+    # 壊れると、真上の近くや目標と重なるコマまで消える
+    assert not _aviutl(eye).blind
+
+
+def test_a_shaking_camera_still_shows_the_picture() -> None:
+    # AviUtl2 は真上を向いても手ぶれの振幅があれば描き（#664 の k01）、
+    # 角度だけでは描かなかった（k02）
+    from sashimono.effects.space import SHAKE
+
+    def shaken(amplitude: float, angle: float) -> CameraView:
+        params = dict(CAMERA.create().params)
+        params.update(manner="aviutl2", pos_y=AnimatedValue(-100.0), pos_z=AnimatedValue(0.0))
+        definition = registry.get(SHAKE)
+        assert definition is not None
+        shake = definition.create(amplitude=amplitude, angle=angle)
+        return camera_view(params, 0, _SIZE, (shake,))
+
+    assert not shaken(5.0, 0.0).blind
+    assert shaken(0.0, 1.0).blind
+
+
+@pytest.mark.parametrize(
+    ("eye", "mark", "seen"),
+    [
+        # AviUtl2 の座標の カメラ・面の印・AviUtl2 が描いた印の中心（視野角 60 #664 の o01〜o07）
+        # o08 は描いた印の画素の中心が印の真ん中から 50 画素ほど離れていて、
+        # 点で比べられないので外した
+        ((0.01, 100.0, 0.0), (150.0, -290.0, 150.0), (439.0, 60.0)),
+        ((-0.01, 100.0, 0.0), (150.0, -290.0, 150.0), (200.0, 299.0)),
+        ((0.0, 100.0, 0.01), (150.0, -290.0, 150.0), (200.0, 60.0)),
+        ((0.0, 100.0, -0.01), (150.0, -290.0, 150.0), (439.0, 299.0)),
+        ((0.01, -100.0, 0.0), (150.0, 290.0, 150.0), (439.0, 299.0)),
+        ((0.0, -100.0, -0.01), (150.0, 290.0, 150.0), (439.0, 60.0)),
+        ((10.0, 100.0, 0.0), (150.0, -290.0, 150.0), (445.0, 31.0)),
+    ],
+)
+def test_near_the_vertical_aviutl2_keeps_the_up_side(
+    eye: tuple[float, float, float],
+    mark: tuple[float, float, float],
+    seen: tuple[float, float],
+) -> None:
+    # 壊れると、真上の少し手前で画面が 90 度か 180 度回る（上を選び直すと o01 の印が
+    # 右上ではなく左上に出た） AviUtl2 は横へ 0.01 しかずれなくても、ずれた向きを上に合わせた
+    point = _aviutl(eye, fov=60.0).project(mark)
+    assert point is not None
+    # 印は 1 辺 60 の四角で、描いた画素の中心は遠近で中心の点から少しずれる
+    assert point == pytest.approx(seen, abs=4.0)
+
+
+def test_turning_a_camera_above_the_target_sideways_keeps_it_above() -> None:
+    # 壊れると、真上のカメラを目標中心回転で横に回しただけで cos(90 度) の端数だけ横へずれ、
+    # AviUtl2 が何も描かないコマ（#664 の k06 k07）に絵が出る
+    from sashimono.effects.space import ORBIT
+
+    definition = registry.get(ORBIT)
+    assert definition is not None
+    params = dict(CAMERA.create().params)
+    params.update(manner="aviutl2", pos_y=AnimatedValue(-100.0), pos_z=AnimatedValue(0.0))
+    orbit = definition.create(horizontal=30.0, vertical=0.0, distance=50.0)
+    view = camera_view(params, 0, _SIZE, (orbit,))
+    assert view.eye == (0.0, 150.0, 0.0)
+    assert view.blind
+
+
+@pytest.mark.parametrize(
+    ("fov", "hidden", "shown"),
+    [
+        # AviUtl2 が写さなかった距離と写した距離（#664 の r13 r14 画面までの距離の 1/20 の前後）
+        (0.0, 51.15, 51.25),
+        (60.0, 15.55, 15.6),
+        (90.0, 8.9, 9.0),
+    ],
+)
+def test_aviutl2_does_not_show_what_is_too_close(fov: float, hidden: float, shown: float) -> None:
+    # 壊れると、.aup2 の作品でカメラのすぐ前を通る物が、AviUtl2 では消えるのに大きく写る
+    def seen(distance: float) -> bool:
+        return _aviutl((0.0, 0.0, -distance), fov=fov).project((0.0, 0.0, 0.0)) is not None
+
+    assert not seen(hidden)
+    assert seen(shown)
+    # 標準の効き方は今までどおり 1 画素の所まで写す
+    native = replace(_aviutl((0.0, 0.0, -hidden), fov=fov), manner="native")
+    assert native.project((0.0, 0.0, 0.0)) is not None
+
+
+@pytest.mark.parametrize(
+    ("eye_x", "target_x", "ahead"),
+    [
+        # 0 の周りの端数は残り、端数の向きを見る（#664 の r10 sx_0_100 は +X の面）
+        (-1.4210854715202004e-14, 0.0, False),
+        # 10 の周りの端数は単精度で消え、重なったときと同じ奥を見る（sx_10_110 など 7 本）
+        (10.0 - 1.4210854715202004e-14, 10.0, True),
+        (100.0 + 1.4210854715202004e-14, 100.0, True),
+    ],
+)
+def test_aviutl2_aims_with_single_precision(eye_x: float, target_x: float, ahead: bool) -> None:
+    # 壊れると、.aup2 の 回転 でカメラが目標に戻るコマで、AviUtl2 と違う面を写す
+    view = replace(_aviutl((eye_x, 0.0, 0.0)), target=(target_x, 0.0, 0.0))
+    forward = view.basis()[2]
+    assert bool(abs(forward[2] - 1.0) < 1e-12) is ahead
+
+
+def test_turning_a_made_camera_above_the_target_keeps_its_old_look() -> None:
+    # 壊れると、作った作品の真上のカメラを目標中心回転で 2 度回したときの行き先が変わる
+    # （前は横に回した経度が次の回転へ残った PR #670 の CodeRabbit の指摘）
+    from sashimono.effects.space import ORBIT
+
+    definition = registry.get(ORBIT)
+    assert definition is not None
+    params = dict(CAMERA.create().params)
+    params.update(pos_y=AnimatedValue(-100.0), pos_z=AnimatedValue(0.0))
+    first = definition.create(horizontal=90.0, vertical=0.0, distance=0.0)
+    second = definition.create(horizontal=0.0, vertical=45.0, distance=0.0)
+    view = camera_view(params, 0, _SIZE, (first, second))
+    assert view.eye == pytest.approx((-70.71, 70.71, 0.0), abs=0.01)
+
+
+@pytest.mark.parametrize("fov", [0.01, 1e-6])
+def test_a_very_narrow_aviutl2_camera_keeps_a_depth_range(fov: float) -> None:
+    # 壊れると、視野角がとても狭いと近い側の限りが遠い側の限りを越え、奥行きの区間が裏返って
+    # 何も写らない（PR #670 の CodeRabbit の指摘） AviUtl2 の位置は ±100000 で止まるので、
+    # カメラから届く物は遠くても約 35 万 それより先に近い側の限りを置いても写る物は変わらない
+    view = replace(_aviutl((0.0, 0.0, -1000.0)), fov=fov, height=4320.0)
+    assert view.near < FAR
+    matrix = view.clip_matrix()
+    assert np.isfinite(matrix).all()
+
+
+def test_an_aviutl2_camera_beyond_single_precision_keeps_a_direction() -> None:
+    # 壊れると、単精度に入らない位置（.exo の 40 桁の値）で向きが無限になり、画素の座標が
+    # 数でなくなる
+    # （PR #670 の CodeRabbit の指摘） 単精度の上限へ寄せると、位置と目標が重なって向きを失う
+    view = replace(_aviutl((0.0, 0.0, -1e39)), target=(0.0, 0.0, -2e39))
+    assert np.isfinite(view.basis()).all()
+    assert view.basis()[2] == pytest.approx((0.0, 0.0, -1.0))
+
+
+@pytest.mark.parametrize(("fov", "ahead"), [(0.01, 10.0), (0.01, -5.0), (60.0, 0.5), (0.0, 30.0)])
+def test_a_shot_is_put_back_where_the_scene_can_draw_it(fov: float, ahead: float) -> None:
+    # 壊れると、近い面をまたいで撮った立体の絵を戻すとき、視野角がとても狭いと画面までの距離が
+    # 遠い側の限りを越え、撮った絵が丸ごと消える（PR #670 の CodeRabbit の指摘）
+    view = replace(_aviutl((0.0, 0.0, -1000.0)), fov=fov)
+    depth = view.shot_depth(ahead)
+    assert view.near < depth < FAR
+
+
+def test_a_made_camera_puts_a_shot_back_as_before() -> None:
+    # 壊れると、作った作品で撮った物を戻す奥行きが変わり、ほかの板との前後が入れ替わる
+    view = _camera()
+    assert view.shot_depth(300.0) == 300.0
+    assert view.shot_depth(0.5) == view.focal
