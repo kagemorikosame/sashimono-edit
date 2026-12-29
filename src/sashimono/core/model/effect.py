@@ -137,7 +137,7 @@ class AnimatedValue:
         eased = _ease(progress, left.interpolation, left.control_points, left.curve)
         return left.value + (right.value - left.value) * eased
 
-    def bounds(self, start: int, end: int) -> tuple[float, float]:
+    def bounds(self, start: int, end: int, *, between: bool = False) -> tuple[float, float]:
         """``start`` から ``end`` まで（両端を含む整数のフレーム）で取る値の一番小さい物と大きい物
 
         補間の行き過ぎ（back の曲線や、制御点が 0..1 の外のベジェ）でキーの外へ出た値も囲む
@@ -146,6 +146,8 @@ class AnimatedValue:
         長いクリップに多くのキーがあるとき フレームの数 x キーの数 の手間になる
         曲線の山は式から出すので、点の間の山も取り逃さない 返す幅は整数のフレームの値より
         わずかに広いことがある（連続した曲線の幅で囲むため）
+        ``between`` なら、フレームの間（小数）で :meth:`at` が取る値も必ず囲む 既定の幅は、
+        右のキーとその 1 つ手前のフレームの間の山を含まない
         """
         if not self.keyframes:
             return self.static, self.static
@@ -170,7 +172,9 @@ class AnimatedValue:
                 found.append(right.value)
                 # 右のキーの所は :meth:`at` もキーの値を返す 式はその手前のフレームまでで囲む
                 # 進み具合 1 を式で読むと、丸めで実際には取らない値（上の 0）が幅に入る
-                high_frame -= 1
+                # フレームの間も見るときは、その丸めの分だけ広くなっても手前の山を落とさない
+                if not between:
+                    high_frame -= 1
                 if high_frame < low_frame:
                     continue
             if left.interpolation is Interpolation.HOLD:

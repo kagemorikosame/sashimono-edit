@@ -907,6 +907,8 @@ def _blend_of(clip: Clip, effects: tuple[Effect, ...], *, staging: str | None = 
     :attr:`BlendMode.OVER_UNIT_KEEP` にし（そこで止めると、後で本当の下の絵へ重ねるときに足す分が
     残らない）、元が通常以外なら越えた分を見ずに前と同じ通常で置く（後ろの効果が受け取る値を
     前の版から変えない）
+
+    加算で重ねる光（AviUtl2 と同じ効き方の フレア と レンズフレア）は :attr:`BlendMode.ADD_LIGHT`
     """
     if staging is not None:
         plain = _is_plain(clip.blend_mode) or _is_plain(staging)
@@ -918,7 +920,18 @@ def _blend_of(clip: Clip, effects: tuple[Effect, ...], *, staging: str | None = 
     blend = _selected(clip.blend_mode)
     if blend == BlendMode.NORMAL and _exceeds_unit(effects):
         return BlendMode.OVER_UNIT
+    if blend == BlendMode.ADD and _adds_light(effects):
+        return BlendMode.ADD_LIGHT
     return blend
+
+
+def _adds_light(effects: tuple[Effect, ...]) -> bool:
+    """効果の並びに、下の絵へそのまま足す光を描く物があるか（無効にした物は数えない）"""
+    for effect in effects:
+        definition = registry.get(effect.kind) if effect.enabled else None
+        if definition is not None and definition.adds_light_with(effect.params):
+            return True
+    return False
 
 
 def _exceeds_unit(effects: tuple[Effect, ...]) -> bool:

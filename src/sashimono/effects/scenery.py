@@ -241,8 +241,9 @@ void main() {
         vec2 base = floor(q / cell);
         // 粒の中心は自分の升目の中にあり、そこから左右へ sway、どの向きへも半径だけ広がる
         // 隣の升目より遠くは、その分の升目の数だけ調べる
-        // 四角の角は半径の √2 倍まで届く
-        float r_reach = max(radius, 0.75) * (shape == 0 ? 1.0 : 1.4143);
+        // 四角の角は半径の √2 倍、星の先はぼかした分だけ伸びて 0.675 + 0.325 / sin(18 度) =
+        // 1.727 倍まで届く（三角の先は 1.325 倍） 足りないと、升目の境で先端が切れる
+        float r_reach = max(radius, 0.75) * (shape == 0 ? 1.0 : shape == 4 ? 1.728 : 1.4143);
         int reach_y = min(int(floor(r_reach / cell)) + 1, REACH_LIMIT);
         int reach_x = min(int(floor((r_reach + abs(sway)) / cell)) + 1, REACH_LIMIT);
         for (int iy = 0; iy <= 2 * REACH_LIMIT; ++iy) {
@@ -926,12 +927,12 @@ float light_rays(vec2 p, float reach, float count, float change) {
     return sum * along;
 }
 
-// 足す光（sRGB）を、加算で重ねるクリップの色と不透明度へ直す
-// 加算は「下と色を足して白で切る」後に不透明度で混ぜるので、色を白まで明るくして薄く重ねると
-// 灰の上で足りなくなる（128 に 92 足すはずが 40） 色を暗く、不透明度を濃くして出す
+// 足す光（sRGB）を、クリップの色と不透明度へ直す AviUtl2 が何も無い所へ書いた絵も、不透明度が
+// いちばん明るい色と同じ値で、色は白まで明るかった（blf_black bfl_black）
+// 重ねる側は、色に不透明度を掛けた光をそのまま足す（EffectDefinition.adds_light）
 vec4 light_added(vec3 light) {
     light = clamp(light, 0.0, 1.0);
-    float alpha = min(4.0 * max(light.r, max(light.g, light.b)), 1.0);
+    float alpha = max(light.r, max(light.g, light.b));
     return vec4(alpha > 0.0 ? scenery_to_linear(light / alpha) : vec3(0.0), alpha);
 }
 """
@@ -1624,6 +1625,11 @@ _VIGNETTE_PARAMETERS: tuple[ParameterSpec, ...] = (
 )
 
 
+def _adds_light(params: Mapping[str, ParamValue]) -> bool:
+    """AviUtl2 と同じ効き方の光か 標準の効き方は、今ある作品の見た目を守るため前の重ね方のまま"""
+    return params.get("manner") == "aviutl"
+
+
 def register_scenery() -> None:
     """生成物と描くシェーダを一覧へ登録する 何度呼んでも 1 回だけ"""
     if VIGNETTE in registry:
@@ -1644,6 +1650,7 @@ def register_scenery() -> None:
                 if source is RAIN
                 else source.parameters,
                 fragment_shader=shader,
+                adds_light=_adds_light if source in (FLARE, LENS_FLARE) else None,
                 # 雨は調べる升目が多いときに描画を分けて重ねる（:func:`rain_passes`）
                 passes=_RAIN_PASS_CEILING if source is RAIN else 1,
                 pass_count=rain_passes if source is RAIN else None,

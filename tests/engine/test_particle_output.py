@@ -87,6 +87,27 @@ class TestTable:
         assert len(_table(60, lifetime=0.5)) == 6
         assert len(_table(599)) == 100
 
+    def test_a_life_that_swells_between_two_frames_is_kept(self) -> None:
+        """寿命の幅を整数のフレームだけで見ると、0.5 フレームに生まれて寿命の山に当たった粒を、
+        まだ生きているのに飛ばす 山の無いフレームの幅（0.01 秒から 0.1 秒）で終わりと読む"""
+        life = AnimatedValue(
+            0.01,
+            (
+                Keyframe(0, 0.01, Interpolation.BEZIER, (1 / 3, 2.0, 2 / 3, 2.0)),
+                Keyframe(1, 0.1),
+            ),
+        )
+        # 1 秒 120 個 頭の 2 粒（0 と 0.5 フレーム）だけを放って止める
+        table = _table(
+            7,
+            _moment(7, duration=60),
+            rate=120.0,
+            lifetime=life,
+            stop_before=1.0 - 1.0 / 120.0,
+        )
+        assert life.at(0.5) > 0.12
+        assert len(table) == 1
+
     def test_the_end_stops_new_particles(self) -> None:
         """終わりの前に放つのを止めないと、クリップの切れ目で粒が途中で消える"""
         moment = _moment(119, duration=120)
@@ -253,11 +274,23 @@ def gl() -> Iterator[OffscreenGLContext]:
 def draw(gl: OffscreenGLContext) -> Callable[..., np.ndarray]:
     """白い 20 画素の四角を放って、``frame`` の絵の明るさを返す"""
 
-    def run(frame: int, *, shape: str = "rect", size: float = 20.0, **values: object) -> np.ndarray:
+    def run(
+        frame: int,
+        *,
+        shape: str = "rect",
+        size: float = 20.0,
+        two_tone: bool = False,
+        **values: object,
+    ) -> np.ndarray:
         given = {"spread": 0.0, "rate": 10.0, "speed": 0.0, **values}
         effect = registry.require(PARTICLE_OUTPUT).create(**given)  # type: ignore[arg-type]
         source = SHAPE.create(shape=shape, width=size, height=size, color=(1.0, 1.0, 1.0, 1.0))
-        renderer = FrameRenderer(_project(source_effects=(effect,), source=source), context=gl)
+        # 右の半分を黒、左の半分を白で塗る（90 度は右が開始色）
+        tones = registry.require("gradient").create(
+            start_color=(0.0, 0.0, 0.0, 1.0), end_color=(1.0, 1.0, 1.0, 1.0), angle=90.0, span=1.0
+        )
+        project = _project(source_effects=(*((tones,) if two_tone else ()), effect), source=source)
+        renderer = FrameRenderer(project, context=gl)
         try:
             return renderer.render(frame)[..., 0].astype(np.float64)
         finally:
@@ -294,9 +327,15 @@ class TestDrawing:
 
     def test_older_particles_come_in_front(self, draw: Callable[..., np.ndarray]) -> None:
         """重なりは古い粒が手前 逆にすると、後から放った粒が前の粒を隠す"""
-        # 古い粒ほど薄い 手前の薄い粒の下から、奥の濃い粒が透けて見える
-        image = draw(6, transparency=_keys((0, 50.0), (6, 100.0)), rate=10.0)
-        assert image[HEIGHT // 2, WIDTH // 2] == pytest.approx(127.0, abs=3.0)
+        # 左が明るく右が暗い素材を、右へ 60 画素動かしながら 2 粒放つ 2 粒とも不透明なので、
+        # 重なった所には手前の粒だけが見える 半透明の粒の重なりは、順を替えても明るさが同じ
+        image = draw(6, emitter_x=_keys((0, -30.0), (6, 30.0)), size=120.0, two_tone=True)
+        row = image[HEIGHT // 2]
+        centre = WIDTH // 2
+        # 古い粒は -90 から 30 まで（-30 より右が暗い） 新しい粒は -30 から 90 まで（30 まで明るい）
+        assert row[centre - 60] == pytest.approx(255.0, abs=3.0)
+        assert row[centre] < 60.0
+        assert row[centre + 60] < 60.0
 
     def test_overlaps_are_mixed_in_srgb(self, draw: Callable[..., np.ndarray]) -> None:
         """半透明の白を 2 枚重ねると sRGB で 0.75 リニアで混ぜると 0.88 まで明るくなる"""

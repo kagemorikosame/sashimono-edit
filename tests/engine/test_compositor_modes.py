@@ -239,6 +239,41 @@ class TestOverUnit:
         assert normal[..., :3].max() > 1.2
         assert np.abs(normal - over).max() <= 1.0 / 255.0
 
+    @pytest.mark.parametrize("encoded", [False, True], ids=["linear", "srgb"])
+    def test_light_is_added_to_the_picture_below(
+        self, gl_context: OffscreenGLContext, encoded: bool
+    ) -> None:
+        # 薄い光を、足して白で切ってから不透明度で混ぜると、明るい絵の上で弱くなる
+        # リニアの作品でも同じ量（sRGB の値）を足す 違うと、設定で光の強さが変わる
+        def lit(level: int, alpha: int) -> float:
+            with gl_context:
+                compositor = Compositor(8, 8, encoded=encoded)
+                base = Texture.from_array(np.full((8, 8, 4), (*[level] * 3, 255), dtype=np.uint8))
+                top = Texture.from_array(np.full((8, 8, 4), (*[255] * 3, alpha), dtype=np.uint8))
+                compositor.begin((0.0, 0.0, 0.0, 1.0))
+                compositor.draw(base)
+                compositor.draw(top, blend=BlendMode.ADD_LIGHT)
+                result = float(compositor.read()[4, 4, 0])
+                compositor.release()
+                base.release()
+                top.release()
+            return result
+
+        assert lit(192, 30) == pytest.approx(222.0, abs=1.0)
+        assert lit(230, 20) == pytest.approx(250.0, abs=1.0)
+        assert lit(230, 60) == 255.0
+
+    @pytest.mark.parametrize("encoded", [False, True], ids=["linear", "srgb"])
+    def test_light_does_not_darken_a_bright_backdrop(
+        self, gl_context: OffscreenGLContext, encoded: bool
+    ) -> None:
+        # 下の絵に溜まった 1 を越える値を白で止めると、光の届いた所だけが暗く沈む
+        clear = (0.0, 0.0, 0.0, 0.0)
+        drawn = self._draw(
+            gl_context, BlendMode.ADD_LIGHT, encoded=encoded, background=clear, hdr=2.0
+        )
+        assert drawn[..., :3].min() >= 2.0 - 1.0 / 255.0
+
 
 class TestProjection:
     def test_nothing_moves_when_flat(self) -> None:

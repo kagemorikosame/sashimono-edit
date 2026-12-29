@@ -102,6 +102,38 @@ def test_every_frame_is_inside_the_bounds() -> None:
         assert high >= max(values) - 1e-9, (shape, interpolation, points)
 
 
+def test_the_values_between_frames_are_inside_too() -> None:
+    """粒はフレームの間にも生まれる 整数のフレームだけの幅で寿命を見ると、右のキーの手前の
+    山で生まれた粒を、まだ生きているのに終わったと読む"""
+    chooser = random.Random(674)
+    outside = 0
+    for _ in range(300):
+        points = tuple(chooser.uniform(low, high) for low, high in ((0, 1), (-1.5, 2.5)) * 2)
+        first = chooser.randint(0, 5)
+        frames = (first, first + chooser.randint(1, 4), first + chooser.randint(5, 9))
+        value = AnimatedValue(
+            keyframes=tuple(
+                Keyframe(
+                    frame,
+                    chooser.uniform(-100.0, 100.0),
+                    Interpolation.BEZIER,
+                    (points[0], points[1], points[2], points[3]),
+                )
+                for frame in frames
+            )
+        )
+        start = chooser.randint(0, 12)
+        end = start + chooser.randint(0, 6)
+        inside = [value.at(start + (end - start) * step / 200.0) for step in range(201)]
+        low, high = value.bounds(start, end, between=True)
+        assert low <= min(inside) + 1e-9
+        assert high >= max(inside) - 1e-9
+        narrow_low, narrow_high = value.bounds(start, end)
+        outside += min(inside) < narrow_low - 1e-6 or max(inside) > narrow_high + 1e-6
+    # 既定の幅で足りるなら、この試験は何も見ていない
+    assert outside > 10
+
+
 def test_the_work_does_not_grow_with_the_clip() -> None:
     """名前の付いた曲線やベジェは式で囲むので、区間の長さによらず at() を読まない"""
     value = AnimatedValue(

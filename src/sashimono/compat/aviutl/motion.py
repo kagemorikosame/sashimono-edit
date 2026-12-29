@@ -436,9 +436,12 @@ def _hokan_partners(
     旗の違う行は 1 行ずつ決まり、相手の値を見なかった（m9hk53 m9hk54）
     軸が 2 つだけの組（部分フィルタ の X Y など）では、相手を 2 度数えた形になった（#595 の
     ``opf16`` 1 度だけだと 9 画素、相手を見ないと 33 画素ずれ、2 度数えると 0.5 画素の内）
+    2 つだけの組の 補間移動(回転) も同じで、相手も (回転) の時だけ混ざった（``opf21`` ``opf22``）
     値の数が中間点と合わない行・参照式の行は、AviUtl2 の書いた物ではないので混ぜない
     """
-    if group is None or motion.method != "補間移動":
+    if group is None or not (
+        motion.method == "補間移動" or (motion.method == "補間移動(回転)" and _flat(group))
+    ):
         return []
     found: list[tuple[float, ...]] = []
     for index, raw in enumerate(group):

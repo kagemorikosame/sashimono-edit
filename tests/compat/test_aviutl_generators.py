@@ -6,6 +6,8 @@ AviUtl2 に描かせた絵を測って決めた（``tools/aviutl_generator_probe
 
 from __future__ import annotations
 
+import math
+import random
 import time
 from collections.abc import Mapping
 from dataclasses import replace
@@ -13,13 +15,22 @@ from dataclasses import replace
 import pytest
 
 from sashimono.compat.aviutl.exo import parse_exo
-from sashimono.compat.aviutl.mapping import map_object
+from sashimono.compat.aviutl.mapping import _most_particles, map_object
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
-from sashimono.core.model import AnimatedValue, Clip, Effect, Keyframe, ParamValue
+from sashimono.core.model import (
+    AnimatedValue,
+    Clip,
+    Effect,
+    Interpolation,
+    Keyframe,
+    ParamValue,
+)
 from sashimono.core.model.timeline import GROUP_LAYERS
 from sashimono.core.timebase import FrameRate
+from sashimono.effects import ParamInput, particle_output, registry
+from sashimono.effects.definition import QuadMoment
 from sashimono.effects.particle_output import PARTICLE_OUTPUT
 from sashimono.effects.scenery import VIGNETTE
 from sashimono.effects.sources import FILTER, GROUP
@@ -327,6 +338,83 @@ class TestPlacements:
         ):
             _, report = _map("図形\nサイズ=40", many + body, frames="0,599")
             assert any("同時に居る粒の数" in line for line in report.missing), body
+
+    def test_a_particle_that_never_leaves_is_counted(self) -> None:
+        """速さだけで画面を出る時を見積もると、その場に残る粒が上限を越えても記録が出ない"""
+        for body in (
+            # 放つ所が止まっているので、動く向きに合わせる粒はその場に残る
+            "出力方向の基準を移動方向にする=1\n出力速度=2000.0",
+            # 放つ向きの加速度と重力が打ち消し合う（向き 180 は上）
+            "出力方向=180.00\n拡散角度=0.00\n出力速度=0.0\n加速度=400.0\n重力=400.00",
+        ):
+            _, report = _map(
+                "図形\nサイズ=40", f"パーティクル出力\n出力頻度=1000.0\n{body}", frames="0,599"
+            )
+            assert any("同時に居る粒の数" in line for line in report.missing), body
+
+    def test_the_first_and_the_last_particle_are_counted(self) -> None:
+        """1024 個 x 4 秒は 4096 だが、粒 0 と寿命ちょうどの粒も居るので 4097 粒になる"""
+        body = "パーティクル出力\n出力速度=0.0\n生存時間=4.00\n出力頻度="
+        _, over = _map("図形\nサイズ=40", f"{body}1024.0", frames="0,599")
+        assert any("同時に居る粒の数" in line for line in over.missing)
+        # 1 秒 1023 個なら 4093 粒 数え過ぎると、描けている作品まで記録に出る
+        _, under = _map("図形\nサイズ=40", f"{body}1023.0", frames="0,599")
+        assert not any("同時に居る粒の数" in line for line in under.missing)
+
+    def test_particles_that_leave_the_screen_are_not_counted_for_ever(self) -> None:
+        """画面の外へ出たまま戻らない粒まで数えると、ありふれた噴水が描けない物として出る"""
+        fast = "パーティクル出力\n出力頻度=200.0\n出力速度=2000.0"
+        _, report = _map("図形\nサイズ=40", fast, frames="0,3599")
+        assert not any("同時に居る粒の数" in line for line in report.missing)
+
+    def test_no_cut_goes_without_a_note(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """描く側が実際に数えた粒と比べる 見積もりが下回ると、古い粒が記録も無く消える"""
+        monkeypatch.setattr(particle_output, "MAX_DRAWN", 10**9)
+        chooser = random.Random(674)
+
+        def pick(*choices: float) -> ParamInput:
+            """止まった値か、2 点か 3 点で動く値 行き過ぎる曲線も混ぜる"""
+            if chooser.random() < 0.65:
+                return chooser.choice(choices)
+            points = (chooser.random(), chooser.uniform(-1, 2), chooser.random(), 1.5)
+            shape = chooser.choice((Interpolation.LINEAR, Interpolation.BEZIER, Interpolation.HOLD))
+            frames = sorted(chooser.sample(range(600), chooser.randint(2, 3)))
+            return AnimatedValue(
+                keyframes=tuple(Keyframe(f, chooser.choice(choices), shape, points) for f in frames)
+            )
+
+        cut = shortened = 0
+        for number in range(400):
+            values: dict[str, ParamInput] = {
+                "rate": pick(200.0, 700.0, 1024.0, 2000.0),
+                "speed": pick(0.0, 100.0, 2000.0, 6000.0, -3000.0),
+                "acceleration": pick(0.0, 0.0, 400.0, -400.0, 3000.0),
+                "gravity": pick(0.0, 0.0, 400.0, -400.0, 5000.0),
+                "lifetime": pick(0.0, 0.0, 2.0, 4.0, 8.0),
+                "stop_before": chooser.choice((0.0, 0.0, 3.0, 20.0)),
+                "emit_angle": pick(0.0, 90.0, 180.0),
+                "spread": chooser.choice((0.0, 30.0, 360.0)),
+                "size": pick(20.0, 100.0, 400.0),
+                "growth": chooser.choice((0.0, 0.0, -10.0, 50.0)),
+                "emitter_x": pick(0.0, 300.0, -900.0),
+                "emitter_y": pick(0.0, 200.0),
+                "emitter_z": pick(0.0, 0.0, 2000.0, -500.0),
+                "follow_direction": chooser.random() < 0.3,
+                "random_place": chooser.random() < 0.2,
+            }
+            effect = registry.require(PARTICLE_OUTPUT).create(**values)
+            most = _most_particles(effect.params, 600, 60.0, math.hypot(40.0, 40.0) + 8.0)
+            endless = _most_particles(effect.params, 600, 60.0, None)
+            shortened += most < endless
+            for frame in (chooser.randrange(600), 599):
+                # 読み込みが見ている一番大きい画面（一辺 8192）で数える
+                moment = QuadMoment(frame, 60.0, 600, 1.0, math.hypot(20.0, 20.0), 4096.0, 4096.0)
+                drawn = len(particle_output.particle_table(effect.params, moment))
+                assert drawn <= most, (number, frame, values)
+                cut += drawn > 4096
+        # 上限を越える組と、画面の外へ出ると言えた組が無ければ、この試験は何も見ていない
+        assert cut > 50
+        assert shortened > 30
 
     @pytest.mark.parametrize(
         ("body", "frames"),

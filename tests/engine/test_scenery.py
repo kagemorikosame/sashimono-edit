@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any, ClassVar
@@ -815,6 +816,46 @@ class TestMeasuredLights:
         (plain,) = _render(_project(_clip(_grey(0.2)), settings=SMALL), gl_context, 0)
         assert np.abs(np.minimum(plain[:, :, :3] + black, 255.0) - grey).max() <= 3.0
 
+    @pytest.mark.parametrize("kind", [FLARE, LENS_FLARE], ids=lambda source: source.kind)
+    @pytest.mark.parametrize("level", [0.5, 0.9])
+    def test_the_light_is_as_strong_over_a_bright_picture(
+        self, gl_context: OffscreenGLContext, kind: SourceDefinition, level: float
+    ) -> None:
+        """足して白で切ってから不透明度で混ぜると、明るい空の上の光が弱まる（e6e6e6 の上で
+        25 足して白になるはずの所が、16 足りない灰に留まった blf_e6e6e6 bfl_e6e6e6）"""
+        source = kind.create(manner="aviutl", blink=0.0)
+        black = self._over(0.0, source, gl_context)
+        bright = self._over(level, source, gl_context)
+        (plain,) = _render(_project(_clip(_grey(level)), settings=SMALL), gl_context, 0)
+        assert np.abs(np.minimum(plain[:, :, :3] + black, 255.0) - bright).max() <= 2.0
+
+    def test_the_light_stays_thin_over_nothing(self, gl_context: OffscreenGLContext) -> None:
+        """下に何も無い所では、光は自分の色と不透明度のまま残る 黒く塗ると、透過で書き出した
+        光の周りが黒い板になる"""
+        light = replace(_clip(FLARE.create(manner="aviutl", blink=0.0)), blend_mode="add")
+        renderer = FrameRenderer(_project(light, settings=SMALL), context=gl_context)
+        try:
+            alpha = renderer.render(0, transparent=True)[:, :, 3]
+        finally:
+            renderer.close()
+        assert alpha[180, 320] == 255.0
+        assert alpha.min() < 20.0
+
+    def test_other_adding_clips_are_mixed_as_before(self, gl_context: OffscreenGLContext) -> None:
+        """光の足し方を加算の全部に当てると、今ある作品の半透明の加算が明るくなる"""
+        from sashimono.engine.gpu.compositor import BlendMode
+        from sashimono.engine.render.renderer import _blend_of
+
+        for manner, expected in (("aviutl", BlendMode.ADD_LIGHT), ("native", BlendMode.ADD)):
+            for source in (FLARE, LENS_FLARE):
+                light = with_scenery(replace(_clip(source.create(manner=manner)), blend_mode="add"))
+                assert _blend_of(light, light.effects) == expected
+        plate = replace(_clip(_grey(0.5)), blend_mode="add")
+        assert _blend_of(plate, plate.effects) == BlendMode.ADD
+        # 選んだ合成が加算でなければ、選んだ方のまま
+        screen = with_scenery(replace(_clip(FLARE.create(manner="aviutl")), blend_mode="screen"))
+        assert _blend_of(screen, screen.effects) == "screen"
+
     @staticmethod
     def _parts(**values: Any) -> GeneratedSource:
         """虹輪と光輪だけのレンズフレア"""
@@ -853,6 +894,37 @@ class TestMeasuredLights:
 
 
 class TestGrains:
+    @pytest.mark.parametrize("shape", ["circle", "square", "triangle", "hexagon", "star"])
+    def test_no_tip_is_cut_at_the_border_of_a_square(
+        self, gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch, shape: str
+    ) -> None:
+        """調べる升目が足りないと、星の先が升目の境でまっすぐ切れる 1 つ遠くまで調べた絵と比べる"""
+        # 一番手前の層だけ、半径を升目の一辺の 0.7 倍にする 星の先（1.727 倍）は隣の升目を越える
+        # 奥の層まで大きいと、ほかの粒に隠れて先端の欠けが見えない
+        cell = math.sqrt(960.0 * 540.0 / (6000.0 / 12.0))
+        nearest = 1.0 + 100.0 * 0.5 / 12.0
+        snow = SNOW.create(
+            count=6000.0,
+            size=cell * 0.7 / 0.67 * nearest,
+            depth=100.0,
+            sway_width=0.0,
+            shape=shape,
+        )
+        project = _project(_clip(snow), settings=WIDE)
+        (drawn,) = _render(project, gl_context, 0)
+        known = registry.require(drawing_kind("snow"))
+        near = "int(floor(r_reach / cell)) + 1"
+        near_x = "int(floor((r_reach + abs(sway)) / cell)) + 1"
+        shader = known.fragment_shader
+        assert shader is not None and near in shader and near_x in shader
+        farther = shader.replace(near, near[:-1] + "3")
+        farther = farther.replace(near_x, near_x[:-1] + "3")
+        monkeypatch.setitem(
+            registry._definitions, known.kind, replace(known, fragment_shader=farther)
+        )
+        (wide,) = _render(project, gl_context, 0)
+        assert np.abs(drawn - wide).max() <= 1.0
+
     @pytest.mark.parametrize("source", [SNOW, RAIN], ids=lambda source: source.kind)
     def test_small_grains_keep_their_places(
         self, gl_context: OffscreenGLContext, source: SourceDefinition

@@ -211,7 +211,9 @@ class _Births:
         while waiting and room > 0:
             low, high = waiting.pop()
             first, last = (n / self._per_second * self._fps for n in (low, high))
-            shortest, longest = life.bounds(math.floor(first), math.ceil(last))
+            # 粒はフレームの間にも生まれる 整数のフレームの幅で見ると、その間の山で寿命が
+            # 延びた粒を、生きているのに飛ばす
+            shortest, longest = life.bounds(math.floor(first), math.ceil(last), between=True)
             youngest = self._now - high / self._per_second
             # 0 以下は消えない 終わりの端数の幅は、下で 1 粒ずつ見るときより広く取る
             if shortest > 0.0 and youngest > longest + 1e-3:

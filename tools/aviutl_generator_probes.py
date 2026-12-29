@@ -609,6 +609,11 @@ def probes(folder: Path) -> tuple[Probe, ...]:
         "opf17_place_spin": {"X": "0,200,回転,0", "Y": "0,100,回転,0"},
         "opf18_place_turn": {"X": "-300,300,直線移動(回転),0", "Y": "0,200,直線移動(回転),0"},
         "opf19_place_x_only": {"X": both["X"]},
+        "opf21_place_curve_turn": {
+            "X": "-500,500,0,補間移動(回転),0",
+            "Y": "0,300,-300,補間移動(回転),0",
+        },
+        "opf22_place_mixed": {"X": both["X"], "Y": "0,300,-300,補間移動(回転),0"},
         "opf20_place_flags": {"X": both["X"], "Y": "0,300,-300,補間移動,3"},
     }
     curved = [HEADER, "#frames=0,20,59"]
@@ -1107,6 +1112,23 @@ def fourth_rest_probes(folder: Path) -> tuple[Probe, ...]:
         block = generator(name, **values)
         add(f"{head}_black", [block, draw()])
         add(f"{head}_gray", gray, [block, draw()])
+    # 明るい板の上で、足した光がどこで白に止まるか 半分透けた光と、合成モードを選んだ物も見る
+    for level in ("404040", "c0c0c0", "e6e6e6"):
+        plate = [_with(square(1080, level), 縦横比="0.00"), draw()]
+        for name, head, values in (
+            ("レンズフレア", "blf", {"点滅": "0.00", "光芒変化速度": "0.0"}),
+            ("フレア", "bfl", {"点滅": "0.00"}),
+        ):
+            block = generator(name, **values)
+            add(f"{head}_{level}", plate, [block, draw()])
+            add(f"{head}_{level}_half", plate, [block, _with(draw(), 透明度="50.00")])
+            add(f"{head}_{level}_add", plate, [block, _with(draw(), 合成モード="加算")])
+    add("blf_black", [generator("レンズフレア", 点滅="0.00", 光芒変化速度="0.0"), draw()])
+    add("bfl_black", [generator("フレア", 点滅="0.00"), draw()])
+    for faded in ("5.00", "10.00", "25.00", "50.00", "75.00"):
+        for name, head in (("レンズフレア", "blf"), ("フレア", "bfl")):
+            block = generator(name, 点滅="0.00", 光芒変化速度="0.0")
+            add(f"{head}_faded{faded}", [block, _with(draw(), 透明度=faded)])
     for blur, power in (("60.0", "100.0"), ("60.0", "15.0"), ("150.0", "30.0"), ("150.0", "0.0")):
         bokeh = generator(
             "周辺ボケ光量", ボケ=blur, 光量="100.0", 半径="50.0", 境界="50.0", 光の強さ=power

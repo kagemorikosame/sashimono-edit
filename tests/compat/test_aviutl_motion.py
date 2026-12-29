@@ -297,6 +297,31 @@ class TestInterpolatedMove:
         for at, x in ((10, -219.0), (25, -26.0), (40, 0.0), (50, 0.0)):
             assert float(across.at(at)) == pytest.approx(x, abs=1.0)
 
+    def test_a_pair_of_turning_rows_shares_its_pace(self) -> None:
+        # 部分フィルタの X と Y を 補間移動(回転) にした道筋（opf21 opf22 で AviUtl2 に描かせた
+        # 四角の真ん中を読んだ） 相手を見ずに読むと、X で 22・Y で 32 画素ずれた所を通る
+        x, y = "-500,500,0", "0,300,-300"
+        turning = "補間移動(回転),0"
+        both = [f"{x},{turning}", f"{y},{turning}"]
+        mixed = [f"{x},補間移動,0", f"{y},{turning}"]
+        at = (6, 12, 18, 24, 30)
+        measured = (
+            (both, (-116.0, 266.0, 478.0, 498.0, 441.0), (146.0, 274.0, 311.0, 254.5, 162.0)),
+            # 移動方法の違う行は、相手を見ずに 1 行ずつ決まる
+            (mixed, (-106.0, 287.0, 487.0, 483.0, 419.0), (129.0, 242.0, 297.0, 277.0, 193.0)),
+        )
+        for group, xs, ys in measured:
+            for axis, seen in enumerate((xs, ys)):
+                value = animated_value(
+                    group[axis],
+                    points=(0, 20, 59),
+                    log=CompatibilityReport(),
+                    label="部分フィルタ",
+                    group=group,
+                    axis=axis,
+                )
+                assert [value.at(frame) for frame in at] == pytest.approx(seen, abs=0.6)
+
     def test_a_flat_segment_stays_flat(self) -> None:
         # AviUtl2 は値の同じ区間で 1 画素も動かなかった 曲線にすると行き過ぎて戻る
         params, _ = _transform("X=-300,-300,300,補間移動,0", frame="0,20,59")

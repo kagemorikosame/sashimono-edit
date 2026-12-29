@@ -84,6 +84,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import EffectDefinition, registry
+from sashimono.effects.edges import CAMERA_DISTANCE
 from sashimono.effects.manner import AVIUTL, AVIUTL_TREMBLE, MANNER
 from sashimono.effects.optics import MAX_PARTICLES
 from sashimono.effects.particle_output import MAX_DRAWN, PARTICLE_OUTPUT
@@ -1730,7 +1731,16 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
             # 放つ所を動かしたときに、もう放った粒まで一緒に動く
             seed = (obj.layer * 1009 + obj.start) % 100000
             effects.append(
-                _measured_particles(entry, points, log, seed, obj.duration / float(rate.fps))
+                _measured_particles(
+                    entry,
+                    points,
+                    log,
+                    seed,
+                    duration=obj.duration,
+                    fps=float(rate.fps),
+                    # 前のフィルタは絵を広げうるので、図形をそのまま放つ時だけ大きさが分かる
+                    reach=None if effects else _shape_reach(source),
+                )
             )
             blend = _blend_of(entry, log)
             continue
@@ -3268,7 +3278,14 @@ _PARTICLE_CHECKS: dict[str, str] = {
 
 
 def _measured_particles(
-    entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport, seed: int, seconds: float
+    entry: ExoEntry,
+    points: tuple[int, ...],
+    log: CompatibilityReport,
+    seed: int,
+    *,
+    duration: int,
+    fps: float,
+    reach: float | None,
 ) -> Effect:
     """AviUtl2 の パーティクル出力 を ``particle_output`` へ（#595 の ``xpt`` から ``vpt``）
 
@@ -3293,8 +3310,7 @@ def _measured_particles(
     for key, name in _PARTICLE_CHECKS.items():
         values[name] = not _is_off(entry.params.get(key, "0"))
     # 描く側は上限を越えた古い粒を描かないので、黙って消さずに記録する
-    alive = _most_particles(values, seconds)
-    if not math.isfinite(alive) or alive > MAX_DRAWN:
+    if _most_particles(values, duration, fps, reach) > MAX_DRAWN:
         log.note_missing(
             f"{entry.name}の同時に居る粒の数（上限 {MAX_DRAWN} を超えた古い粒は描かない）"
         )
@@ -3304,43 +3320,83 @@ def _measured_particles(
     return registry.require(PARTICLE_OUTPUT).create(**values, seed=float(seed))
 
 
-def _most_particles(values: Mapping[str, ParamInput], seconds: float) -> float:
-    """``particle_output`` の同時に見える粒の多くての見込み
+#: 粒が画面の外へ出切ったと言うための、画面の広さ（一辺） 読み込む時には置く先の画面が
+#: 分からないので、8K より広く取る 狭く見ると、大きい画面で記録が漏れる
+_WIDEST_SCREEN = 8192.0
 
-    寿命 0 の粒は消えないので、画面の対角線（1920x1080 で 2203 画素）を進み切るまで見えると数える
-    速さ 0 や途中で止まる粒はいつまでも残る 初めの速さだけで見積もると、置いて行く粒や
-    ブレーキの掛かる粒が上限を越えても、記録も無く古い方から消える
+
+def _most_particles(
+    values: Mapping[str, ParamInput], duration: int, fps: float, reach: float | None
+) -> float:
+    """``particle_output`` が 1 枚で描く粒の、これより多くはならない数
+
+    放つ期間と寿命だけで、描く側（:class:`~sashimono.effects.particle_output._Births`）と同じく
+    粒 0 と寿命ちょうどの粒も入れて数える それより短く居ると見てよいのは、画面の外へ出たまま
+    戻らないと言える時だけ（:func:`_gone_after`） 速さから見積もると、止まる粒や打ち消し合う
+    粒が上限を越えても、記録も無く古い方から消える
     """
-
-    def span(name: str) -> tuple[float, float]:
-        value = values[name]
-        assert isinstance(value, AnimatedValue)
-        return _range(value)
-
-    def weakest(low: float, high: float) -> float:
-        return 0.0 if low <= 0.0 <= high else min(abs(low), abs(high))
-
-    across = 2203.0
-    slow, fast = span("speed")
-    speed, top = weakest(slow, fast), max(abs(slow), abs(fast))
-    push, gravity = span("acceleration"), span("gravity")
-    stay = math.inf
-    for pull in (weakest(*push), weakest(*gravity)):
-        if pull > 0.0:
-            # 逆向きに放っても、この時間があれば止まって戻り、画面の反対へ抜ける
-            stay = min(stay, (top + math.sqrt(top * top + 2.0 * pull * across)) / pull)
-    turns_back = gravity != (0.0, 0.0) or push[0] * fast < 0.0 or push[1] * slow < 0.0
-    if speed > 0.0 and not turns_back:
-        stay = min(stay, across / speed)
-    shortest, longest = span("lifetime")
+    stop, rate = values["stop_before"], values["rate"]
+    assert isinstance(stop, AnimatedValue)
+    assert isinstance(rate, AnimatedValue)
+    # 終わりの 出力終了調整 秒は放たない 描く側と同じく、クリップの頭の値で見る
+    emitting = min((duration - 1) / fps, duration / fps - stop.at(0))
+    shortest, longest = _range(values["lifetime"])
+    stay = _gone_after(values, reach)
     if shortest > 0.0:
         stay = min(stay, longest)
-    # 出力終了調整 の間は放たない 数えると、放つのを早く止めた物まで上限を越えたと書かれる
-    # 描く側と同じく、クリップの頭の値で見る
-    stop = values["stop_before"]
-    assert isinstance(stop, AnimatedValue)
-    emitting = max(seconds - max(stop.at(0), 0.0), 0.0)
-    return max(span("rate")[1], 0.0) * min(stay, emitting)
+    most = max(_range(rate)[1], 0.0)
+    if emitting < 0.0 or most <= 0.0:
+        return 0.0
+    if not math.isfinite(most):
+        return math.inf
+    # 描く側の端数の幅（1e-6）より広く取る
+    return math.floor(most * (min(stay, emitting) + 1e-5) + 1e-5) + 1
+
+
+def _gone_after(values: Mapping[str, ParamInput], reach: float | None) -> float:
+    """生まれてからこの秒数を過ぎた粒は画面に掛からない、と言える秒数 言えなければ無限大
+
+    ``reach`` は粒の絵の、中心から一番遠い所までの長さ 分からなければ ``None`` で、いつも無限大
+    速さ・加速度・重力は生まれた時の値のまま動くので、その幅の一番遅い組で見る
+    """
+    names = ("speed", "acceleration", "gravity", "size", "growth")
+    spans = {name: _range(values[name]) for name in (*names, "emitter_x", "emitter_y", "emitter_z")}
+    if reach is None or any(not abs(end) < 1e8 for span in spans.values() for end in span):
+        return math.inf
+    if spans["growth"][1] > 0.0:
+        # 育つ粒は、中心が遠くへ行っても縁が画面に残りうる
+        return math.inf
+    radius = reach * max(spans["size"][1], 0.0) * 0.01
+    near, far = spans["emitter_z"]
+    if near - radius <= -0.9 * CAMERA_DISTANCE:
+        # カメラの近くをまたぐ粒は、どこにあっても描かれうる
+        return math.inf
+    # 奥の粒ほど、画面の中央へ寄って見える
+    wide = math.sqrt(0.5) * _WIDEST_SCREEN * max(1.0 + (far + radius) / CAMERA_DISTANCE, 1.0)
+    edge = wide + 1.5 * radius
+    edge += math.hypot(*(max(map(abs, spans[name])) for name in ("emitter_x", "emitter_y")))
+
+    (slow, fast), (weak, strong) = spans["speed"], spans["acceleration"]
+    pull = max(map(abs, spans["gravity"]))
+    down = (
+        0.0
+        if spans["gravity"][0] <= 0.0 <= spans["gravity"][1]
+        else min(map(abs, spans["gravity"]))
+    )
+    # (初めの速さ, 加速度) の下の端 重力は、放つ向きの動きを一番じゃまする向きと見る
+    # 先頭の 1 つは縦だけを見て、放つ向きの動きが重力を一番じゃますると見た物
+    ways = [(-max(abs(slow), abs(fast)), down - max(abs(weak), abs(strong)))]
+    if values["follow_direction"] is not True:
+        # 動く向きに合わせる物は、放つ所が止まっていると放つ向きが無く、その場に残る
+        ways += [(slow, weak - pull), (-fast, -strong - pull)]
+    found = math.inf
+    for speed, push in ways:
+        if push > 0.0:
+            # speed t + push t^2 / 2 が edge を最後に越える時 この先は増え続ける
+            found = min(found, (math.sqrt(speed * speed + 2.0 * push * edge) - speed) / push)
+        elif push == 0.0 and speed > 0.0:
+            found = min(found, edge / speed)
+    return found
 
 
 def _peak(value: AnimatedValue) -> float:
@@ -3348,7 +3404,17 @@ def _peak(value: AnimatedValue) -> float:
     return _range(value)[1]
 
 
-def _range(value: AnimatedValue) -> tuple[float, float]:
+def _shape_reach(source: GeneratedSource | None) -> float | None:
+    """図形の絵の、中心から一番遠い所までの長さ（多めに見る） 図形でなければ ``None``"""
+    if source is None or source.kind != "shape":
+        return None
+    sizes = [source.params.get(name) for name in ("width", "height")]
+    if not all(isinstance(size, AnimatedValue) for size in sizes):
+        return None
+    return math.hypot(*(_range(size)[1] for size in sizes if isinstance(size, AnimatedValue))) + 8.0
+
+
+def _range(value: ParamInput) -> tuple[float, float]:
     """動く値のいちばん小さい所と大きい所
 
     補間移動 のベジェはキーの値の外へ出る（``400,399,0`` でも 600F は 440 ほど） キーの値だけ
@@ -3356,10 +3422,12 @@ def _range(value: AnimatedValue) -> tuple[float, float]:
     出す フレームごとに ``at`` で引くと、長い尺や中間点の多い物（反復移動で 3601 キー）で
     読み込みが返らなくなる
     """
+    assert isinstance(value, AnimatedValue)
     if not value.is_animated:
         return value.static, value.static
     keys = value.keyframes
-    return value.bounds(keys[0].frame, keys[-1].frame)
+    # 粒はフレームの間にも生まれる
+    return value.bounds(keys[0].frame, keys[-1].frame, between=True)
 
 
 def _vignette(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> Effect:
