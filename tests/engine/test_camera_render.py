@@ -8,7 +8,7 @@ PR に表で書く（実物の絵はリポジトリに入れない）
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -26,9 +26,11 @@ from sashimono.core.model import (
     GROUP_LAYERS,
     AnimatedValue,
     Clip,
+    Effect,
     GeneratedSource,
     Keyframe,
     MediaItem,
+    ParamValue,
     Project,
     ProjectSettings,
     Track,
@@ -38,6 +40,7 @@ from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.sources import CAMERA, FRAMEBUFFER, PREVIOUS_OBJECT, TRANSITION
+from sashimono.engine.camera3d import CameraView, camera_view
 from sashimono.engine.decode import probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
@@ -1023,3 +1026,31 @@ def test_a_camera_straight_above_shows_nothing_only_for_aviutl2(
     seen = _render(gl_context, (red, green), camera, lying, _object(green, pos_x=120.0))
     assert (_at(seen, 160, 90)[0] > 200) is shown
     assert _at(seen, 280, 90)[1] > 200
+
+
+def test_the_renderer_tells_the_shake_the_rate_and_the_start(
+    gl_context: OffscreenGLContext, red: MediaItem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 壊れると、30fps でない .aup2 の作品だけ手ぶれの速さが変わり、間隔 0 の揺れがクリップの
+    # 頭から数えた物になる（どちらも AviUtl2 と違う #671）
+    from sashimono.engine.render import renderer as module
+
+    told: list[tuple[int, FrameRate, int]] = []
+
+    def record(
+        params: Mapping[str, ParamValue],
+        frame: int,
+        resolution: tuple[int, int],
+        effects: Sequence[Effect] = (),
+        *,
+        rate: FrameRate,
+        start: int,
+    ) -> CameraView:
+        told.append((frame, rate, start))
+        return camera_view(params, frame, resolution, effects, rate=rate, start=start)
+
+    monkeypatch.setattr(module, "camera_view", record)
+    monkeypatch.setitem(globals(), "SETTINGS", replace(SETTINGS, frame_rate=FrameRate(60)))
+    camera, picture = (replace(clip, timeline_start=5) for clip in (_camera(), _object(red)))
+    _render(gl_context, (red,), camera, picture, frame=8)
+    assert told == [(3, FrameRate(60), 5)]

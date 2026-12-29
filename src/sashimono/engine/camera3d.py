@@ -16,13 +16,17 @@ AviUtl2 に描かせて、カメラ制御の有る無しで同じ板が画素ま
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from fractions import Fraction
 
 import numpy as np
 
+from sashimono.compat.aviutl import crt
 from sashimono.core.model import AnimatedValue, Effect, ParamValue
+from sashimono.core.timebase import FrameRate
 from sashimono.effects.space import CAMERA_OPTION, DOLLY_ZOOM, ORBIT, SHAKE
 from sashimono.engine.gpu.projection import CAMERA_DISTANCE, rotate
 
@@ -56,6 +60,24 @@ _AVIUTL_FARTHEST_NEAR = FAR / 2.0
 #: 目標サイズ固定視野角で狭められる下限（度） 0 にすると距離が無限になる
 _NARROWEST = 0.1
 
+#: 空間の上の向き Y は下向きが正
+_UP = (0.0, -1.0, 0.0)
+
+#: AviUtl2 の手ぶれの乱数の細かさ -1000..1000 の整数を選び、振幅と角度の 1/1000 を掛けた
+#: （#671 角度 100 の傾きが 0.1 度の刻みにそろった）
+_SHAKE_STEPS = 1000
+#: AviUtl2 の手ぶれの点での速さ 前後の差を混ぜた値のこの数倍（#671）
+_SHAKE_PACE = 1.5
+#: AviUtl2 と同じ効き方で、これより短い向きは長さ 0 と見る 2 乗が倍精度の下限を割る長さ
+#: （1e-160 ほど）は長さが 0 か粗い値になり、それで割ると向きが崩れるか 0 で割って落ちる
+#: 単精度へ丸めた位置の差は 0 でなければ 1e-45 より長いので、描けるコマの向きは変わらない
+_VANISHING = 1e-60
+#: 回した上がカメラの前とこれより近い（右の長さと前の長さの比）時は、右を前と直角に直す
+#: 平行でも丸めの誤差で右が 1e-16 ほど残り、AviUtl2 はその残りの向きに描いた（#671 の r17） 残りは
+#: 前と直角とは限らず、そのまま使うと絵が歪む（PR #673 の CodeRabbit の指摘 0.36 ずれた）
+#: これより離れていれば、前から外れる大きさは 1e-16 をこの値で割った 1e-10 ほどに収まる
+_LEANING = 1e-6
+
 #: 変形（固定の配置）のエフェクトの種類
 _TRANSFORM = "transform"
 
@@ -88,9 +110,9 @@ class CameraView:
     #: AviUtl2 の .object .exo）だけ AviUtl1 の .exo は測っていないので ``native`` と同じに描く
     #: 真上か真下をちょうど向いたコマは何も写さず、少しでも外れていれば上を選び直さない（#664）
     manner: str = "native"
-    #: 手ぶれが位置を揺らしているか AviUtl2 は真上を向いていても、手ぶれの振幅が 0 でなければ
-    #: 写した（#664 の k01 角度だけの k02 は写さなかった） 揺らし方そのものは合わせていない
-    shaken: bool = False
+    #: 画面の上にする空間の向き AviUtl2 と同じ効き方の目標中心回転だけが変える（カメラと一緒に
+    #: 回す） 後ろの手ぶれで目標がずれた時に、回した上を元に傾きが決まる（#671）
+    up: tuple[float, float, float] = _UP
 
     @property
     def blind(self) -> bool:
@@ -101,11 +123,15 @@ class CameraView:
         視野角を変えても同じ） 0.01 でもずれていれば描き（t01 t05 t12 と、Y 1000000 に X 0.01 の
         g02）、カメラと目標がちょうど重なれば奥を向いて描いた（c00 c01 f01 f05） 立体も描かず
         （h05）、受け持つ範囲の外の物はいつもどおり描いた（h01）
+        手ぶれは振幅があると目標が横へずれるので描き、角度だけなら描かない（k01 k02）
+        目標中心回転で上も一緒に回った時は、回した上と同じ向きかで見る 既定のカメラを垂直に
+        90 度回して真上へ来ても、AviUtl2 は描いた（#671 の v90）
         """
-        if self.manner != "aviutl2" or self.shaken:
+        if self.manner != "aviutl2":
             return False
         dx, dy, dz = (float(value) for value in self._aim())
-        return dx == 0.0 and dz == 0.0 and dy != 0.0
+        aim = (dx, dy, dz)
+        return any(aim) and _length(_cross(aim, self.up)) < _VANISHING
 
     def _aim(self) -> np.ndarray:
         """カメラから目標への向き（長さはそのまま）
@@ -174,19 +200,29 @@ class CameraView:
         coincide = length == 0.0 if self.manner == "aviutl2" else length < 1e-9
         forward = np.array([0.0, 0.0, 1.0]) if coincide else forward / length
         # 画面の上は Y が負の向き 真上・真下を見るときは奥を上の代わりにする
-        up = np.array([0.0, -1.0, 0.0])
+        up = np.array(self.up)
         right = np.cross(forward, up)
         # AviUtl2 と同じ効き方は、横へ少しでもずれていれば上を選び直さない 真上から X へ 0.01
         # ずらすと、印がずらした向きに合わせて回った（#664 の o01〜o06 o09） 選び直すと、
         # 真上の近くで向きが 90 度ずれる 標準は今までどおり真上の手前から選び直す
+        if self.manner == "aviutl2" and self.up != _UP and float(np.linalg.norm(right)) < _LEANING:
+            # 上が元のままなら外積に丸めが入らず、割合で 1e-15 のずれでもちょうど直角になる
+            aim = (0.0, 0.0, 1.0) if coincide else tuple(float(value) for value in self._aim())
+            right = np.array(_remaining(aim, self.up))
         near = (
-            float(np.linalg.norm(right)) == 0.0
+            float(np.linalg.norm(right)) < _VANISHING
             if self.manner == "aviutl2"
             else abs(float(np.dot(forward, up))) > 0.999999
         )
         if near:
             up = np.array([0.0, 0.0, 1.0])
             right = np.cross(forward, up)
+            if float(np.linalg.norm(right)) < _VANISHING:
+                # 奥を向いていて、上も奥か手前を向いている 目標中心回転で上が倒れた後に、
+                # カメラが目標へ重なると起きる（PR #673 の CodeRabbit の指摘） 奥のままだと
+                # 右の長さが 0 になり、組が数でなくなる 標準はここへ真上と真下でしか来ないので、
+                # 奥とは平行にならない
+                right = np.cross(forward, np.array([1.0, 0.0, 0.0]))
         right /= float(np.linalg.norm(right))
         down = np.cross(forward, right)
         if self.roll:
@@ -231,16 +267,25 @@ class CameraView:
         return self.width / 2.0 + focal * x / z, self.height / 2.0 + focal * y / z
 
 
+#: フレームレートを渡さない時の数え方（描く所はどれも作品のフレームレートを渡す）
+_DEFAULT_RATE = FrameRate(30)
+
+
 def camera_view(
     params: Mapping[str, ParamValue],
     frame: int,
     resolution: tuple[int, int],
     effects: Sequence[Effect] = (),
+    *,
+    rate: FrameRate = _DEFAULT_RATE,
+    start: int = 0,
 ) -> CameraView:
     """カメラ制御のクリップの欄から、``frame``（クリップの頭から）のカメラ
 
     ``effects`` はカメラ制御のクリップの効果 カメラを動かす物（目標中心回転・目標サイズ
     固定視野角・手ぶれ）を並びの順に当てる ほかの種類は見ない
+    ``rate`` と ``start``（クリップの頭のフレーム）は AviUtl2 と同じ効き方の手ぶれだけが使う
+    点の間隔を秒で数え、間隔 0 はシーンのフレームで乱数を選ぶため
     """
 
     def read(name: str, default: float) -> float:
@@ -260,11 +305,15 @@ def camera_view(
         if not effect.enabled:
             continue
         if effect.kind == ORBIT:
-            view = _orbit(view, effect.params, frame)
+            turn = _orbit_aviutl2 if view.manner == "aviutl2" else _orbit
+            view = turn(view, effect.params, frame)
         elif effect.kind == DOLLY_ZOOM:
             view = _dolly_zoom(view, _number(effect.params, "amount", frame, 0.0))
         elif effect.kind == SHAKE:
-            view = _shake(view, effect.params, frame)
+            if view.manner == "aviutl2":
+                view = _shake_aviutl2(view, effect.params, frame, rate, start)
+            else:
+                view = _shake(view, effect.params, frame)
     return view
 
 
@@ -281,14 +330,6 @@ def _orbit(view: CameraView, params: Mapping[str, ParamValue], frame: int) -> Ca
     length = float(np.linalg.norm(offset))
     if length < 1e-9:
         return view
-    if view.manner == "aviutl2" and offset[0] == 0.0 and offset[2] == 0.0 and vertical == 0.0:
-        # 真上か真下から横にだけ回すときは、縦の軸の上から動かさない 経度と緯度を通すと
-        # cos(90 度) の端数で横へずれ、AviUtl2 が何も描かない真上のコマ（#664 の k06 k07）を描く
-        # 標準の効き方は端数に残る経度が次の目標中心回転へ効くので、今までどおり経度を通す
-        # （PR #670 の CodeRabbit の指摘）
-        length = max(1.0, length + _number(params, "distance", frame, 0.0))
-        eye = target + offset * (length / float(np.linalg.norm(offset)))
-        return replace(view, eye=(float(eye[0]), float(eye[1]), float(eye[2])))
     # 目標から見たカメラの向きを経度と緯度にして回す Y は下向き
     longitude = math.atan2(offset[0], -offset[2]) + horizontal
     # 極で止めずに角度のまま進める 垂直は ±3600 度まで選べるので、止めると 90 度を越えた値が
@@ -304,6 +345,90 @@ def _orbit(view: CameraView, params: Mapping[str, ParamValue], frame: int) -> Ca
         ]
     )
     return replace(view, eye=(float(eye[0]), float(eye[1]), float(eye[2])))
+
+
+def _cross(a: Sequence[float], b: Sequence[float]) -> tuple[float, float, float]:
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def _length(vector: Sequence[float]) -> float:
+    """長さ ``np.linalg.norm`` は OS の計算の部品で最後の桁が変わりうるので、足し算で求める"""
+    return math.sqrt(sum(value * value for value in vector))
+
+
+def _remaining(aim: Sequence[float], up: Sequence[float]) -> tuple[float, float, float]:
+    """前とほとんど平行な上から決まる右（長さは揃えない） 前の向きの成分を除いて直角にする
+
+    残りは丸めの誤差なので、numpy の部品（OS で掛け算と足し算のまとめ方が違う）を通すと、OS で
+    画面の向きが変わる 掛け算と足し算を 1 つずつ行う Python の計算だけで求める
+    """
+    right = _cross(aim, up)
+    whole = sum(value * value for value in aim)
+    # 1 度では、除いた後に残る丸めの分だけまだ傾く
+    for _ in range(2):
+        along = sum(one * other for one, other in zip(right, aim, strict=True)) / whole
+        x, y, z = (one - along * other for one, other in zip(right, aim, strict=True))
+        right = (x, y, z)
+    return right
+
+
+def _turned(
+    vector: Sequence[float], axis: Sequence[float], degrees: float
+) -> tuple[float, float, float]:
+    """``axis``（長さは問わない）の周りに回す 軸と同じ向きの物はちょうど動かさない
+
+    経度と緯度を通すと、真上のカメラが cos(90 度) の端数で横へずれ、AviUtl2 が何も描かない
+    コマ（#664 の k06 k07）を描いてしまう
+    """
+    length = _length(axis)
+    unit = [value / length for value in axis]
+    angle = math.radians(degrees)
+    once = _cross(unit, vector)
+    twice = _cross(unit, once)
+    # 上を回した後に前と上が重なると、画面の向きは sin(180 度) の端数で決まる OS の部品だと
+    # 最後のビットが違うので、どの OS でも同じ値になる物を使う
+    s, c = crt.sin(angle), 1.0 - crt.cos(angle)
+    x, y, z = (v + s * one + c * two for v, one, two in zip(vector, once, twice, strict=True))
+    return x, y, z
+
+
+def _orbit_aviutl2(view: CameraView, params: Mapping[str, ParamValue], frame: int) -> CameraView:
+    """AviUtl2 と同じ効き方の目標中心回転 画面の上も一緒に回し、次の効果へ渡す
+
+    距離を先に足し、カメラの右の軸で垂直に回してから、回す前の上の軸で水平に回す（#671 の
+    r12 r15 r16 の見本がどれも 0.35 画素の内に重なった） 標準の効き方（:func:`_orbit`）は
+    上をいつも空の側へ選び直すので、90 度を越えた垂直と、重ねた 2 つ目の回転と、後ろの
+    手ぶれの傾きが AviUtl2 と変わる
+    """
+    offset = [eye - target for eye, target in zip(view.eye, view.target, strict=True)]
+    length = _length(offset)
+    grown = length + _number(params, "distance", frame, 0.0)
+    if length < _VANISHING or abs(grown) < _VANISHING:
+        # 距離でちょうど目標に重なる値は、AviUtl2 では回転ごと効かなかった（near1）
+        return view
+    # 目標を通り越す距離なら反対側へ出て、そこから回る（far）
+    placed: tuple[float, ...] = tuple(value * (grown / length) for value in offset)
+    up = view.up
+    right = _cross([-value for value in placed], up)
+    if _length(right) >= _VANISHING:
+        # 真上と真下のカメラは右が決まらず、垂直に回しても動かなかった（above_v30 など） 上を回した
+        # 後に手ぶれで重なった時は、丸めの誤差で残った右で回る（r18 の after30）
+        vertical = _number(params, "vertical", frame, 0.0)
+        # 右の軸の周りに正で回すと下へ行くので、上へ回すには返す
+        placed = _turned(placed, right, -vertical)
+        up = _turned(up, right, -vertical)
+    horizontal = _number(params, "horizontal", frame, 0.0)
+    x, y, z = _turned(placed, view.up, horizontal)
+    target = view.target
+    return replace(
+        view,
+        eye=(target[0] + x, target[1] + y, target[2] + z),
+        up=_turned(up, view.up, horizontal),
+    )
 
 
 def _dolly_zoom(view: CameraView, amount: float) -> CameraView:
@@ -346,8 +471,94 @@ def _shake(view: CameraView, params: Mapping[str, ParamValue], frame: int) -> Ca
         eye=(float(eye[0]), float(eye[1]), float(eye[2])),
         target=(float(target[0]), float(target[1]), float(target[2])),
         roll=view.roll + roll,
-        shaken=view.shaken or amplitude != 0.0,
     )
+
+
+def _shake_aviutl2(
+    view: CameraView,
+    params: Mapping[str, ParamValue],
+    frame: int,
+    rate: FrameRate,
+    start: int,
+) -> CameraView:
+    """AviUtl2 と同じ効き方の手ぶれ カメラは動かさず、目標を X・Y・Z へずらして傾きを揺らす
+
+    AviUtl2 v2.1.6a に描かせて測った（#671）
+
+    - ``間隔`` は 1/100 秒 その間隔ごとに -1000..1000 の整数を X・Y・Z・傾きに 1 つずつ選び、
+      1000 で割って振幅（画素）と角度（度）を掛ける 時刻はフレームの頭で数える
+    - 点の間は 3 次の曲線（:func:`_shake_curve`） X・Y・Z は 1 つの組として速さを決める
+    - 間隔 0 は、シーンのフレームごとに振幅と角度の中の整数を選び直す（端数は切り捨て）
+    - 乱数はレイヤーごとに違い、同じレイヤーなら開始のフレームによらず同じ揺れになる 読み込みで
+      ``乱数の種`` にレイヤーの番号を入れてある
+    - 乱数の並びそのものは合わせない AviUtl2 がどの数を選ぶかの式は、描かせた絵からは
+      決まらなかった 揺れの大きさ・速さ・滑らかさは同じで、どちらへ揺れるかだけが違う
+    """
+    amplitude = _number(params, "amplitude", frame, 10.0)
+    angle = _number(params, "angle", frame, 0.1)
+    interval = _number(params, "interval", frame, 50.0)
+    seed = int(_number(params, "seed", frame, 0.0))
+    if interval > 0.0:
+        # 点の番号と間の位置は分数でちょうどに数える 29.97 の作品や長いクリップでも、
+        # OS の計算の端数で隣の点へ移らない
+        position = Fraction(frame * 100) / (rate.fps * Fraction(interval))
+        index = math.floor(position)
+        # 曲線は前後の点の、さらに 1 つ外まで読む
+        points = [
+            [_shake_pick(_SHAKE_STEPS, seed, axis, index + step) for axis in range(4)]
+            for step in range(4)
+        ]
+        at = float(position - index)
+        moved = _shake_curve([row[:3] for row in points], at)
+        turned = _shake_curve([row[3:] for row in points], at)
+        shift = [value * amplitude / _SHAKE_STEPS for value in moved]
+        roll = turned[0] * angle / _SHAKE_STEPS
+    else:
+        # 行き過ぎる曲線で負になっても、選ぶ幅は同じ
+        reach = abs(int(amplitude))
+        shift = [float(_shake_pick(reach, seed, axis, start + frame)) for axis in range(3)]
+        roll = float(_shake_pick(abs(int(angle)), seed, 3, start + frame))
+    x, y, z = (value + step for value, step in zip(view.target, shift, strict=True))
+    return replace(view, target=(x, y, z), roll=view.roll + roll)
+
+
+def _shake_pick(reach: int, seed: int, axis: int, index: int) -> int:
+    """-reach..reach の整数 同じ種・軸・番号ならいつも同じ値"""
+    return _scramble(index, seed * 4 + axis) % (2 * reach + 1) - reach
+
+
+def _shake_curve(points: Sequence[Sequence[int]], at: float) -> list[float]:
+    """4 つの点の、2 つ目と 3 つ目の間の ``at``（0..1）の値
+
+    点での速さは、前の差と後ろの差を互いの相手の長さで重み付けして混ぜた物の
+    :data:`_SHAKE_PACE` 倍 1 つの軸だけなら、折り返す点で 0 になる（#671 の r11 で 33 本の
+    点の並びの曲線を測り、読めた細かさ 1e-5 まで合った） Catmull-Rom だと折り返しで行き過ぎる
+    """
+    steps = [
+        [after - before for before, after in zip(one, other, strict=True)]
+        for one, other in itertools.pairwise(points)
+    ]
+    sizes = [_length(step) for step in steps]
+
+    def pace(index: int) -> list[float]:
+        before, after = sizes[index], sizes[index + 1]
+        whole = before + after
+        if whole == 0.0:
+            return [0.0] * len(steps[index])
+        return [
+            _SHAKE_PACE * (after * one + before * other) / whole
+            for one, other in zip(steps[index], steps[index + 1], strict=True)
+        ]
+
+    square = at * at
+    cube = square * at
+    return [
+        (2.0 * cube - 3.0 * square + 1.0) * left
+        + (cube - 2.0 * square + at) * out
+        + (3.0 * square - 2.0 * cube) * right
+        + (cube - square) * into
+        for left, out, right, into in zip(points[1], pace(0), points[2], pace(1), strict=True)
+    ]
 
 
 def _wobble(frame: int, interval: float, stream: int) -> float:
@@ -361,13 +572,18 @@ def _wobble(frame: int, interval: float, stream: int) -> float:
 
 def _noise(index: int, stream: int) -> float:
     """整数から -1..1 の値 同じ番号はいつも同じ値（書き出しとプレビューで揺れがそろう）"""
+    return _scramble(index, stream) / 0xFFFFFFFF * 2.0 - 1.0
+
+
+def _scramble(index: int, stream: int) -> int:
+    """番号と流れから 32 bit の整数 整数だけで混ぜるので、どの OS でも同じ値になる"""
     value = (index * 0x9E3779B1 + stream * 0x85EBCA77) & 0xFFFFFFFF
     value ^= value >> 15
     value = (value * 0x2C1B3C6D) & 0xFFFFFFFF
     value ^= value >> 12
     value = (value * 0x297A2D39) & 0xFFFFFFFF
     value ^= value >> 15
-    return value / 0xFFFFFFFF * 2.0 - 1.0
+    return value
 
 
 def _axis_turn(axis: int, degrees: float) -> np.ndarray:

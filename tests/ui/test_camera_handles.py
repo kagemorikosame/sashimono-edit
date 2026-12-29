@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 import pytest
@@ -10,9 +11,20 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication
 
-from sashimono.core.commands import AddClip, AddTrack, SetKeyframe, SetParam
+from sashimono.core.commands import AddClip, AddMedia, AddTrack, SetKeyframe, SetParam
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND
-from sashimono.core.model import AnimatedValue, Clip, Keyframe, Project, Track, TrackKind
+from sashimono.core.model import (
+    AnimatedValue,
+    Clip,
+    Effect,
+    Keyframe,
+    ParamValue,
+    Project,
+    ProjectSettings,
+    Track,
+    TrackKind,
+)
+from sashimono.core.timebase import FrameRate
 from sashimono.effects.sources import CAMERA
 from sashimono.ui.camera_handles import (
     ORBIT_DEGREES_PER_PIXEL,
@@ -320,3 +332,49 @@ def test_a_pivot_behind_the_camera_keeps_moving_but_not_scaling(make_widget: Mak
     # 真ん中を引けば動く
     _drag(widget, (160.0, 90.0), (180.0, 90.0))
     assert recorder.committed
+
+
+def test_the_outline_shakes_with_the_drawn_picture(
+    make_widget: MakeWidget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 壊れると、30fps でない .aup2 の作品で、手ぶれのカメラが撮る絵と選択の枠がずれて動く（#671）
+    from sashimono.engine import camera3d
+    from sashimono.ui import preview
+
+    told: list[tuple[int, FrameRate, int]] = []
+
+    def record(
+        params: Mapping[str, ParamValue],
+        frame: int,
+        resolution: tuple[int, int],
+        effects: Sequence[Effect] = (),
+        *,
+        rate: FrameRate,
+        start: int,
+    ) -> camera3d.CameraView:
+        told.append((frame, rate, start))
+        return camera3d.camera_view(params, frame, resolution, effects, rate=rate, start=start)
+
+    monkeypatch.setattr(preview, "camera_view", record)
+    # カメラと絵の始まりを変える 同じだと、絵の始まりや 0 を渡していても通ってしまう
+    camera = Clip(timeline_start=5, duration=60, source=CAMERA.create())
+    media = _media()
+    picture = _clip(media)
+    project = AddMedia(media).apply(Project.create(ProjectSettings(frame_rate=FrameRate(60))))
+    for index, clip in enumerate((camera, picture)):
+        track = Track(kind=TrackKind.VIDEO, name=f"V{index + 1}")
+        project = AddClip(track.id, clip).apply(AddTrack(track).apply(project))
+    widget = make_widget(project, picture.id)
+    widget.set_camera_view(True)
+    widget.set_frame(8)
+    widget._camera_outline(picture, camera, None)
+    assert told and set(told) == {(3, FrameRate(60), 5)}
+
+
+@pytest.mark.parametrize("gap", [0.0, 1e-170, 1e-10, 1e-7])
+def test_dragging_a_camera_next_to_the_target_gives_numbers(gap: float) -> None:
+    # 壊れると、目標に重なったカメラを掴んだ時に 0 で割って落ちるか、数でない値が欄に入る
+    for axis in ("pos_x", "pos_y", "pos_z"):
+        start = {**_start(), "pos_x": 0.0, "pos_y": 0.0, "pos_z": 0.0, axis: gap}
+        for changed in (orbit_values(start, 300.0, 900.0), dolly_values(start, -900.0)):
+            assert all(math.isfinite(value) for value in changed.values())
