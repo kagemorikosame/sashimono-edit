@@ -7,6 +7,9 @@
 
 from __future__ import annotations
 
+import random
+from collections.abc import Mapping
+
 import numpy as np
 import pytest
 
@@ -52,10 +55,12 @@ def _view(
     start: int = 0,
     size: tuple[int, int] = _SIZE,
     manner: str = "aviutl2",
+    fields: Mapping[str, float] | None = None,
     **values: float,
 ) -> CameraView:
     params = dict(CAMERA.create().params)
-    params.update({name: AnimatedValue(value) for name, value in values.items()})
+    placed = {**(fields or {}), **values}
+    params.update({name: AnimatedValue(value) for name, value in placed.items()})
     params["manner"] = manner
     return camera_view(params, frame, size, effects, rate=FrameRate(rate), start=start)
 
@@ -310,3 +315,76 @@ def test_the_dolly_zoom_after_a_shake_keeps_the_shaken_target() -> None:
     first, last = _view(3, shake, zoom), _view(3, zoom, shake)
     assert first.target == last.target
     assert first.eye != last.eye
+
+
+def _is_a_frame(basis: np.ndarray) -> bool:
+    """3 本がどれも長さ 1 で、互いに直角か（数でない値があれば偽）"""
+    return bool(np.allclose(basis @ basis.T, np.eye(3), atol=1e-6))
+
+
+def test_landing_on_the_target_with_the_up_side_ahead_keeps_the_frame() -> None:
+    # 壊れると、上が手前へ倒れた後に距離で目標へ重なったコマで、右の長さが 0 になって組が数で
+    # なくなる（PR #673 の CodeRabbit の指摘） 1000 の周りでは 0.1 の端数が丸めで消える
+    turns = ((-180.0, 0.0), (90.0, -0.1))
+    orbits = [_effect(ORBIT, horizontal=0.0, vertical=v, distance=d) for v, d in turns]
+    place = {"pos_x": 1000.0, "pos_y": 1000.0, "pos_z": 999.9}
+    view = _view(0, *orbits, fields=place, target_x=1000.0, target_y=1000.0, target_z=1000.0)
+    assert view.eye == view.target
+    assert _is_a_frame(view.basis())
+
+
+def test_an_orbit_with_a_vanishing_sideways_gap_does_not_fail() -> None:
+    # 壊れると、横のずれの 2 乗が倍精度の下限を割る値で 0 で割り、描く所が落ちる
+    orbit = _effect(ORBIT, horizontal=0.0, vertical=30.0, distance=0.0)
+    view = _view(0, orbit, pos_y=1000.0, pos_z=0.0, target_x=1e-170)
+    assert _is_a_frame(view.basis())
+
+
+@pytest.mark.parametrize("manner", ["aviutl2", "native", "aviutl"])
+def test_the_frame_is_always_usable(manner: str) -> None:
+    # 壊れると、位置と効果の組み合わせしだいで組が数でなくなり、カメラの撮る絵が丸ごと消える
+    # 重なり・真上・真下・90 度刻みの回転・目標にちょうど着く距離を多めに混ぜる
+    pick = random.Random(671)
+    places = (0.0, 0.0, 1.0, -1.0, 100.0, -1024.0, 1000.0, 999.9, 1e5, -1e5, 1e-7, 1e-14, 1e-170)
+    angles = (0.0, 90.0, -90.0, 180.0, -180.0, 30.0, 3600.0)
+    gaps = (0.0, 0.1, -0.1, 1.0, -1.0, -100.0, -1024.0, 10000.0, -10000.0)
+
+    def effect() -> Effect:
+        kind = pick.choice((ORBIT, ORBIT, DOLLY_ZOOM, SHAKE))
+        if kind == ORBIT:
+            whole = pick.random() < 0.7
+            return _effect(
+                ORBIT,
+                horizontal=pick.choice(angles) if whole else pick.uniform(-3600.0, 3600.0),
+                vertical=pick.choice(angles) if whole else pick.uniform(-3600.0, 3600.0),
+                distance=pick.choice(gaps),
+            )
+        if kind == DOLLY_ZOOM:
+            return _effect(DOLLY_ZOOM, amount=pick.choice((-120.0, -1.0, 20.0, 120.0)))
+        return _effect(
+            SHAKE,
+            amplitude=pick.choice((0.0, 5.0, 100.0)),
+            angle=pick.choice((0.0, 180.0)),
+            interval=pick.choice((0.0, 0.01, 20.0)),
+        )
+
+    for _ in range(1500):
+        values = {f"pos_{axis}": pick.choice(places) for axis in "xyz"}
+        for axis in "xyz":
+            same = pick.random() < 0.6
+            values[f"target_{axis}"] = values[f"pos_{axis}"] if same else pick.choice(places)
+        values["fov"] = pick.choice((0.0, 1e-6, 60.0, 179.0))
+        values["roll"] = pick.choice((0.0, 30.0))
+        effects = [effect() for _ in range(pick.randrange(5))]
+        view = _view(pick.randrange(100), *effects, manner=manner, fields=values)
+        assert _is_a_frame(view.basis()), (values, effects)
+
+
+@pytest.mark.parametrize("manner", ["aviutl2", "native", "aviutl"])
+def test_places_past_the_range_still_give_numbers(manner: str) -> None:
+    # 桁の大きな値の .exo は範囲の外の位置を持てる 直角までは求めないが、数でなくなると絵が消える
+    far = {"pos_x": 1e40, "pos_y": -1e40, "pos_z": 1e100, "target_y": 1e40}
+    orbit = _effect(ORBIT, horizontal=30.0, vertical=90.0, distance=-1.0)
+    shake = _effect(SHAKE, amplitude=100.0, angle=180.0, interval=0.0)
+    for effects in ((), (orbit,), (shake, orbit), (orbit, shake, orbit)):
+        assert np.isfinite(_view(0, *effects, manner=manner, fields=far).basis()).all()

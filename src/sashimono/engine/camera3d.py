@@ -67,6 +67,10 @@ _UP = (0.0, -1.0, 0.0)
 _SHAKE_STEPS = 1000
 #: AviUtl2 の手ぶれの点での速さ 前後の差を混ぜた値のこの数倍（#671）
 _SHAKE_PACE = 1.5
+#: AviUtl2 と同じ効き方で、これより短い向きは長さ 0 と見る 2 乗が倍精度の下限を割る長さ
+#: （1e-160 ほど）は長さが 0 か粗い値になり、それで割ると向きが崩れるか 0 で割って落ちる
+#: 単精度へ丸めた位置の差は 0 でなければ 1e-45 より長いので、描けるコマの向きは変わらない
+_VANISHING = 1e-60
 
 #: 変形（固定の配置）のエフェクトの種類
 _TRANSFORM = "transform"
@@ -196,13 +200,18 @@ class CameraView:
         # ずらすと、印がずらした向きに合わせて回った（#664 の o01〜o06 o09） 選び直すと、
         # 真上の近くで向きが 90 度ずれる 標準は今までどおり真上の手前から選び直す
         near = (
-            float(np.linalg.norm(right)) == 0.0
+            float(np.linalg.norm(right)) < _VANISHING
             if self.manner == "aviutl2"
             else abs(float(np.dot(forward, up))) > 0.999999
         )
         if near:
             up = np.array([0.0, 0.0, 1.0])
             right = np.cross(forward, up)
+            if float(np.linalg.norm(right)) < _VANISHING:
+                # 奥を向いていて、上も奥か手前を向いている 目標中心回転で上が倒れた後に、
+                # カメラが目標へ重なると起きる（PR #673 の CodeRabbit の指摘） 奥のままだと
+                # 右の長さが 0 になり、組が数でなくなる
+                right = np.cross(forward, np.array([1.0, 0.0, 0.0]))
         right /= float(np.linalg.norm(right))
         down = np.cross(forward, right)
         if self.roll:
@@ -369,14 +378,14 @@ def _orbit_aviutl2(view: CameraView, params: Mapping[str, ParamValue], frame: in
     offset = [eye - target for eye, target in zip(view.eye, view.target, strict=True)]
     length = _length(offset)
     grown = length + _number(params, "distance", frame, 0.0)
-    if length == 0.0 or grown == 0.0:
+    if length < _VANISHING or abs(grown) < _VANISHING:
         # 距離でちょうど目標に重なる値は、AviUtl2 では回転ごと効かなかった（near1）
         return view
     # 目標を通り越す距離なら反対側へ出て、そこから回る（far）
     placed: tuple[float, ...] = tuple(value * (grown / length) for value in offset)
     up = view.up
     right = _cross([-value for value in placed], up)
-    if any(right):
+    if _length(right) >= _VANISHING:
         # 真上と真下のカメラは右が決まらず、垂直に回しても動かなかった（above_v30 など）
         vertical = _number(params, "vertical", frame, 0.0)
         # 右の軸の周りに正で回すと下へ行くので、上へ回すには返す
