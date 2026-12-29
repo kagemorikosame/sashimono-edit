@@ -2062,7 +2062,7 @@ mod os {
     /// Windows と同じく `"checked"` は照らし終えて手を下す直前
     pub fn remove_verified(
         handle: Handle,
-        _folder: &Path,
+        named: &Path,
         name: &OsStr,
         expected: (u64, u128, u64, i128),
         between: &mut dyn FnMut(&str),
@@ -2077,7 +2077,7 @@ mod os {
         let shelter = c_text(OsStr::new(&format!(".sashimono-{}.withdrawing", unique())))?;
         // SAFETY: shelter は NUL で終わる
         check(unsafe { libc::mkdirat(folder, shelter.as_ptr(), 0o700) })?;
-        let outcome = withdraw_into(folder, &text, &shelter, &held, between);
+        let outcome = withdraw_into(folder, named, &text, &shelter, &held, between);
         if !matches!(outcome, Ok(super::Removal::Stranded(_))) {
             // 中は空（消したか戻したか移さなかった）なので、フォルダごと消す 消せなければ空の
             // まま残る（中身が無いので知らせもしない）
@@ -2095,6 +2095,7 @@ mod os {
     /// [`remove_verified`] の 2 から 4 照らした物 `held` と照らす
     fn withdraw_into(
         folder: libc::c_int,
+        named: &Path,
         text: &CString,
         shelter: &CString,
         held: &Held,
@@ -2123,12 +2124,12 @@ mod os {
             }
             // 消せなければ元の名前へ戻し、消せなかったと返す（名前で消していた前と同じ結果）
             let error = io::Error::last_os_error();
-            return match put_back(inside.0, folder, text, shelter) {
+            return match put_back(inside.0, folder, named, text, shelter) {
                 super::Removal::Stranded(at) => Ok(super::Removal::Stranded(at)),
                 _ => Err(error),
             };
         }
-        Ok(put_back(inside.0, folder, text, shelter))
+        Ok(put_back(inside.0, folder, named, text, shelter))
     }
 
     /// 仮のフォルダへ移した物を、置き換えずに元の名前へ戻す 戻せなければ場所を返す
@@ -2136,9 +2137,11 @@ mod os {
     /// 普通のファイルは [`rename_new`]（排他の改名が無ければハードリンクを張って外す）で戻す
     /// フォルダはハードリンクを張れないので排他の改名だけで戻す どちらも使えない置き場では
     /// 戻さずに仮のフォルダに残す 消しはしないので、中身は失わない
+    /// `named` は呼ぶ側が覚えたフォルダの道（今の場所を確かめる手掛かり）
     fn put_back(
         inside: libc::c_int,
         folder: libc::c_int,
+        named: &Path,
         text: &CString,
         shelter: &CString,
     ) -> super::Removal {
@@ -2154,38 +2157,63 @@ mod os {
             return super::Removal::Kept;
         }
         // 場所は仮のフォルダの開いた手から今の場所を取る 処理の間に親のフォルダを改名されると、
-        // 呼ぶ側が覚えた古い道へ名前をつなげた場所には何も無い 取れなければフォルダの中の道筋へ
-        // 落ちる（知らせるだけなので、取れない事を失敗にしない）
-        let mut at = place_of(inside)
+        // 呼ぶ側が覚えた古い道へ名前をつなげた場所には何も無い 今の場所が分からなければ、
+        // フォルダの中の道筋（相対の道）を返す 呼ぶ側は相対の道を「場所が分からない」と知らせ、
+        // 古い道へつなげて場所として出さない（#667 の 8 回目の講評）
+        let mut at = place_of(inside, &named.join(OsStr::from_bytes(shelter.as_bytes())))
             .unwrap_or_else(|| OsString::from(OsStr::from_bytes(shelter.as_bytes())));
         at.push("/");
         at.push(OsStr::from_bytes(WITHDRAWN.to_bytes()));
         super::Removal::Stranded(at)
     }
 
-    /// 開いたフォルダ `opened` の今の場所（絶対の道） 取れない置き場では無し
+    /// 開いたフォルダ `opened` の今の場所（絶対の道） 分からなければ無し
     ///
-    /// Linux は `/proc/self/fd/N` を読み、macOS は `F_GETPATH` で聞く どちらも取った道を
-    /// 開いた手と同じ物（装置と番号）か照らしてから返す 照らさないと、Linux で消えた物に付く
-    /// 「 (deleted)」や、聞いた後に替えられた道を場所と取り違える
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn place_of(opened: libc::c_int) -> Option<OsString> {
-        let found = os_place(opened)?;
-        let text = CString::new(found.clone()).ok()?;
+    /// Linux は `/proc/self/fd/N` を読み、macOS は `F_GETPATH` で聞く 取れなければ、呼ぶ側が
+    /// 覚えた道 `guess` を試す どれも開いた手と同じ物（装置と番号）か照らしてから返す 照らさ
+    /// ないと、Linux で消えた物に付く「 (deleted)」や、親を改名された後の古い道を場所と取り違える
+    fn place_of(opened: libc::c_int, guess: &Path) -> Option<OsString> {
         let held = status(opened).ok()?;
+        os_place(opened)
+            .into_iter()
+            .chain(std::iter::once(guess.as_os_str().as_bytes().to_vec()))
+            .find(|found| found.starts_with(b"/") && points_at(found, &held))
+            .map(|found| OsStr::from_bytes(&found).to_owned())
+    }
+
+    /// 道 `found` の物（リンクは辿らない）が `held` と同じ物か
+    fn points_at(found: &[u8], held: &libc::stat) -> bool {
+        let Ok(text) = CString::new(found) else {
+            return false;
+        };
         // SAFETY: stat は値だけの構造体なので 0 で埋めてよい
         let mut named: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: text は NUL で終わる 結果は自分の領域へ書かせる
-        if unsafe { libc::lstat(text.as_ptr(), &mut named) } != 0 {
-            return None;
-        }
-        (found.starts_with(b"/") && named.st_dev == held.st_dev && named.st_ino == held.st_ino)
-            .then(|| OsString::from(OsStr::from_bytes(&found)))
+        (unsafe { libc::lstat(text.as_ptr(), &mut named) } == 0)
+            && named.st_dev == held.st_dev
+            && named.st_ino == held.st_ino
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// 試験が、開いた手から今の場所を取れない置き場（ほかの Unix など）を差し込む印
+        pub static NO_PLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// 開いた手から今の場所を取れない置き場として振る舞うか（試験だけ）
+    fn place_unknown() -> bool {
+        #[cfg(test)]
+        return NO_PLACE.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        false
     }
 
     #[cfg(target_os = "linux")]
     fn os_place(opened: libc::c_int) -> Option<Vec<u8>> {
         use std::os::unix::ffi::OsStringExt;
+        if place_unknown() {
+            return None;
+        }
         std::fs::read_link(format!("/proc/self/fd/{opened}"))
             .ok()
             .map(|found| found.into_os_string().into_vec())
@@ -2193,6 +2221,9 @@ mod os {
 
     #[cfg(target_os = "macos")]
     fn os_place(opened: libc::c_int) -> Option<Vec<u8>> {
+        if place_unknown() {
+            return None;
+        }
         let mut buffer = vec![0_u8; libc::PATH_MAX as usize];
         // SAFETY: F_GETPATH は PATH_MAX の長さの領域へ NUL で終わる道を書く
         if unsafe { libc::fcntl(opened, libc::F_GETPATH, buffer.as_mut_ptr()) } != 0 {
@@ -2204,7 +2235,8 @@ mod os {
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    fn place_of(_opened: libc::c_int) -> Option<OsString> {
+    fn os_place(_opened: libc::c_int) -> Option<Vec<u8>> {
+        let _ = place_unknown();
         None
     }
 
@@ -4707,5 +4739,56 @@ mod tests {
             at.display()
         );
         assert_eq!(std::fs::read(&at).expect("残した物が無い"), b"theirs");
+    }
+
+    /// 開いた手から今の場所を取れない置き場では、覚えた道が今もそこを指す時だけ場所として返す
+    /// 親が改名されていれば、古い道を返さずにフォルダの中の道筋（相対の道）を返す 呼ぶ側は
+    /// それを「場所が分からない」と知らせる（#667 の 8 回目の講評）
+    #[cfg(unix)]
+    #[test]
+    fn without_the_place_of_the_handle_an_old_path_is_not_returned() {
+        for moved in [false, true] {
+            let scratch = Scratch::new("unknown");
+            let shelf = scratch.0.join("棚");
+            let renamed = scratch.0.join("移した棚");
+            std::fs::create_dir(&shelf).expect("作れない");
+            std::fs::write(shelf.join("写し.sme"), b"ours").expect("書けない");
+            let expected = mark(&shelf, "写し.sme");
+            os::NO_PLACE.with(|unknown| unknown.set(true));
+            let outcome = remove(&shelf, "写し.sme", expected, &mut |stage| match stage {
+                "checked" => {
+                    std::fs::rename(shelf.join("写し.sme"), shelf.join("退けた.sme"))
+                        .expect("退けられない");
+                    std::fs::write(shelf.join("写し.sme"), b"theirs").expect("替えられない");
+                }
+                "sheltered" => {
+                    let now = if moved {
+                        std::fs::rename(&shelf, &renamed).expect("改名できない");
+                        &renamed
+                    } else {
+                        &shelf
+                    };
+                    std::fs::write(now.join("写し.sme"), b"third").expect("置けない");
+                }
+                _ => {}
+            });
+            os::NO_PLACE.with(|unknown| unknown.set(false));
+            let Ok(Removal::Stranded(at)) = outcome else {
+                panic!("仮のフォルダに残した場所を返さない");
+            };
+            let at = PathBuf::from(at);
+            if moved {
+                assert!(at.is_relative(), "古い場所を返した: {}", at.display());
+                let left = renamed.join(&at);
+                assert_eq!(std::fs::read(left).expect("残した物が無い"), b"theirs");
+            } else {
+                assert!(
+                    at.starts_with(&shelf),
+                    "覚えた道で返さない: {}",
+                    at.display()
+                );
+                assert_eq!(std::fs::read(&at).expect("残した物が無い"), b"theirs");
+            }
+        }
     }
 }

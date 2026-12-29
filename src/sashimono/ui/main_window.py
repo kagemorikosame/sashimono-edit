@@ -192,7 +192,7 @@ from sashimono.core.io.atomic import (
     find_aside,
     write_atomic_bytes,
 )
-from sashimono.core.io.folder_pin import folder_of, in_shelter, verify_pinned
+from sashimono.core.io.folder_pin import folder_of, in_shelter, place_text, verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
 from sashimono.core.io.pre_upgrade import (
@@ -522,7 +522,7 @@ def _removal_note(
         parts.append(
             tr(
                 "照らした後に替わって元の名前へ戻せなかった物を {places} に残した",
-                places="、".join(str(path) for path in left),
+                places="、".join(place_text(path) for path in left),
             )
         )
     return tr(" ／ ").join(parts)
@@ -6831,7 +6831,7 @@ class MainWindow(QMainWindow):
         入ったユーザー名（``C:\\Users\\Review User\\...``）では空白の前までしか伏せられない
         """
         self._noted_places.update(str(path) for path in paths)
-        return "、".join(str(path) for path in paths)
+        return "、".join(place_text(path) for path in paths)
 
     def remembered_names(self) -> tuple[str, ...]:
         """アプリが作品の外で覚えている名前と場所（#342 :class:`EditorHost` を参照）

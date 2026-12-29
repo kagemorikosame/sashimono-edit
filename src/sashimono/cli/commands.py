@@ -61,7 +61,7 @@ from sashimono.core.io.atomic import (
     write_atomic,
 )
 from sashimono.core.io.bounded import read_bounded
-from sashimono.core.io.folder_pin import folder_of
+from sashimono.core.io.folder_pin import folder_of, place_text
 from sashimono.core.io.locks import HeldLock, hold_new, others_holding
 from sashimono.core.io.pre_upgrade import (
     PlacedCopy,
@@ -469,7 +469,7 @@ def _copy_left(copy: Path | None) -> str:
 
 def _left_in_shelter(left: list[Path]) -> str:
     """写しを取り消す間に名前が替わり、替わった物を元の名前へ戻せずに残した場所を添える文"""
-    places = "、".join(str(path) for path in left)
+    places = "、".join(place_text(path) for path in left)
     return (
         f" 前の版で開ける写しを取り消す間に名前が別の物へ替わり、元の名前へ戻せなかった物を"
         f" {places} に残した"

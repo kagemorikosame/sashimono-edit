@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from sashimono import native
 from sashimono.core.io import (
     RecoveryEntry,
     RecoverySession,
@@ -53,6 +54,7 @@ from sashimono.core.io.locks import try_hold
 from sashimono.core.io.recovery import TrimItem
 from sashimono.core.io.serialize import SUFFIX
 from sashimono.core.model import Project
+from tests.way_back import kept_or_left
 
 
 def crash(session: RecoverySession) -> None:
@@ -1668,6 +1670,11 @@ def test_a_backup_placed_only_for_the_saver_is_told(
     assert any("保存した人だけが読める" in record.getMessage() for record in caplog.records)
 
 
+def _holding(content: bytes) -> Callable[[Path], bool]:
+    """道の物が中身 ``content`` を持つかを見る（:func:`tests.way_back.kept_or_left` へ渡す）"""
+    return lambda found: found.read_bytes() == content
+
+
 def _swap_after_check(monkeypatch: pytest.MonkeyPatch, path: Path, content: bytes) -> list[str]:
     """照らした後・消す前に ``path`` を別の物へ替える（1 度だけ） 通った段の名前を返す
 
@@ -1728,41 +1735,48 @@ class TestACheckedRemovalKeepsWhatWasSwappedIn:
         return made
 
     def test_trimming_generations_keeps_a_swapped_backup(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: bool
     ) -> None:
         # 壊れると、世代の入れ替え（:func:`recovery.trim_backups`）が照らした後に替えられた物を消す
+        # 戻せない置き場では、残した場所を知らせずに黙る
         state = tmp_path / "state"
         made = self._backups(state, 2)
         stages = _swap_after_check(monkeypatch, made[0], b"swapped")
         failed: list[Path] = []
         recovery.trim_backups(state.parent / "本編.sme", state, keep=1, failed=failed)
         assert "checked" in stages
-        assert made[0].read_bytes() == b"swapped"
         assert made[1].read_bytes() == bytes([1]) * 100
         moved = made[0].with_name(made[0].name + ".退けた")
         if sys.platform == "win32":
+            assert made[0].read_bytes() == b"swapped"
             assert not moved.exists() and failed == []
         else:
-            # 替わった物は消さずに、詰められなかった物として知らせる
-            assert moved.exists() and failed == [made[0]]
+            # 替わった物は消さずに、詰められなかった物（戻せなければ残した場所）として知らせる
+            assert moved.exists()
+            stranded = [path for path in failed if folder_pin.in_shelter(path)]
+            place = kept_or_left(made[0], stranded, _holding(b"swapped"), blocked=blocked)
+            assert failed == [place or made[0]]
 
     def test_discarding_counted_files_keeps_a_swapped_backup(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: bool
     ) -> None:
         # 壊れると、容量と世代数の整理（:func:`discard_items` の数えた物）が照らした後に替えられた
-        # 物を消す
+        # 物を消す 戻せない置き場では、残した場所を知らせずに黙る
         state = tmp_path / "state"
         made = self._backups(state, 2)
         (item,) = plan_prune(1, state)
         assert item.paths == (made[0],)
         stages = _swap_after_check(monkeypatch, made[0], b"swapped")
         failed: list[TrimItem] = []
-        done = discard_items([item], failed=failed)
+        left: list[Path] = []
+        done = discard_items([item], failed=failed, left=left)
         assert "checked" in stages
-        assert made[0].read_bytes() == b"swapped"
         if sys.platform == "win32":
-            assert done == [item] and failed == []
+            assert made[0].read_bytes() == b"swapped"
+            assert done == [item] and failed == [] and left == []
         else:
+            # 消せなかった項目として数え、戻せなければ残した場所を left で渡す
+            kept_or_left(made[0], left, _holding(b"swapped"), blocked=blocked)
             assert done == [] and failed == [item]
 
     def test_a_checked_backup_goes_as_before(self, tmp_path: Path) -> None:
@@ -2026,6 +2040,41 @@ class TestFarFutureTimes:
         assert [path.exists() for path in made] == [False, False, True]
 
 
+class TestAnUnknownPlace:
+    """残した場所が分からない時（親を改名され、開いた手からも今の場所を取れない）は、古い道を
+    場所として出さない（#667 の 8 回目の講評）
+
+    照らして消す所はその時だけ仮のフォルダの中の道筋（相対の道）を返す 前の道へつなげると、
+    親を改名された後は何も無い場所を知らせる
+    """
+
+    def test_it_is_told_by_names_and_not_by_the_old_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、相対の道を前の道へつないで、何も無い場所を残した場所として知らせる
+        named = tmp_path / "写し.sme"
+        named.write_bytes(b"ours")
+
+        def unknown(*_args: object) -> tuple[bool, str | None]:
+            return False, ".sashimono-7a.withdrawing/x"
+
+        monkeypatch.setattr(native, "safe_io_remove_verified", unknown)
+        with folder_pin.folder_of(tmp_path) as held:
+            mark = held.stat(named.name).mark()
+            with pytest.raises(folder_pin.LeftInShelterError) as caught:
+                held.remove_verified(named.name, mark)
+        left = Path(str(caught.value.filename))
+        assert not left.is_absolute() and folder_pin.in_shelter(left)
+        told = folder_pin.place_text(left)
+        assert str(tmp_path) not in told
+        assert ".sashimono-7a.withdrawing" in told and "場所が分からない" in told
+
+    def test_a_known_place_is_told_as_it_is(self, tmp_path: Path) -> None:
+        # 壊れると、分かっている場所まで「場所が分からない」と書き、探す手掛かりを失う
+        place = tmp_path / ".sashimono-7b.withdrawing" / "x"
+        assert folder_pin.place_text(place) == str(place)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows は移さずに開いた手で消す")
 class TestMovingOnlyWhatWasChecked:
     """Linux と macOS は、移す前に名前の物が照らした普通のファイルのままかをもう 1 度見る（#667）
@@ -2088,7 +2137,9 @@ class TestMovingOnlyWhatWasChecked:
         assert (named / "人の物").read_bytes() == b"theirs"
         assert [path.name for path in tmp_path.iterdir()] == ["写し.sme"]
 
-    def test_a_folder_swapped_in_just_before_moving_goes_back(self, tmp_path: Path) -> None:
+    def test_a_folder_swapped_in_just_before_moving_goes_back(
+        self, tmp_path: Path, blocked: bool
+    ) -> None:
         # 壊れると、移す直前にフォルダへ替えられた物を、置き換えない改名が使える置き場でも
         # 仮のフォルダに置いたままにするか、使えない置き場で中身を失うか場所を知らせない
         # フォルダはハードリンクを張れないので、戻せるかは置き場が置き換えない改名を持つかで決まる
@@ -2103,14 +2154,16 @@ class TestMovingOnlyWhatWasChecked:
                 named.mkdir()
                 (named / "人の物").write_bytes(b"theirs")
 
+        left: list[Path] = []
         try:
             assert not self._remove(tmp_path, swap)
         except folder_pin.LeftInShelterError as exc:
-            left = Path(str(exc.filename))
-            assert folder_pin.in_shelter(left) and left.parent.parent == tmp_path
-            assert (left / "人の物").read_bytes() == b"theirs"
-            assert moved.read_bytes() == b"ours" and not named.exists()
-            return
-        assert (named / "人の物").read_bytes() == b"theirs"
+            left.append(Path(str(exc.filename)))
+        place = kept_or_left(
+            named, left, lambda found: (found / "人の物").read_bytes() == b"theirs", blocked=blocked
+        )
         assert moved.read_bytes() == b"ours"
-        assert sorted(path.name for path in tmp_path.iterdir()) == ["写し.sme", "退けた.sme"]
+        if place is None:
+            assert sorted(path.name for path in tmp_path.iterdir()) == ["写し.sme", "退けた.sme"]
+        else:
+            assert place.parent.parent == tmp_path

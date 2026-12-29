@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
 from sashimono import native
+from sashimono.core.i18n import tr
 
 __all__ = [
     "Folder",
@@ -54,6 +55,7 @@ __all__ = [
     "mark_of",
     "owner_only_access",
     "pin_folder",
+    "place_text",
     "verify_pinned",
 ]
 
@@ -124,6 +126,22 @@ def in_shelter(path: Path) -> bool:
     なかった普通の控えと見分けて知らせるのに使う
     """
     return any(_WITHDRAWING.fullmatch(part) for part in (path.name, path.parent.name))
+
+
+def place_text(path: Path) -> str:
+    """残した場所 ``path`` を知らせる文字 場所が分からない（相対の道）時はそう書く
+
+    照らして消す所は、処理の間に親のフォルダを改名され今の場所も取れない時、仮のフォルダの
+    中の道筋（相対の道）だけを返す（:meth:`Folder.remove_verified`） 前の道へつなげると、
+    何も無い場所を知らせる 残したフォルダとファイルの名前を出して、探す手掛かりにする
+    """
+    if path.is_absolute():
+        return str(path)
+    return tr(
+        "{folder} の中の {name}（親のフォルダが動いたので場所が分からない）",
+        folder=path.parent.name,
+        name=path.name,
+    )
 
 
 _log = logging.getLogger(__name__)
@@ -370,9 +388,11 @@ class Folder:
             self._handle, str(self.path), name, mark, BETWEEN_CHECK_AND_REMOVE
         )
         if left is not None:
-            # 取れれば今の絶対の道が返る（処理の間に親を改名されても実物を指す） つなげても
-            # 絶対の道はそのまま残る 取れない置き場ではフォルダの中の道筋なので、ここでつなげる
-            place = self.path / left
+            # 分かれば今の絶対の道が返る（処理の間に親を改名されても実物を指す） 分からなければ
+            # 仮のフォルダの中の道筋（相対の道）が返る 前の道 ``self.path`` へはつながない
+            # つなげると、親を改名された後は何も無い場所を知らせる（#667 の 8 回目の講評）
+            # 相対の道のまま渡し、知らせる所が :func:`place_text` で「場所が分からない」と書く
+            place = Path(left)
             _log.warning("照らした後に替わった物を元の名前へ戻せず、%s に残しました", place)
             raise LeftInShelterError(
                 errno.EEXIST,

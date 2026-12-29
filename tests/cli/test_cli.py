@@ -37,6 +37,7 @@ from sashimono.core.timebase import FrameRate
 from sashimono.engine.cache.store import CacheStore
 from sashimono.engine.decode import probe_media
 from tests.media_fixtures import make_silent_gap
+from tests.way_back import kept_or_left
 
 SOURCE = Path(sashimono.__file__).resolve().parents[1]
 
@@ -389,7 +390,7 @@ class TestNew:
         assert str(shelter) in outcome.message
 
     def test_something_put_on_the_copy_name_is_not_called_the_copy(
-        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch, blocked: bool
     ) -> None:
         """取り消す間に写しの名前へ別の物が置かれたら、その物を前の版で開ける写しと案内しない
 
@@ -413,7 +414,13 @@ class TestNew:
             failing.setattr(commands, "save_project", refused)
             outcome = cli("run", made, "add_scenery", "--args", arguments, "--overwrite")
         assert outcome.status != "ok"
-        assert copy.read_text(encoding="utf-8") == "人の物"
+        # 戻せない置き場では、元の名前から外れて仮のフォルダに残り、その場所を知らせる
+        left = list(made.parent.glob(".sashimono-*.withdrawing/x"))
+        place = kept_or_left(
+            copy, left, lambda found: found.read_text(encoding="utf-8") == "人の物", blocked=blocked
+        )
+        if place is not None:
+            assert str(place) in outcome.message
         assert "前の版で開ける写しは" not in outcome.message
 
     def test_the_copy_is_placed_only_in_the_approved_folder(

@@ -47,6 +47,7 @@ from sashimono.core.io.serialize import (
     save_project,
 )
 from sashimono.core.model import Clip, Project, Track, TrackKind
+from tests.way_back import kept_or_left
 
 
 def _written(path: Path, version: int) -> str:
@@ -2328,9 +2329,10 @@ class TestWithdrawingCopies:
         assert not placed.exists()
 
     def test_a_copy_swapped_after_the_check_is_kept(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: bool
     ) -> None:
-        # 壊れると、照らした後に同じ名前へ替えられた人の写しを取り消しで消す
+        # 壊れると、照らした後に同じ名前へ替えられた人の写しを取り消しで消す 戻せない置き場
+        # では、残した場所を断りの文へ渡さない
         placed, made = self._placed(tmp_path)
         moved = placed.with_name(placed.name + ".退けた")
         stages: list[str] = []
@@ -2344,14 +2346,21 @@ class TestWithdrawingCopies:
                 placed.write_text("人の写し", encoding="utf-8")
 
         monkeypatch.setattr(folder_pin, "BETWEEN_CHECK_AND_REMOVE", swap)
-        gone = withdraw_copies(made)
+        left: list[Path] = []
+        gone = withdraw_copies(made, left)
         assert stages[0] == "checked"
-        assert placed.read_text(encoding="utf-8") == "人の写し"
         if sys.platform == "win32":
             # 照らした手で消すので、消えたのは退けた元の写し
-            assert gone == [placed] and not moved.exists()
+            assert placed.read_text(encoding="utf-8") == "人の写し"
+            assert gone == [placed] and not moved.exists() and left == []
         else:
-            # 移して照らし、違ったので戻した 何も消していない
+            # 移して照らし、違ったので戻した（戻せなければ残して場所を渡した） 何も消していない
+            kept_or_left(
+                placed,
+                left,
+                lambda found: found.read_text(encoding="utf-8") == "人の写し",
+                blocked=blocked,
+            )
             assert gone == [] and moved.exists()
 
     @pytest.mark.skipif(sys.platform == "win32", reason="Windows は移さずに開いた手で消す")
