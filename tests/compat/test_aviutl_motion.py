@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 
 from sashimono.compat.aviutl import motion as motion_module
-from sashimono.compat.aviutl.exo import parse_exo
-from sashimono.compat.aviutl.mapping import _spec_value, map_object
+from sashimono.compat.aviutl.exo import ExoEntry, parse_exo
+from sashimono.compat.aviutl.mapping import _note_dropped, _spec_value, map_object
 from sashimono.compat.aviutl.motion import (
     _INTERPOLATIONS,
     _KEPT_COUNTS,
@@ -34,6 +34,7 @@ from sashimono.compat.aviutl.motion import (
     parse_motion,
     retimed_line,
     take_keyframes,
+    turned_by_partner,
 )
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.mapped import MappedObject
@@ -1679,11 +1680,8 @@ class TestVaries:
             if Motion(values, method, flags).varies
             != (len(set(values)) > 1 or bool(flags & (4 | 8)))
         }
-        # 移動量指定 は同じ値でも進む 回転 は組の相手の値の差で回る どちらも旗の無い行だけ
-        still = [values for values in self.VALUES if len(set(values)) == 1]
-        assert differ == {("移動量指定", flags, (5.0, 5.0)) for flags in range(4)} | {
-            ("回転", flags, values) for flags in range(4) for values in still
-        }
+        # 移動量指定 は同じ値でも 1 フレームに 5 ずつ進む 違うのは旗の無い行だけ
+        assert differ == {("移動量指定", flags, (5.0, 5.0)) for flags in range(4)}
 
     @pytest.mark.parametrize("flags", range(4))
     def test_a_line_said_to_be_still_is_still(self, flags: int) -> None:
@@ -1696,12 +1694,35 @@ class TestVaries:
                 points=(0, 10, 20)[:: 2 if len(values) < 3 else 1],
                 log=CompatibilityReport(),
                 label="",
-                group=("0", "0,5,回転,0", "0") if method == "回転" else None,
             )
             moved = len({made.at(frame) for frame in range(21)}) > 1
             assert not moved or motion.varies, (method, values)
 
-    @pytest.mark.parametrize("method", ["反復移動", "ランダム移動"])
+    @pytest.mark.parametrize(
+        ("partner", "turns"),
+        [
+            ("0,100,回転,0", True),
+            ("50,50,回転,0", False),
+            ("0,100,直線移動,0", False),
+            ("0", False),
+        ],
+    )
+    def test_an_equal_spin_moves_only_with_its_partner(self, partner: str, turns: bool) -> None:
+        """相手を見ないと、写していない X が円を描くことが記録に残らない 相手が回らない時まで
+        数えると、動かない 0 が未対応に並ぶ"""
+        line = "0,0,回転,0"
+        group = (line, partner, "0")
+        made = animated_value(
+            line, points=(0, 60), log=CompatibilityReport(), label="", group=group
+        )
+        assert (max(abs(made.at(frame)) for frame in range(61)) > 1.0) == turns
+        assert turned_by_partner(line, group, 0) == turns
+        report = CompatibilityReport()
+        entry = ExoEntry("知らない効果", {"X": line, "Y": partner, "Z": "0"})
+        _note_dropped(entry, set(), report)
+        assert any(text.startswith("知らない効果の項目: X") for text in report.missing) == turns
+
+    @pytest.mark.parametrize("method", ["反復移動", "ランダム移動", "回転"])
     def test_a_repeat_between_equal_values_reads_as_a_still_line(self, method: str) -> None:
         """動く物と見ると、AviUtl1 の動かない 拡大率 Z と 中心の位置を変更 が未対応に数えられ、
         簡易変形が 1 組目と 2 組目の間の形になる"""

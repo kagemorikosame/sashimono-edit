@@ -64,6 +64,7 @@ __all__ = [
     "has_room",
     "is_curved",
     "parse_motion",
+    "turned_by_partner",
     "unkept",
 ]
 
@@ -240,16 +241,17 @@ class Motion:
         値が同じでも、参照式やスクリプトの移動方法なら変わる（``100,100,回転,4|360`` や
         ``1,1,直線移動,8|obj.frame``） 並んだ値だけで見ると、先頭の値で止めたことが記録に
         残らない 見る所ごとに書くと旗を忘れるので、ここ 1 つにまとめる
-        旗の無い行で、同じ値でも変わると見るのは 2 つだけ 移動量指定 は 0 でなければ 1 フレームに
-        その値ずつ進み、回転 は組の相手の値の差で回る 反復移動 と ランダム移動 は 2 つの値の間しか
-        動かないので、同じ値なら固定 これも変わると見ると、動かない拡大率 100 が未対応に数えられ、
+        旗の無い行で、同じ値でも変わると見るのは 移動量指定 だけ 0 でなければ 1 フレームに
+        その値ずつ進む 反復移動 と ランダム移動 は 2 つの値の間しか動かず、回転 は終わりの値の周りを
+        回るので、同じ値なら固定 これも変わると見ると、動かない拡大率 100 が未対応に数えられ、
         簡易変形の形まで変わる（PR #672 の CodeRabbit の指摘）
+        同じ値の 回転 が動くのは組（X と Y など）の相手が回る時だけで、1 行からは分からない
+        相手のある項目を見る所は :func:`turned_by_partner` も見る
         """
         return (
             self.moves
             or bool(self.flags & (FLAG_EXPRESSION | FLAG_SCRIPT))
             or (self.method == "移動量指定" and len(self.values) == 2 and self.last != 0.0)
-            or self.method == _SPIN
         )
 
 
@@ -1789,6 +1791,22 @@ def _partner(group: Sequence[str | None] | None, axis: int) -> Motion | None:
         # 参照式の行は先頭の値で止める（:func:`_note`） 値の並びで相手の振れ幅を変えない
         return None
     return partner
+
+
+def turned_by_partner(raw: str | None, group: Sequence[str | None] | None, axis: int) -> bool:
+    """同じ値の並んだ 回転 の行が、組の相手の振れ幅で動くか（:func:`_spun` の ``d``）
+
+    ``0,0,回転,0`` の X も、相手の Y が ``0,100,回転,0`` なら 100 の円を描く
+    """
+    motion, partner = parse_motion(raw), _partner(group, axis)
+    return (
+        motion is not None
+        and motion.method == _SPIN
+        and partner is not None
+        and partner.method == _SPIN
+        and len(partner.values) > 1
+        and partner.values[0] != partner.values[1]
+    )
 
 
 def _spun(

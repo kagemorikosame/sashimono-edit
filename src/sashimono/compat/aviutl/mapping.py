@@ -43,6 +43,7 @@ from sashimono.compat.aviutl.motion import (
     is_curved,
     parse_motion,
     take_keyframes,
+    turned_by_partner,
     unkept,
 )
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
@@ -4674,7 +4675,13 @@ def _note_dropped(entry: ExoEntry, handled: set[str], log: CompatibilityReport) 
         if source_name.startswith(_STRUCTURAL) or source_name.endswith(".hide"):
             continue
         if source_name not in choices and _is_off(value):
-            continue
+            # 0 のままの 回転 でも、組の相手が回っていれば動く 組の相手があるのは、値を 1 つに
+            # 決める所のうちここだけ（ほかは 拡大率 の Z や 時間経過 のような 1 行の項目）
+            group, axis, _ = _axis_group(
+                entry.params, source_name, _FILTER_AXES.get(entry.name, ())
+            )
+            if not turned_by_partner(value, group, axis):
+                continue
         log.note_missing(f"{entry.name}の項目: {source_name}")
 
 
