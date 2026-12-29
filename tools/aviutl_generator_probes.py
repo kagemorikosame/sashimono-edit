@@ -622,6 +622,15 @@ def probes(folder: Path) -> tuple[Probe, ...]:
     found.append(Probe("cur01_basic_output", ([shape, draw()], [curved, buffer, placed]), MOVING))
     laid = _with(DEFAULTS["パーティクル出力"], **both, 出力速度="0.0", 出力頻度="10.0")
     found.append(Probe("cur02_particles", ([curved, square(40), laid],), MOVING))
+    # 描く側の粒の上限（4096）を越える数 AviUtl2 がどの粒を残すかを、道筋の跡の長さで見る
+    for name, changes in (
+        ("cap01_many", {}),
+        ("cap02_stopped", {"出力終了調整": "3.0"}),
+        ("cap03_wide", {"出力頻度": "100.0"}),
+    ):
+        crowd = {"X": "-900,900,直線移動,0", "出力速度": "0.0", "出力頻度": "2000.0", **changes}
+        block = [square(4), _with(DEFAULTS["パーティクル出力"], **crowd)]
+        found.append(Probe(name, (block,), 240))
     no_z = [line for line in _with(draw(), **both) if not line.startswith("Z=")]
     found.append(Probe("cur03_no_z", ([curved, shape, no_z],), MOVING))
     # 項目の行を 1 つも書かない物 既定の並びを書いた物と同じ絵になるかで、省略の値を見る

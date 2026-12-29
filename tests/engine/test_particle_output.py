@@ -18,6 +18,7 @@ from sashimono.core.model import (
     AnimatedValue,
     Clip,
     Effect,
+    Interpolation,
     Keyframe,
     Project,
     ProjectSettings,
@@ -25,7 +26,7 @@ from sashimono.core.model import (
     TrackKind,
 )
 from sashimono.core.timebase import FrameRate
-from sashimono.effects import EffectDefinition, Pieces, TrackSpec, registry
+from sashimono.effects import EffectDefinition, Pieces, TrackSpec, particle_output, registry
 from sashimono.effects.definition import QuadMoment, Quads
 from sashimono.effects.particle_output import MAX_DRAWN, PARTICLE_OUTPUT, particle_table
 from sashimono.effects.sources import SHAPE
@@ -154,6 +155,75 @@ class TestTable:
         table = _table(599, rate=2000.0, emitter_x=_keys((0, 0.0), (599, 599.0)))
         assert len(table) == MAX_DRAWN
         assert table[0, 0] == pytest.approx(599.0, abs=0.1)
+
+    def test_stopped_particles_outlast_the_limit(self) -> None:
+        """放たなかった粒まで上限に数えると、放つのを止めた後に残る粒が途中で全部消える"""
+        for frame in (120, 35 * 60, 3599):
+            moment = _moment(frame, duration=3600)
+            table = _table(frame, moment, rate=2000.0, stop_before=59.0)
+            assert len(table) == 2001
+
+    def test_lasting_particles_outlast_short_ones(self) -> None:
+        """後から放つ短い寿命の粒で上限が埋まると、まだ寿命の残る古い粒が消える"""
+        life = AnimatedValue(100.0, (Keyframe(0, 100.0, Interpolation.HOLD), Keyframe(60, 0.1)))
+        table = _table(3599, _moment(3599, duration=3600), rate=2000.0, lifetime=life)
+        assert len(table) == 2000 + 200
+
+    def test_only_the_living_particles_are_worked_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """先頭からの全部を引くと、長いクリップの後ろへ飛ぶだけで画面が何秒も固まる"""
+        asked: list[float] = []
+        original = AnimatedValue.at
+
+        def counting(self: AnimatedValue, frame: float) -> float:
+            asked.append(frame)
+            return original(self, frame)
+
+        monkeypatch.setattr(AnimatedValue, "at", counting)
+        hour = 216_000
+        for life in (0.1, _keys((0, 0.2), (hour, 0.05))):
+            for scattered in (False, True):
+                asked.clear()
+                path = _keys((0, 0.0), (hour, 900.0))
+                table = _table(
+                    hour - 1,
+                    _moment(hour - 1, duration=hour),
+                    rate=2000.0,
+                    lifetime=life,
+                    emitter_x=path,
+                    random_place=scattered,
+                )
+                assert 100 <= len(table) <= 201
+                assert len(asked) < 10_000
+
+    def test_jumping_shows_the_same_as_playing(self) -> None:
+        """覚えた区間の使い回しで値がずれると、飛んだ先の絵が書き出しと変わる"""
+        life = _keys((0, 3.0), (900, 0.5), (1800, 2.0))
+        given = {
+            "rate": 700.0,
+            "lifetime": life,
+            "emitter_x": _keys((0, -900.0), (700, 900.0), (1800, 0.0)),
+            "speed": _keys((0, 10.0), (1800, 90.0)),
+            "spread": 360.0,
+        }
+
+        def forget() -> None:
+            particle_output._walked.cache_clear()
+            particle_output._scattered.cache_clear()
+
+        for scattered in (False, True):
+            forget()
+            played = {
+                frame: _table(frame, _moment(frame, duration=1800), random_place=scattered, **given)
+                for frame in range(0, 1800, 7)
+            }
+            for frame in (1799 // 7 * 7, 7 * 200, 7 * 3):
+                forget()
+                jumped = _table(
+                    frame, _moment(frame, duration=1800), random_place=scattered, **given
+                )
+                assert np.array_equal(jumped, played[frame])
 
     def test_a_light_preview_scales_the_places_only(self) -> None:
         """画質を落としても粒の数は同じ 位置だけが合成の大きさに合わせて縮む"""

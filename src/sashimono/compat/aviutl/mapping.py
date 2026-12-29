@@ -3335,7 +3335,12 @@ def _most_particles(values: Mapping[str, ParamInput], seconds: float) -> float:
     shortest, longest = span("lifetime")
     if shortest > 0.0:
         stay = min(stay, longest)
-    return max(span("rate")[1], 0.0) * min(stay, seconds)
+    # 出力終了調整 の間は放たない 数えると、放つのを早く止めた物まで上限を越えたと書かれる
+    # 描く側と同じく、クリップの頭の値で見る
+    stop = values["stop_before"]
+    assert isinstance(stop, AnimatedValue)
+    emitting = max(seconds - max(stop.at(0), 0.0), 0.0)
+    return max(span("rate")[1], 0.0) * min(stay, emitting)
 
 
 def _peak(value: AnimatedValue) -> float:

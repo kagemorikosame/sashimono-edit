@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 import numpy as np
 
@@ -36,6 +36,13 @@ MAX_DRAWN = 4096
 #: 1 枚で動きを計算する粒の上限 寿命 0 の粒は消えないので、長いクリップでは数が増え続ける
 #: 上限が無いと、数分のクリップの終わりで 1 枚の計算だけで秒の単位になる
 _MAX_ALIVE = 65536
+
+#: 生まれた時の値を覚える 1 区間の粒の数 大きいほど、飛んだ先で要らない粒まで引く
+_BLOCK = 1024
+
+#: 1 つの項目で覚える区間の数 続いた :data:`_MAX_ALIVE` 個が端の半端も含めて収まる数より多く取る
+#: 足りないと、寿命の無い粒を毎フレーム引き直す
+_BLOCKS = _MAX_ALIVE // _BLOCK + 16
 
 _VERTEX = """
 #version 430 core
@@ -107,23 +114,50 @@ def _random(index: np.ndarray, salt: int, seed: int) -> np.ndarray:
     return result
 
 
+class _Lane:
+    """動く項目 1 つの、粒の番号ごとの生まれた時の値 番号の区間（:data:`_BLOCK`）ごとに覚える
+
+    先頭の粒からの表にすると、長いクリップの後ろへ移っただけで、もう居ない粒の値まで全部
+    引く（1 時間・1 秒 2000 個で 800 万個） 値は番号だけで決まるので、要る区間だけを引いても、
+    先頭から再生した時と途中へ飛んだ時で同じになる
+    """
+
+    def __init__(self, value: AnimatedValue, moment: Callable[[np.ndarray], np.ndarray]) -> None:
+        self._value = value
+        self._moment = moment
+        # 区間ごとの表は 1 つ 8KB 項目 1 つの分はここで頭打ちになる
+        self._block = functools.lru_cache(maxsize=_BLOCKS)(self._evaluated)
+
+    def _evaluated(self, number: int) -> np.ndarray:
+        index = np.arange(number * _BLOCK, (number + 1) * _BLOCK, dtype=np.int64)
+        return np.array([self._value.at(float(f)) for f in self._moment(index)], dtype=np.float64)
+
+    def __call__(self, index: np.ndarray) -> np.ndarray:
+        found = np.empty(len(index), dtype=np.float64)
+        numbers = index // _BLOCK
+        # 番号は新しい順に並んでいるので、同じ区間の粒は続いている
+        starts = np.flatnonzero(np.diff(numbers, prepend=-1))
+        for start, end in zip(starts, [*starts[1:], len(index)], strict=True):
+            number = int(numbers[start])
+            found[start:end] = self._block(number)[index[start:end] - number * _BLOCK]
+        return found
+
+
 @functools.lru_cache(maxsize=64)
-def _walked(value: AnimatedValue, step: float, offset: float, count: int) -> np.ndarray:
-    """``step`` フレームおきに生まれる粒 ``count`` 個の、生まれた時の値（先頭の粒から）
+def _walked(value: AnimatedValue, step: float, offset: float) -> _Lane:
+    """``step`` フレームおきに生まれる粒の、生まれた時の値
 
     出力頻度が動かなければ粒の生まれる時刻は変わらないので、クリップで 1 度だけ引けばよい
     毎フレーム引き直すと、寿命の無い粒の数だけ補間を解くことになる
     """
-    return np.array([value.at(i * step + offset) for i in range(count)], dtype=np.float64)
+    return _Lane(value, lambda index: index * step + offset)
 
 
 @functools.lru_cache(maxsize=16)
-def _scattered(
-    value: AnimatedValue, length: int, offset: float, count: int, seed: int
-) -> np.ndarray:
+def _scattered(value: AnimatedValue, length: int, offset: float, seed: int) -> _Lane:
     """動く道筋の時刻を粒ごとに乱数で選んだときの値（移動範囲の座標からランダムに出力）"""
-    moments = _random(np.arange(count), 1, seed) * max(length - 1, 0)
-    return np.array([value.at(float(m) + offset) for m in moments], dtype=np.float64)
+    span = max(length - 1, 0)
+    return _Lane(value, lambda index: _random(index, 1, seed) * span + offset)
 
 
 class _Births:
@@ -132,42 +166,79 @@ class _Births:
     def __init__(self, params: Mapping[str, ParamValue], moment: QuadMoment) -> None:
         self._params = params
         self._moment = moment
-        fps = moment.fps if moment.fps > 0.0 else 60.0
-        now = moment.frame / fps
+        self._fps = moment.fps if moment.fps > 0.0 else 60.0
+        self._now = moment.frame / self._fps
         rate = params["rate"]
         assert isinstance(rate, AnimatedValue)
         spec = _SPECS["rate"]
-        per_second = max(spec.scaled_at(rate, moment.frame, 1.0), 0.0)
+        self._per_second = max(spec.scaled_at(rate, moment.frame, 1.0), 0.0)
         self.seed = round(self.now("seed"))
         self._steady = not rate.is_animated
-        self._step = fps / per_second if per_second > 0.0 else 0.0
-        if per_second <= 0.0 or moment.frame < 0:
-            self.index = np.zeros(0, dtype=np.int64)
-            self.age = np.zeros(0)
-            self.frame = np.zeros(0)
+        self._place(np.zeros(0, dtype=np.int64))
+        if self._per_second <= 0.0 or moment.frame < 0:
             return
         # k 番目の粒は k / 出力頻度 秒に生まれる 頻度が動くと、今の頻度で全部の粒の時刻が
         # 決まり直す（5 から 40 へ動かすと、半ばの粒の間隔はどこも今の頻度の間隔だった）
         # 端数で 1 粒遅れないよう、ごく小さい幅を足して切り捨てる
-        newest = math.floor(now * per_second + 1e-6)
-        oldest = max(newest - _MAX_ALIVE + 1, 0)
-        index = np.arange(newest, oldest - 1, -1, dtype=np.int64)
-        born = index / per_second
         # 終わりの 出力終了調整 秒は放たない 境目の時刻ちょうどの粒は出る
-        last = moment.duration / fps - self.now("stop_before")
-        kept = born <= last + 1e-6
-        self.index = index[kept]
-        self.frame = born[kept] * fps
-        self.age = np.maximum(now - born[kept], 0.0)
+        # 粒の数の上限より先に当てる 後にすると、放たなかった粒の番号が上限を埋めて、
+        # 放つのを止めた後も残るはずの粒が途中で全部消える
+        last = moment.duration / self._fps - self.now("stop_before")
+        newest = min(
+            math.floor(self._now * self._per_second + 1e-6),
+            math.floor((last + 1e-6) * self._per_second),
+        )
+        self._place(self._alive(newest))
+
+    def _place(self, index: np.ndarray) -> None:
+        self.index = index
+        born = index / self._per_second if len(index) else np.zeros(0)
+        self.frame = born * self._fps
+        self.age = np.maximum(self._now - born, 0.0)
+
+    def _alive(self, newest: int) -> np.ndarray:
+        """寿命の残る粒の番号 新しい順に :data:`_MAX_ALIVE` 個まで
+
+        番号の幅ごとに、寿命が一番長くても終わっている所を丸ごと飛ばす 1 粒ずつ見ると、長い
+        クリップの後ろでは、とうに消えた粒を数えるだけで秒の単位になる 先に新しい粒の番号で
+        切ると、寿命の短い粒が後から続く時に、まだ残る古い粒が消える
+        """
+        life = self._params["lifetime"]
+        assert isinstance(life, AnimatedValue)
+        found: list[np.ndarray] = []
+        room = _MAX_ALIVE
+        waiting = [(0, newest)] if newest >= 0 else []
+        while waiting and room > 0:
+            low, high = waiting.pop()
+            first, last = (n / self._per_second * self._fps for n in (low, high))
+            shortest, longest = life.bounds(math.floor(first), math.ceil(last))
+            youngest = self._now - high / self._per_second
+            # 0 以下は消えない 終わりの端数の幅は、下で 1 粒ずつ見るときより広く取る
+            if shortest > 0.0 and youngest > longest + 1e-3:
+                continue
+            oldest = self._now - low / self._per_second
+            if longest <= 0.0 or oldest <= shortest - 1e-3:
+                # 幅の中の全部が残っている 1 粒ずつ見なくてよい
+                kept = np.arange(high, max(low, high - room + 1) - 1, -1, dtype=np.int64)
+                room -= len(kept)
+                found.append(kept)
+                continue
+            if high - low >= _BLOCK:
+                middle = (low + high) // 2
+                waiting += [(low, middle), (middle + 1, high)]
+                continue
+            self._place(np.arange(high, low - 1, -1, dtype=np.int64))
+            lives = self.at_birth("lifetime")
+            kept = self.index[(lives <= 0.0) | (self.age <= lives + 1e-6)][:room]
+            room -= len(kept)
+            found.append(kept)
+        return np.concatenate(found) if found else np.zeros(0, dtype=np.int64)
 
     def now(self, name: str) -> float:
         """動かさずに使う項目の、クリップの頭の値"""
         value = self._params[name]
         assert isinstance(value, AnimatedValue)
         return _SPECS[name].scaled_at(value, 0, 1.0)
-
-    def keep(self, mask: np.ndarray) -> None:
-        self.index, self.age, self.frame = self.index[mask], self.age[mask], self.frame[mask]
 
     def _tidy(self, name: str, numbers: np.ndarray) -> np.ndarray:
         # 壊れた数は既定へ戻す 1 粒の NaN が四角の頂点へ渡ると、画面のどこへ描かれるか決まらない
@@ -181,20 +252,16 @@ class _Births:
         assert isinstance(value, AnimatedValue)
         if not value.is_animated or not len(self.index):
             return self._tidy(name, np.full(len(self.index), value.at(0)))
-        top = int(self.index[0]) + 1
         if scattered:
-            count = _rounded_up(top)
-            found = _scattered(value, self._moment.duration, offset, count, self.seed)
-            return self._tidy(name, found[self.index])
+            lane = _scattered(value, self._moment.duration, offset, self.seed)
+            return self._tidy(name, lane(self.index))
         if self._steady:
-            found = _walked(value, self._step, offset, _rounded_up(top))
-            return self._tidy(name, found[self.index])
+            return self._tidy(name, _walked(value, self._step, offset)(self.index))
         return self._tidy(name, np.array([value.at(float(f) + offset) for f in self.frame]))
 
-
-def _rounded_up(count: int) -> int:
-    """覚えておく表の長さ 粒が 1 つ増えるたびに作り直さないよう、2 倍ずつ広げる"""
-    return 1 << max(count - 1, 63).bit_length()
+    @property
+    def _step(self) -> float:
+        return self._fps / self._per_second
 
 
 def _moving(births: _Births, *, scattered: bool) -> tuple[np.ndarray, np.ndarray]:
@@ -242,8 +309,6 @@ def particle_table(params: Mapping[str, ParamValue], moment: QuadMoment) -> np.n
     合成の画素（右と上と奥が正）、向きは大きさを掛けた後の物
     """
     births = _Births(params, moment)
-    life = births.at_birth("lifetime")
-    births.keep((life <= 0.0) | (births.age <= life + 1e-6))
     if not len(births.index):
         return np.zeros((0, 12), dtype=np.float32)
     age = births.age
