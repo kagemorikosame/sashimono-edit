@@ -109,14 +109,17 @@ out vec4 v_color;
 // 形の座標を空間へ（変形の置き方） 面の向きは回転だけを掛けて長さを戻す
 uniform mat4 u_model;
 uniform mat3 u_turn;
-uniform mat4 u_to_clip;
+// 形の座標をそのままクリップ空間へ 置き方とカメラを倍精度で掛けてから渡す 空間の座標を
+// 単精度で通すと、カメラと物が原点から遠いほど奥行きの丸めが大きくなり、手前の限りちょうどの
+// 面が立体だけ消える（PR #670 の CodeRabbit の指摘）
+uniform mat4 u_model_to_clip;
 // 3 行目が空間の点のカメラからの奥行き
 uniform vec4 u_depth_row;
 // 絵の位置は左上が 0 板の絵（GL の向き）は返し、読み込んだ絵（上の行から並ぶ）は返さない
 uniform bool u_flip_v;
 void main() {
     vec4 world = u_model * vec4(a_position, 1.0);
-    gl_Position = u_to_clip * world;
+    gl_Position = u_model_to_clip * vec4(a_position, 1.0);
     v_depth = dot(u_depth_row, world);
     v_world = world.xyz;
     v_normal = normalize(u_turn * a_normal);
@@ -1029,7 +1032,7 @@ class DepthScene:
         program = self._mesh_programs()[0]
         program.use()
         _set_matrix(program, "u_model", mesh.pose)
-        _set_matrix(program, "u_to_clip", to_clip)
+        _set_matrix(program, "u_model_to_clip", to_clip @ np.asarray(mesh.pose, dtype=np.float64))
         program.set_vec4("u_depth_row", tuple(float(v) for v in to_view[2]))
         program.set_mat3("u_turn", mesh.turn().ravel().tolist())
         program.set_bool("u_cull", mesh.cull)

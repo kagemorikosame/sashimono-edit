@@ -684,3 +684,76 @@ def test_an_added_model_in_a_normal_camera_is_cut_as_before(
     cut, plain = shot("rg_b"), shot("rg_a")
     assert _drawn(plain) > 500
     assert np.abs(cut - plain).max() <= 2
+
+
+_FAR_AWAY = [
+    (0.0, 0.0, -37.7),
+    (100000.0, 0.0, 0.0),
+    (0.0, -100000.0, 0.0),
+    (0.0, 0.0, 100000.0),
+    (-100000.0, 100000.0, -100000.0),
+    (99999.3, -54321.7, 77777.7),
+]
+
+
+# 斜めの面の奥行き 9 ちょうどは、限りの線が真ん中の画素の縁（x 320）を通るので、どちらに付くかは
+# GPU の塗り分けの決まりで変わる（Mesa だけ板と立体が分かれた） 斜めは 9.01 と 8.99 だけ見る
+_NEAR_CASES: list[tuple[float, float, float, bool | None]] = [
+    (0.0, 0.0, 9.0, True),
+    (0.0, 0.0, 9.01, True),
+    (0.0, 0.0, 8.99, False),
+    *((turn, -turn, ahead, None) for turn in (30.0, -50.0) for ahead in (9.01, 8.99)),
+]
+
+
+@pytest.mark.parametrize("shift", _FAR_AWAY)
+@pytest.mark.parametrize(("turn", "tilt", "ahead", "shown"), _NEAR_CASES)
+def test_a_shape_at_the_aviutl2_near_limit_matches_a_picture(
+    gl_context: OffscreenGLContext,
+    tmp_path: Path,
+    shift: tuple[float, float, float],
+    turn: float,
+    tilt: float,
+    ahead: float,
+    shown: bool | None,
+) -> None:
+    # 壊れると、AviUtl2 と同じ効き方の手前の限りちょうどの面が、板では写るのに立体だけ単精度の
+    # 丸めで消える（高さ 360 視野角 90 の限りは 9 カメラ Z -37.7 で起きた PR #670 の CodeRabbit）
+    # 丸めは座標が原点から遠いほど大きいので、±100000 まで離した所と斜めの向きでも見る
+    import math
+
+    from sashimono.core.commands import AddClip, AddMedia, AddTrack
+    from sashimono.core.model import Project, ProjectSettings, Track, TrackKind
+    from sashimono.core.timebase import FrameRate
+
+    x, y, z = shift
+    side, front = math.sin(math.radians(turn)), math.cos(math.radians(turn))
+    red = _image(tmp_path, "赤.png", (255, 0, 0))
+    camera = _camera(
+        pos_x=x,
+        pos_y=y,
+        pos_z=z,
+        target_x=x + 500.0 * side,
+        target_y=y,
+        target_z=z + 500.0 * front,
+        fov=90.0,
+        manner="aviutl2",
+    )
+    at = {"pos_x": x + ahead * side, "pos_y": y, "pos_z": z + ahead * front, "rotation_y": tilt}
+    seen = []
+    for clip in (_placed(_model_clip(_obj(tmp_path)), **at), _object(red, **at)):
+        project = Project.create(ProjectSettings(width=640, height=360, frame_rate=FrameRate(30)))
+        project = AddMedia(red).apply(project)
+        for index, each in enumerate((camera, clip)):
+            track = Track(kind=TrackKind.VIDEO, name=f"V{index + 1}")
+            project = AddClip(track.id, each).apply(AddTrack(track).apply(project))
+        renderer = FrameRenderer(project, context=gl_context)
+        try:
+            picture = renderer.render(0).astype(np.int16)
+        finally:
+            renderer.close()
+        seen.append(_at(picture, 320, 180)[0] > 200)
+    # 斜めの面は傾きで真ん中の奥行きが前後するので、写るかどうかは決めず板と立体をそろえるだけ
+    assert seen[0] == seen[1]
+    if shown is not None:
+        assert seen == [shown, shown]

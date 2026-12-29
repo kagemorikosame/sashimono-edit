@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 
@@ -1833,6 +1834,47 @@ _DRAW_GROUPS: tuple[tuple[tuple[str, ...], ...], ...] = (
 _ANGULAR_GROUP = 2
 
 
+#: AviUtl2 が描画設定とカメラ制御の位置・中心・回転を読むときの小数の桁（#664）
+#: 書かれた桁より細かい値は、この桁へ四捨五入して読んだ（0.004 は 0・0.005 と 0.0051 は 0.01・
+#: 0.015 は 0.02・0.025 は 0.03・-0.005 は -0.01 #664 の r12 標準描画の X とカメラ制御の X）
+#: AviUtl2 が書いた物はいつもこの桁なので、変わるのは手で書いた物だけ
+_DRAWN_STEP = Decimal("0.01")
+#: 位置（描画設定の X Y Z とカメラ制御の位置と目標）の範囲 AviUtl2 は外の値をこの端へ寄せて
+#: 読んだ（#664 の r15 r16 Z 150000 と 100000 が同じ大きさに写り、X Y とカメラの位置も同じ）
+#: 前はそのまま読み、Y 1000000 のカメラが AviUtl2 では 100000 の所から写す物を写さなかった（g02）
+_POSITION_LIMIT = Decimal(100000)
+#: 範囲へ寄せる組（:data:`_DRAW_GROUPS` と :data:`_CAMERA_GROUPS` の項目の名前）
+_POSITION_NAMES = frozenset({"X", "Y", "Z", "目標X", "目標Y", "目標Z"})
+
+
+def _aviutl2_rounded(line: str | None, *, position: bool = False) -> str | None:
+    """行の頭の値の並びを AviUtl2 が読む桁へ丸めた行 移動方法の名前から後ろはそのまま
+
+    ``position`` なら位置の範囲（:data:`_POSITION_LIMIT`）へも寄せる
+    """
+    if line is None:
+        return None
+    parts = line.split(",")
+    for index, part in enumerate(parts):
+        try:
+            number = Decimal(part.strip())
+        except InvalidOperation:
+            break
+        if not number.is_finite():
+            break
+        # 偶数への丸め（Python の round）にすると 0.025 が 0.02 になり、AviUtl2 の 0.03 と食い違う
+        if position:
+            number = max(-_POSITION_LIMIT, min(_POSITION_LIMIT, number))
+        try:
+            parts[index] = str(number.quantize(_DRAWN_STEP, rounding=ROUND_HALF_UP))
+        except InvalidOperation:
+            # 桁が多すぎて 2 桁へ丸められない値は書いたまま渡す 移動方法を読む所が数でない値を
+            # 記録して既定の値で読む ここで止めると作品全体が読めない
+            # （PR #670 の CodeRabbit の指摘）
+            continue
+    return ",".join(parts)
+
+
 def _drawn_label(names: tuple[str, ...]) -> str:
     """描画設定の項目を出力するときの名前 :func:`_placement` が渡す名前とそろえる
 
@@ -1869,6 +1911,14 @@ def _drawn(
         # 空の新しい名前が値のある前の名前を隠すと、読めない値として 0 度になる
         # （PR #647 の CodeRabbit の指摘）
         present = [entry.params[name] for name in names if name in entry.params]
+        if entry.generation == 2:
+            # .aup2 だけ AviUtl1 の .exo は X を小数 1 桁で書く別の形なので、測るまで丸めない
+            position = any(name in _POSITION_NAMES for name in names)
+            present = [
+                line
+                for line in (_aviutl2_rounded(each, position=position) for each in present)
+                if line is not None
+            ]
         for found in present:
             if found.strip():
                 return found
@@ -2405,7 +2455,9 @@ def _camera(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) 
         "roll": value("傾き", "傾き"),
         "fov": value("視野角", "視野角"),
         "depth_blur": value("深度ぼけ", "深度ぼけ"),
-        "manner": "aviutl",
+        # 真上・手前の限りなどの決まりは AviUtl2 に描かせて測った物で、AviUtl1 では測っていない
+        # （PR #670 の CodeRabbit の指摘） AviUtl1 の .exo は今までどおり混ぜ方だけを合わせる
+        "manner": "aviutl2" if entry.generation >= 2 else "aviutl",
     }
     handled = {
         "対象レイヤー数",
