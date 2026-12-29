@@ -405,12 +405,15 @@ AVIUTL_SOUND = (
 
 
 def aviutl_pair(path: Path) -> str:
-    """同じ動画を 動画ファイル（レイヤー 1）と 音声ファイル（レイヤー 2）で書いた物"""
+    """同じ動画を 動画ファイル（レイヤー 1）と 音声ファイル（レイヤー 2）で書いた物
+
+    AviUtl2 が複数を選んで保存した物は ``layer=`` を 0 から数える（v2.1.6a で保存して見た）
+    """
     movie_part = AVIUTL_MOVIE.replace("{path}", str(path))
     sound_part = AVIUTL_SOUND.replace("{path}", str(path))
     return (
-        f"[0]\nlayer=1\nframe=0,59\n[0.0]\n{movie_part}"
-        f"[1]\nlayer=2\nframe=0,59\n[1.0]\n{sound_part}"
+        f"[0]\nlayer=0\nframe=0,59\n[0.0]\n{movie_part}"
+        f"[1]\nlayer=1\nframe=0,59\n[1.0]\n{sound_part}"
     )
 
 

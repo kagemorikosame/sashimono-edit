@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 if TYPE_CHECKING:
+    from sashimono.compat.aviutl.exo import ExoObject
     from sashimono.compat.mapped import MappedObject
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -329,6 +330,8 @@ SCENE_LENGTH = 60
 SCENE_PROBES = "sc"
 #: 上のオブジェクトでクリッピングする見出しの行（本体の文字列から読んだ名前）
 CLIP_UPPER = "clipping.upper=1"
+#: グループ制御の対象から外す見出し AviUtl2 が保存しても残した（#595）
+OFF_TARGET = "group.control=0"
 
 
 def moving_square(colour: str = "ffffff") -> list[list[str]]:
@@ -1699,11 +1702,12 @@ def layer_objects(
     """
     from dataclasses import replace
 
-    from sashimono.compat.aviutl.exo import load_exo
-    from sashimono.compat.aviutl.mapping import map_object
+    from sashimono.compat.aviutl.exo import ExoFile, load_exo
+    from sashimono.compat.aviutl.mapping import map_objects
 
     length = int(case.get("length", LENGTH))
-    objects: list[MappedObject] = []
+    found: list[ExoObject] = []
+    clipping: set[int] = set()
     for layer, blocks in enumerate(case["layers"]):
         path = scratch / f"{case['name']}_{layer}.object"
         path.write_bytes(object_text(blocks, length).encode("utf-8"))
@@ -1713,14 +1717,20 @@ def layer_objects(
             and blocks[0][0] == HEADER
             and (CLIP_UPPER in blocks[0][1:])
         )
-        for obj in load_exo(path).objects:
-            mapped = map_object(obj, rate, report=report)
-            if mapped is None:
-                continue
-            if clipped:
-                mapped = replace(mapped, clip=replace(mapped.clip, clip_to_below=True))
-            objects.append(replace(mapped, layer=layer + 1))
-    return objects
+        if clipped:
+            clipping.add(layer + 1)
+        header = blocks[0] if blocks and blocks[0] and blocks[0][0] == HEADER else []
+        found += [
+            replace(obj, layer=layer + 1, group_target=OFF_TARGET not in header)
+            for obj in load_exo(path).objects
+        ]
+    # 入れ子のグループと音のグループは、ほかのレイヤーの物と合わせないと写せない
+    return [
+        replace(item, clip=replace(item.clip, clip_to_below=True))
+        if item.layer in clipping
+        else item
+        for item in map_objects(ExoFile(objects=tuple(found), generation=2), rate, report=report)
+    ]
 
 
 def command_measure(work: Path) -> int:

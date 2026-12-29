@@ -13,6 +13,9 @@ AviUtl2 との突き合わせ（``tools/aviutl_compare.py``）は、AviUtl2 で�
 違って圧縮で色が痩せないので、文字の基準線のような 1 画素の違いまで測れる
 書き出しの設定（PNG の透明色・JPEG の品質）は変えない 窓に出ていた設定を出力へ中継する
 
+``--format avi`` は〔AVIファイル出力〕で ``frame.avi`` を 1 本書かせる 音を測るときに使う
+（``tools/aviutl_sound_probes.py`` #595） 標準の AVI は非圧縮で、音は PCM のまま入る
+
 AviUtl2 は閉じるときに設定（``aviutl2.ini`` の保存の窓の置き場など）と開いた履歴
 （``history.ini``）を書き直す 起動する前にこれらの控えを取り、閉じたあとに元の中身へ戻して
 読み返して確かめる 戻せなかったときは大きく知らせ、終了コード 2 で終わる
@@ -85,6 +88,12 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=positive_seconds,
         default=DEFAULT_TIMEOUT,
         help=f"書き出しを待つ秒数（既定 {DEFAULT_TIMEOUT}）",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("png", "avi"),
+        default="png",
+        help="png は連番の絵 avi は音も入った 1 本の動画（既定 png）",
     )
     return parser.parse_args(argv)
 
@@ -268,7 +277,13 @@ def publish(partial: Path, output: Path) -> None:
 
 
 def powershell_command(
-    aviutl2: Path, project: Path, folder: Path, *, frames: int, timeout: int
+    aviutl2: Path,
+    project: Path,
+    folder: Path,
+    *,
+    frames: int,
+    timeout: int,
+    kind: str = "png",
 ) -> list[str]:
     """aviutl2_export.ps1 を呼ぶ命令
 
@@ -293,6 +308,8 @@ def powershell_command(
         str(frames),
         "-TimeoutSeconds",
         str(timeout),
+        "-Format",
+        kind,
     ]
 
 
@@ -361,7 +378,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     partial.mkdir(parents=True)
     print(f"AviUtl2 を動かします（{frames} 枚） 終わるまでマウスとキーボードに触らないでください")
     command = powershell_command(
-        aviutl2, project, partial, frames=frames, timeout=arguments.timeout
+        aviutl2,
+        project,
+        partial,
+        frames=frames,
+        timeout=arguments.timeout,
+        kind=arguments.format,
     )
     limit = arguments.timeout + WATCHDOG_MARGIN
     code, expired = run_script(command, limit)
@@ -384,12 +406,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     for name in sorted(_backups(folder) - backups_before):
         # AviUtl2 自身の自動控え 本人の控えと同じ置き場なので消さずに知らせる
         print(f"AviUtl2 が自動控えを足しました {folder / 'Backup' / name}")
-    written = len(list(partial.glob("*.png"))) if code == 0 else 0
-    if code == 0 and written != frames:
+    # AVI は 1 本に全部のフレームが入る 中の長さは読む側（aviutl_sound_probes）が見る
+    expected = 1 if arguments.format == "avi" else frames
+    written = len(list(partial.glob(f"*.{arguments.format}"))) if code == 0 else 0
+    if code == 0 and written != expected:
         # PowerShell の終了コードだけを信じない YMM4 の道具では、書き出しが途中で止まっても
         # PowerShell が書き終えたと言った（Issue #210） 足りない連番を出すと、compare が
         # 欠けた枠を「AviUtl2 が何も描かない」と読む
-        print(f"AviUtl2 の書き出しが途中で止まりました {written} / {frames} 枚")
+        print(f"AviUtl2 の書き出しが途中で止まりました {written} / {expected} 枚")
         code = 1
     if code != 0:
         # 書き終えなかった絵は捨てる この名前は始めに無いことを確かめて作ったので、中身は今回の物

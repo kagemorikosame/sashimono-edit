@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import math
 from fractions import Fraction
@@ -14,17 +15,26 @@ from pathlib import Path
 import pytest
 
 from sashimono.compat.aviutl import motion as motion_module
-from sashimono.compat.aviutl.exo import parse_exo
-from sashimono.compat.aviutl.mapping import _spec_value, map_object
+from sashimono.compat.aviutl.exo import ExoEntry, parse_exo
+from sashimono.compat.aviutl.mapping import _note_dropped, _spec_value, map_object
 from sashimono.compat.aviutl.motion import (
+    _INTERPOLATIONS,
+    _KEPT_COUNTS,
+    _SCRIPTED,
+    _SPENT_COUNTS,
     BakeTally,
     Motion,
     _HokanTrack,
+    _Trial,
     animated_value,
     bake_budget,
     baked_object,
+    claimed_points,
+    has_room,
     parse_motion,
     retimed_line,
+    take_keyframes,
+    turned_by_partner,
 )
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.mapped import MappedObject
@@ -953,10 +963,10 @@ class TestObjectBaking:
         assert tally.stopped == 1
         assert any("縦横比が動く" in line for line in report.lines())
 
-    @pytest.mark.parametrize(("room", "kept"), [(60, True), (59, False)])
-    def test_a_partial_filter_counts_only_its_position(self, room: int, kept: bool) -> None:
-        # サイズ と ぼかし は先頭の値だけを使う 捨てる点まで数えると、X の 60 点が入る枠でも
-        # X が止まる 止めて写し直したときも、大きさとぼかしの動きを捨てた記録は残す
+    @pytest.mark.parametrize(("room", "kept"), [(240, True), (239, False)])
+    def test_a_partial_filter_counts_the_points_it_leaves(self, room: int, kept: bool) -> None:
+        # サイズ と ぼかし は幅・高さ・なじませ幅へ組み直す 残るのは X と合わせて 60 点が 4 つ
+        # 読んだ点まで数えると入る枠でも止まり、組み直した点を数えないと枠を越えて残る
         body = (
             "[Object]\nframe=0,59\n[Object.0]\neffect.name=部分フィルタ\n"
             "X=-300,300,反復移動,0|15\nY=0\nサイズ=0,100,反復移動,0|15\n縦横比=0\n"
@@ -967,8 +977,84 @@ class TestObjectBaking:
         (region,) = (effect for effect in item.clip.effects if effect.kind == "partial_filter")
         assert len(_animated(region.params["center_x"]).keyframes) == (60 if kept else 0)
         assert tally.stopped == (0 if kept else 1)
-        assert "部分フィルタの大きさが動く（最初の値で止める）" in report.missing
-        assert "部分フィルタのぼかしが動く（最初の値で止める）" in report.missing
+        assert len(_animated(region.params["region_width"]).keyframes) == (60 if kept else 0)
+        assert len(_animated(region.params["feather"]).keyframes) == (60 if kept else 0)
+        # 止めて写し直したときも、範囲の動きを捨てた記録は残す
+        held = "部分フィルタの範囲が動く（焼く点が多すぎるので最初の値で止める）"
+        assert (held in report.missing) == (not kept)
+
+    def test_a_curved_region_goes_straight_before_the_spin_stops(self) -> None:
+        """範囲の補間移動を焼いた点に数えると、枠を越えた時に直線へ戻さず、回る X まで止まる"""
+        body = (
+            "[Object]\nframe=0,20,59\n[Object.0]\neffect.name=部分フィルタ\n"
+            "サイズ=100,400,200,補間移動,0\n縦横比=0\nぼかし=0\nマスクの種類=円\n"
+            "[Object.1]\neffect.name=回転\nX=0,100,回転,0|360\nY=0,100,回転,0|360\n"
+        )
+
+        def read(room: int | None) -> tuple[AnimatedValue, int, CompatibilityReport, BakeTally]:
+            item, report, tally = _in_budget(room, body)
+            (region,) = (e for e in item.clip.effects if e.kind == "partial_filter")
+            spun = len(_param(item, "rotation_x").keyframes)
+            return _animated(region.params["region_width"]), spun, report, tally
+
+        width, spun, _, tally = read(None)
+        assert spun > 2
+        # 中間点の式（#661）どおりに区切った曲線がそのまま範囲へ写る
+        size = animated_value(
+            "100,400,200,補間移動,0", points=(0, 20, 59), log=CompatibilityReport(), label=""
+        )
+        assert len(size.keyframes) > 3
+        assert [width.at(f) for f in range(60)] == pytest.approx([size.at(f) for f in range(60)])
+        # 焼いてみる枠が減るのは、焼いた点の分だけ
+        assert BakeTally(0).scratch - tally.scratch == tally.baked
+        width, kept, report, tally = read(tally.baked + 8)
+        assert (len(width.keyframes), kept, tally.stopped) == (3, spun, 0)
+        assert any("補間移動の区切りが焼く枠に入らない" in text for text in report.lines())
+
+    @pytest.mark.parametrize("shape", ["円", "四角形"])
+    def test_a_region_side_that_stays_still_leaves_its_points(self, shape: str) -> None:
+        """ぼかさない範囲のなじませ幅は動かない その点まで数えると、入る枠でも範囲の動きが止まる"""
+        body = (
+            "[Object]\nframe=0,59\n[Object.0]\neffect.name=部分フィルタ\n"
+            f"サイズ=0,100,反復移動,0|15\n縦横比=0\nぼかし=0\nマスクの種類={shape}\n"
+            "[Object.1]\neffect.name=単色化\n強さ=100.0\n"
+        )
+        item, _, tally = _in_budget(120, body)
+        (region,) = (effect for effect in item.clip.effects if effect.kind == "partial_filter")
+        assert len(_animated(region.params["region_width"]).keyframes) == 60
+        assert (tally.left, tally.stopped) == (0, 0)
+
+    def test_a_square_region_does_not_pay_for_the_round_one(self) -> None:
+        # 使わない楕円の幅を先に作ると、その 60 点で枠を越えて範囲の動きが止まる
+        body = (
+            "[Object]\nframe=0,59\n[Object.0]\neffect.name=部分フィルタ\n"
+            "サイズ=100\n縦横比=0\nぼかし=1,50,反復移動,0|15\nマスクの種類=四角形\n"
+            "[Object.1]\neffect.name=単色化\n強さ=100.0\n"
+        )
+        item, _, tally = _in_budget(180, body)
+        (region,) = (effect for effect in item.clip.effects if effect.kind == "partial_filter")
+        assert len(_animated(region.params["feather"]).keyframes) == 60
+        assert (tally.left, tally.stopped) == (0, 0)
+
+    def test_a_blur_under_zero_between_its_points_does_not_shrink_the_region(self) -> None:
+        # ぼかし は負の値を 0 で止める 点の値だけを止めると、0 を横切る区間の途中まで広がって見える
+        body = (
+            "[Object]\nframe=0,30,60\n[Object.0]\neffect.name=部分フィルタ\n"
+            "サイズ=400\nぼかし=0,-100,100,補間移動,0\nマスクの種類=円\n"
+            "[Object.1]\neffect.name=単色化\n強さ=100.0\n"
+        )
+        item, _, _ = _in_budget(10_000, body)
+        (region,) = (effect for effect in item.clip.effects if effect.kind == "partial_filter")
+        width = _animated(region.params["region_width"])
+        assert [width.at(frame) for frame in range(31)] == [400.0] * 31
+        # 30 から 60 の間で 0 を横切る 横切るまでは広がらない
+        blur = _animated(
+            animated_value(
+                "0,-100,100,補間移動,0", points=(0, 30, 60), log=CompatibilityReport(), label=""
+            )
+        )
+        for frame in range(61):
+            assert width.at(frame) == pytest.approx(400.0 + 2.0 * max(blur.at(frame), 0.0))
 
     @pytest.mark.parametrize(("room", "kept"), [(3, True), (2, False)])
     def test_particle_values_held_at_their_first_value_are_not_counted(
@@ -1514,3 +1600,154 @@ class TestHowValuesReachTheSpec:
         value = _spec_value(spec, "radial", (0, 59), CompatibilityReport(), "試し")
         assert value == "radial"
         assert spec.coerce("radial") == "radial"
+
+
+class TestClaimedPoints:
+    @pytest.mark.parametrize("kind", [BakeTally, _Trial])
+    def test_every_count_is_given_back_or_not(self, kind: type) -> None:
+        """枠の欄を足して書き忘れると、捨てた物の分が戻らないまま減り、後ろの動きが理由なく止まる"""
+        kept, spent = _KEPT_COUNTS[kind], _SPENT_COUNTS[kind]
+        assert not kept & spent
+        assert kept | spent == {item.name for item in dataclasses.fields(kind)}
+
+    def test_dropping_over_and_over_runs_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """作っては捨てる手間をどの枠からも引かないと、制御の多いファイルで読み込みが終わらない"""
+        monkeypatch.setattr("sashimono.compat.aviutl.motion._SCRATCH_BUDGET", 25)
+        log, taken = CompatibilityReport(), 0
+        with bake_budget(10) as tally:
+            while take_keyframes(0, log, "") and has_room(10) and taken < 100:
+                with claimed_points() as claim:
+                    assert take_keyframes(10, log, "試し")
+                    taken += 10
+                    claim.drop()
+        # 手間の 25 点と、戻せなくなるまでの出力の枠 10 点の内
+        assert taken == 30
+        assert (tally.left, tally.scratch, tally.baked) == (5, 0, 0)
+
+    def test_a_dropped_curve_leaves_the_room_for_spins(self) -> None:
+        """曲線を捨てただけで焼いてみる枠が減ると、補間移動の多い読み込みで後ろの回転が止まる"""
+        line = "-300,300,-300,補間移動,0"
+
+        def build(log: CompatibilityReport) -> AnimatedValue:
+            return animated_value(line, points=(0, 20, 59), log=log, label="X")
+
+        with bake_budget() as tally:
+            left, scratch, work = tally.left, tally.scratch, tally.curve_work
+            for copied in (False, True):
+                with claimed_points() as claim:
+                    value = baked_object(build, CompatibilityReport())
+                    if copied:
+                        count = len(value.keyframes)
+                        assert take_keyframes(count, CompatibilityReport(), "写し", curved=True)
+                    claim.drop()
+                assert (tally.left, tally.scratch, tally.baked) == (left, scratch, 0)
+                assert tally.curves == 0
+                # 手間は補間移動の枠から引いたまま
+                assert tally.curve_work < work
+                work = tally.curve_work
+
+    def test_dropping_while_trying_gives_the_output_back(self) -> None:
+        """試しの間に捨てた点を残る点に数えると、実際には入るオブジェクトが止まる"""
+
+        def build(log: CompatibilityReport) -> bool:
+            with claimed_points() as claim:
+                assert take_keyframes(8, log, "捨てる")
+                claim.drop()
+            return take_keyframes(8, log, "残す")
+
+        with bake_budget(10) as tally:
+            before = tally.scratch
+            assert baked_object(build, CompatibilityReport())
+        assert (tally.left, tally.baked) == (2, 8)
+        # 手間は捨てた分も引いたまま
+        assert before - tally.scratch == 16
+
+
+class TestVaries:
+    """値を 1 つに決めてよいかの判定（``Motion.varies``）"""
+
+    METHODS = ("", "移動無し", *_INTERPOLATIONS, *sorted(_SCRIPTED), "回転", "知らない移動方法")
+    VALUES = ((0.0,), (5.0,), (0.0, 0.0), (5.0, 5.0), (5.0, 5.0, 5.0), (0.0, 5.0), (5.0, 0.0, 5.0))
+
+    def test_only_what_really_moves_differs_from_the_old_rule(self) -> None:
+        """判定を広げすぎると、動かない項目まで未対応に数えられ、AviUtl1 の読み込みで形が変わる
+        前の判定は「違う値があるか、参照式かスクリプトの旗があるか」だけだった"""
+        differ = {
+            (method, flags, values)
+            for method in self.METHODS
+            for flags in range(16)
+            for values in self.VALUES
+            if Motion(values, method, flags).varies
+            != (len(set(values)) > 1 or bool(flags & (4 | 8)))
+        }
+        # 移動量指定 は同じ値でも 1 フレームに 5 ずつ進む 違うのは旗の無い行だけ
+        assert differ == {("移動量指定", flags, (5.0, 5.0)) for flags in range(4)}
+
+    @pytest.mark.parametrize("flags", range(4))
+    def test_a_line_said_to_be_still_is_still(self, flags: int) -> None:
+        """固定と見た行が実際には動くと、動きを止めたことが記録に残らない"""
+        for method, values in itertools.product(self.METHODS, self.VALUES):
+            motion = Motion(values, method, flags)
+            line = ",".join([*(str(value) for value in values), *([method] if method else [])])
+            made = animated_value(
+                f"{line},{flags}" if method else line,
+                points=(0, 10, 20)[:: 2 if len(values) < 3 else 1],
+                log=CompatibilityReport(),
+                label="",
+            )
+            moved = len({made.at(frame) for frame in range(21)}) > 1
+            assert not moved or motion.varies, (method, values)
+
+    @pytest.mark.parametrize(
+        ("partner", "turns"),
+        [
+            ("0,100,回転,0", True),
+            ("50,50,回転,0", False),
+            ("0,100,直線移動,0", False),
+            ("0", False),
+        ],
+    )
+    def test_an_equal_spin_moves_only_with_its_partner(self, partner: str, turns: bool) -> None:
+        """相手を見ないと、写していない X が円を描くことが記録に残らない 相手が回らない時まで
+        数えると、動かない 0 が未対応に並ぶ"""
+        line = "0,0,回転,0"
+        group = (line, partner, "0")
+        made = animated_value(
+            line, points=(0, 60), log=CompatibilityReport(), label="", group=group
+        )
+        assert (max(abs(made.at(frame)) for frame in range(61)) > 1.0) == turns
+        assert turned_by_partner(line, group, 0) == turns
+        report = CompatibilityReport()
+        entry = ExoEntry("知らない効果", {"X": line, "Y": partner, "Z": "0"})
+        _note_dropped(entry, set(), report)
+        assert any(text.startswith("知らない効果の項目: X") for text in report.missing) == turns
+
+    @pytest.mark.parametrize("method", ["反復移動", "ランダム移動", "回転"])
+    def test_a_repeat_between_equal_values_reads_as_a_still_line(self, method: str) -> None:
+        """動く物と見ると、AviUtl1 の動かない 拡大率 Z と 中心の位置を変更 が未対応に数えられ、
+        簡易変形が 1 組目と 2 組目の間の形になる"""
+        corners = ",".join(["-150,-150,150,-150,150,150,-150,150"] + ["0"] * 8)
+
+        def read(tail: str) -> tuple[object, tuple[str, ...]]:
+            filters = (
+                f"_name=拡大率\n拡大率=100\nX=100\nY=100\nZ=100{tail and ',100' + tail}",
+                "_name=クリッピング\n上=5\n下=0\n左=0\n右=0\n"
+                f"中心の位置を変更=0{tail and ',0' + tail}",
+                f"_name=簡易変形\n時間経過=50{tail and ',50' + tail}\n分割数=30\n座標={corners}",
+            )
+            blocks = ["_name=図形\nサイズ=100\ntype=1\ncolor=ffffff", *filters]
+            blocks.append("_name=標準描画\nX=0.0\nY=0.0\nZ=0.0\n拡大率=100.00\n透明度=0.0")
+            body = "".join(f"[0.{at}]\n{block}\n" for at, block in enumerate(blocks))
+            document = parse_exo(
+                "[exedit]\nwidth=640\nheight=360\nrate=60\nscale=1\nlength=60\n"
+                f"[0]\nstart=1\nend=60\nlayer=1\n{body}"
+            )
+            assert document.generation == 1
+            report = CompatibilityReport()
+            item = map_object(document.objects[0], RATE, report=report)
+            assert item is not None
+            return [(effect.kind, effect.params) for effect in item.clip.effects], report.lines()
+
+        effects, lines = read(f",{method},0")
+        assert (effects, lines) == read("")
+        assert not any("Z" in line for line in lines)

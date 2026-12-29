@@ -262,6 +262,20 @@ def test_too_few_pictures_are_a_failure_even_when_the_script_says_done(
     assert (ready["data"] / "aviutl2.ini").read_bytes() == b"original ini"
 
 
+def test_a_sound_export_waits_for_one_movie(
+    tool: ModuleType, ready: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # AVI は 1 本に全部のフレームが入る 枚数で待つと、書き終えた音を途中で止まったと言って捨てる
+    def run_script(command: list[str], limit: int) -> tuple[int, bool]:
+        assert command[command.index("-Format") + 1] == "avi"
+        Path(command[command.index("-Folder") + 1], "frame.avi").write_bytes(b"RIFF")
+        return 0, False
+
+    monkeypatch.setattr(tool, "run_script", run_script)
+    assert tool.main([*_arguments(ready), "--format", "avi"]) == 0
+    assert [path.name for path in ready["output"].iterdir()] == ["frame.avi"]
+
+
 def test_aviutl2_still_open_afterwards_is_shouted_without_restoring(
     tool: ModuleType,
     ready: dict[str, Any],
@@ -289,7 +303,7 @@ def test_every_flag_the_entry_passes_is_a_script_parameter(tool: ModuleType) -> 
     flags = command[command.index("-File") + 2 :]
     passed = {flag[1:].lower() for flag in flags if flag.startswith("-")}
     assert passed <= parameters
-    assert passed == {"aviutl2", "project", "folder", "frames", "timeoutseconds"}
+    assert passed == {"aviutl2", "project", "folder", "frames", "timeoutseconds", "format"}
 
 
 def test_the_script_is_utf8_with_a_bom() -> None:

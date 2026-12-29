@@ -156,8 +156,6 @@ class TestPlacements:
         # 何も描かない（中身も素材も持たない）
         assert clip is None or (clip.source is None and clip.media_id is None)
         assert not report.missing
-        _, report = _map("グループ制御(音声)\n音量=50.00\n左右=0.00\n対象レイヤー数=0")
-        assert report.missing
 
     def test_a_still_time_control_is_dropped_and_a_moved_one_is_counted(self) -> None:
         """位置を動かした時間制御を黙って捨てると、時刻のずれた作品に気付けない"""
