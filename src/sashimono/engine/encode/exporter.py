@@ -513,8 +513,12 @@ def _video_options(codec: str, settings: ExportSettings) -> dict[str, str]:
     品質を名指しした人の指定が黙って消える
     まとめ書きの ``x264-params`` は中の項目を並べて重ねる 丸ごと置き換えると、本人が別の項目
     （キーフレームの間隔など）を足しただけで既定の項目が消える 同じ項目は後の物が勝つ
+    ``x264opts`` は FFmpeg が ``x264-params`` より先に当てるので、そこで本人が使う命令を選んだ時は
+    既定の指定を足さない 足すと本人の指定が黙って消える（PR #675 のレビュー）
     """
     options = encoder_options(codec, settings.video_bitrate)
+    if {"asm", "no-asm"} & set(_param_keys(settings.options.get("x264opts", ""))):
+        options.pop("x264-params", None)
     ours, theirs = options.get("x264-params"), settings.options.get("x264-params")
     if ours and theirs:
         return {**options, **settings.options, "x264-params": f"{ours}:{theirs}"}
@@ -535,6 +539,14 @@ def _encode_frame(
         raise _EncoderWriteError(f"映像のエンコーダ {name} が途中で書けなくなった ({exc})") from exc
 
 
+def _param_keys(text: str) -> list[str]:
+    """まとめ書きのオプション（``x264-params`` など）の中の項目の名前"""
+    # 項目の区切りは ``:`` 、名前と値は ``=`` x264opts だけは ``,`` で区切った書き方も通る
+    return [
+        item.split("=", 1)[0].strip().lower() for item in text.replace(",", ":").split(":") if item
+    ]
+
+
 def _color_options_in(options: dict[str, str]) -> list[str]:
     """``options`` のうち、色のタグを変えてしまう指定の名前
 
@@ -544,9 +556,7 @@ def _color_options_in(options: dict[str, str]) -> list[str]:
     """
     found = sorted(COLOR_OPTIONS & options.keys())
     for name in sorted(_ENCODER_PARAM_OPTIONS & options.keys()):
-        # 項目の区切りは ``:`` 、名前と値は ``=`` x264opts だけは ``,`` で区切った書き方も通る
-        for item in options[name].replace(",", ":").split(":"):
-            key = item.split("=", 1)[0].strip().lower()
+        for key in _param_keys(options[name]):
             if key in _ENCODER_COLOR_PARAMS:
                 # 言語に寄らない書き方にする 「の」でつなぐと、子のプロセスから文字で届く
                 # 断りを英語にしても名前の所に日本語が残る（PR #617 のレビュー）

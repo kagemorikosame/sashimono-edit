@@ -6,6 +6,9 @@ AMD の GPU の無い機械（この開発機と CI）では、AMF は FFmpeg �
 
 from __future__ import annotations
 
+import ctypes
+import random
+import sys
 import threading
 from fractions import Fraction
 from pathlib import Path
@@ -13,6 +16,7 @@ from typing import Any
 
 import av
 import av.error
+import numpy as np
 import pytest
 
 from sashimono import native
@@ -173,6 +177,38 @@ def _x264_capabilities(options: dict[str, str]) -> str:
     return "".join(message for _level, _name, message in logs if "cpu capabilities" in message)
 
 
+def _leave_scraps(rng: random.Random) -> None:
+    """いろいろな大きさのメモリを取り、ばらばらの中身を書いて返す 次に取る人がこの中身を見る
+
+    描画や前の書き出しが使った後の形を、決まった形で起こすための物 何もしないと、試験の
+    プロセスのメモリはほとんどまっさらで、揺れが 100 回に 1 回ほどしか出ない
+    """
+    libc = ctypes.CDLL("ucrtbase" if sys.platform == "win32" else None)
+    libc.malloc.restype = ctypes.c_void_p
+    libc.malloc.argtypes = [ctypes.c_size_t]
+    libc.free.argtypes = [ctypes.c_void_p]
+    held = []
+    for _ in range(400):
+        size = rng.choice((256, 1024, 2600, 5000, 9000, 20000, 60000, 120000, 200000))
+        at = libc.malloc(size)
+        ctypes.memset(at, rng.randrange(256), size)
+        held.append(at)
+    rng.shuffle(held)
+    for at in held:
+        libc.free(at)
+
+
+def _moving_pictures() -> list[np.ndarray]:
+    """動く模様の 24 枚（320x240 yuv420p） x264 が前後のコマから画質を配る仕事を使う長さ"""
+    y, x = np.mgrid[0:360, 0:320]
+    pictures = []
+    for index in range(24):
+        waves = np.sin((x + index * 5) / 9.0) * np.cos((y - index * 3) / 13.0)
+        blocks = (((x + index * 7) // 40 + y // 30) % 2) * 60
+        pictures.append(np.clip(128 + waves * 50 + blocks - 30, 16, 235).astype(np.uint8))
+    return pictures
+
+
 class TestX264Options:
     """AVX-512 を持つ CPU では、libx264 の使う命令を AVX2 までにする（#665）"""
 
@@ -199,6 +235,32 @@ class TestX264Options:
         assert "AVX512" not in said
         assert "AVX512" not in _x264_capabilities(encoders.encoder_options("libx264", None))
 
+    def test_the_same_pictures_make_the_same_file_whatever_was_in_memory(self) -> None:
+        """AVX-512 の道のままだと、使い終えたメモリの中身しだいで、同じ絵から違うファイルができる
+
+        書き出しと同じ選択肢で繰り返し書く AVX-512 の無い機械では前から通る（CI の機械の
+        多くは持っている）
+        """
+        rng = random.Random(665)
+        pictures = _moving_pictures()
+        made = set()
+        for _ in range(12):
+            _leave_scraps(rng)
+            context = av.CodecContext.create("libx264", "w")
+            assert isinstance(context, av.VideoCodecContext)
+            context.width, context.height, context.pix_fmt = 320, 240, "yuv420p"
+            context.time_base = Fraction(1, 30)
+            context.options = dict(encoders.encoder_options("libx264", None))
+            written = []
+            for index, picture in enumerate(pictures):
+                _leave_scraps(rng)
+                frame = av.VideoFrame.from_ndarray(picture, format="yuv420p")
+                frame.pts = index
+                written += [bytes(packet) for packet in context.encode(frame)]
+            written += [bytes(packet) for packet in context.encode(None)]
+            made.add(b"".join(written))
+        assert len(made) == 1
+
     def test_the_users_own_x264_params_do_not_drop_it(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
@@ -209,6 +271,41 @@ class TestX264Options:
             path=tmp_path / "a.mp4", options={"x264-params": "keyint=30"}
         )
         assert exporter._video_options("libx264", settings) == {"x264-params": "asm=avx2:keyint=30"}
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {"x264opts": "asm=sse2"},
+            {"x264opts": "keyint=30:asm=sse2"},
+            {"x264-params": "asm=sse2"},
+            {"x264opts": "asm=sse2", "x264-params": "keyint=30"},
+        ],
+    )
+    def test_the_users_own_asm_wins(
+        self, options: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """FFmpeg は ``x264-params`` を ``x264opts`` より後に当てるので、既定を足すだけだと
+        ``x264opts`` に書いた本人の指定が黙って消える 実際に開いて、x264 が使うと言う命令で見る"""
+        if "SSE4.2" not in _x264_capabilities({}):
+            pytest.skip("SSE2 までにしても一覧が変わらない CPU")
+        monkeypatch.setattr(native, "cpu_has_avx512", lambda: True)
+        settings = exporter.ExportSettings(path=tmp_path / "a.mp4", options=options)
+        said = _x264_capabilities(exporter._video_options("libx264", settings))
+        assert "SSE2" in said
+        assert "SSE4.2" not in said
+
+    def test_other_x264opts_keep_the_default(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        # asm に触れない x264opts まで既定を外すと、キーフレームの間隔を選んだだけで揺れる
+        monkeypatch.setattr(native, "cpu_has_avx512", lambda: True)
+        settings = exporter.ExportSettings(
+            path=tmp_path / "a.mp4", options={"x264opts": "keyint=30"}
+        )
+        assert exporter._video_options("libx264", settings) == {
+            "x264-params": "asm=avx2",
+            "x264opts": "keyint=30",
+        }
 
 
 class TestAmfOptions:
