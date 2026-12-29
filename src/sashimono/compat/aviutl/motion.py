@@ -52,6 +52,7 @@ __all__ = [
     "bake_budget",
     "baked_object",
     "borrowed_object",
+    "claimed_points",
     "from_aviutl1",
     "has_room",
     "parse_motion",
@@ -744,6 +745,19 @@ class _Trial:
     )
 
 
+#: 作品に残る点の数えと、その欄 写した物を捨てたら、捨てる前の値へ戻す（:func:`claimed_points`）
+_KEPT_COUNTS: dict[type, frozenset[str]] = {
+    BakeTally: frozenset({"left", "baked", "curves"}),
+    _Trial: frozenset({"out", "curves"}),
+}
+#: 捨てても戻さない欄 使った手間・止めた記録・焼いてみている間の状態 欄を足したら、上かここの
+#: どちらかへ必ず書く（書かないと試験が落ちる） どちらにも無いと、戻し忘れた枠が減り続ける
+_SPENT_COUNTS: dict[type, frozenset[str]] = {
+    BakeTally: frozenset({"stopped", "scratch"}),
+    _Trial: frozenset({"room", "failed", "counting", "partners"}),
+}
+
+
 #: 今の読み込みの枠 :func:`bake_budget` の中だけ持つ
 _budget: ContextVar[BakeTally | None] = ContextVar("aviutl_bake_budget", default=None)
 #: 今焼いてみているオブジェクト :func:`baked_object` の中だけ持つ
@@ -813,6 +827,52 @@ def baked_object[T](build: Callable[[CompatibilityReport], T], log: Compatibilit
         _holding.reset(held)
 
 
+@dataclass
+class Claim:
+    """:func:`claimed_points` の中で取った点を、作品に残すか"""
+
+    dropped: bool = False
+
+    def drop(self) -> None:
+        """中で写した物を捨てる 取った点は抜けるときに枠へ戻る"""
+        self.dropped = True
+
+
+@contextmanager
+def claimed_points() -> Iterator[Claim]:
+    """この中で写した物を捨てたら（:meth:`Claim.drop`）、出力の枠を入る前の値へ戻す
+
+    戻さないと、作品に 1 つも残らない点が枠を使い続け、後ろの物まで入らずに止まる
+    （PR #672 の CodeRabbit の指摘） 控えて戻すのはここだけにし、どの欄を戻すかは
+    :data:`_KEPT_COUNTS` に書く
+
+    手間は戻さない 焼いてみる枠を通さずに出力の枠から直に取った点は、戻す分だけ焼いてみる枠から
+    引く 引かないと、作っては捨てるのを物の数だけ繰り返しても、どの枠も減らず読み込みが
+    終わらない 焼いてみる枠で足りない分は、出力の枠へ戻さない
+    """
+    tally = _budget.get()
+    counts = [count for count in (tally, _trial.get()) if count is not None]
+    before = [
+        (count, name, getattr(count, name))
+        for count in counts
+        for name in _KEPT_COUNTS[type(count)]
+    ]
+    left, scratch = (tally.left, tally.scratch) if tally is not None else (0, 0)
+    claim = Claim()
+    try:
+        yield claim
+    finally:
+        if claim.dropped:
+            unpaid = 0
+            if tally is not None:
+                unpaid = max(0, (left - tally.left) - (scratch - tally.scratch))
+            for count, name, value in before:
+                setattr(count, name, value)
+            if tally is not None:
+                tally.left -= max(0, unpaid - tally.scratch)
+                tally.scratch -= min(unpaid, tally.scratch)
+
+
 def borrowed_object[T](build: Callable[[CompatibilityReport], T], log: CompatibilityReport) -> T:
     """作品にそのまま残らない物を読む 枠に入るかは :func:`baked_object` と同じに決め、取った分は返す
 
@@ -820,14 +880,9 @@ def borrowed_object[T](build: Callable[[CompatibilityReport], T], log: Compatibi
     その時に数える） 読んだ分も引いたままだと、同じ動きが枠を 2 回使い、入るはずの動きが止まる
     焼いてみる枠（手間の上限）は返さない
     """
-    tally = _budget.get()
-    if tally is None or _trial.get() is not None or _holding.get():
-        return build(log)
-    left, baked = tally.left, tally.baked
-    try:
+    with claimed_points() as claim:
+        claim.drop()
         return baked_object(build, log)
-    finally:
-        tally.left, tally.baked = left, baked
 
 
 @dataclass

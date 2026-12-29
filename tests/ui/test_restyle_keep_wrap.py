@@ -43,8 +43,10 @@ class _Chosen:
     choice: tuple[str, list[MappedObject]] = ("restyle", [])
 
     def __init__(self, parent: object = None, *, rate: object = None) -> None:
-        del parent, rate
+        del parent
+        self.rate = rate
         self.origin: Path | None = None
+        self.entry = None
 
     def exec(self) -> QDialog.DialogCode:
         return QDialog.DialogCode.Accepted

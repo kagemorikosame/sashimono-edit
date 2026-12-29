@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import math
 from fractions import Fraction
@@ -16,12 +17,19 @@ import pytest
 from sashimono.compat.aviutl.exo import parse_exo
 from sashimono.compat.aviutl.mapping import _spec_value, map_object
 from sashimono.compat.aviutl.motion import (
+    _KEPT_COUNTS,
+    _SPENT_COUNTS,
     BakeTally,
     Motion,
+    _Trial,
     animated_value,
     bake_budget,
+    baked_object,
+    claimed_points,
+    has_room,
     parse_motion,
     retimed_line,
+    take_keyframes,
 )
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.mapped import MappedObject
@@ -806,6 +814,31 @@ class TestObjectBaking:
         held = "部分フィルタの範囲が動く（焼く点が多すぎるので最初の値で止める）"
         assert (held in report.missing) == (not kept)
 
+    @pytest.mark.parametrize("shape", ["円", "四角形"])
+    def test_a_region_side_that_stays_still_leaves_its_points(self, shape: str) -> None:
+        """ぼかさない範囲のなじませ幅は動かない その点まで数えると、入る枠でも範囲の動きが止まる"""
+        body = (
+            "[Object]\nframe=0,59\n[Object.0]\neffect.name=部分フィルタ\n"
+            f"サイズ=0,100,反復移動,0|15\n縦横比=0\nぼかし=0\nマスクの種類={shape}\n"
+            "[Object.1]\neffect.name=単色化\n強さ=100.0\n"
+        )
+        item, _, tally = _in_budget(120, body)
+        (region,) = (effect for effect in item.clip.effects if effect.kind == "partial_filter")
+        assert len(_animated(region.params["region_width"]).keyframes) == 60
+        assert (tally.left, tally.stopped) == (0, 0)
+
+    def test_a_square_region_does_not_pay_for_the_round_one(self) -> None:
+        # 使わない楕円の幅を先に作ると、その 60 点で枠を越えて範囲の動きが止まる
+        body = (
+            "[Object]\nframe=0,59\n[Object.0]\neffect.name=部分フィルタ\n"
+            "サイズ=100\n縦横比=0\nぼかし=1,50,反復移動,0|15\nマスクの種類=四角形\n"
+            "[Object.1]\neffect.name=単色化\n強さ=100.0\n"
+        )
+        item, _, tally = _in_budget(180, body)
+        (region,) = (effect for effect in item.clip.effects if effect.kind == "partial_filter")
+        assert len(_animated(region.params["feather"]).keyframes) == 60
+        assert (tally.left, tally.stopped) == (0, 0)
+
     def test_a_blur_under_zero_between_its_points_does_not_shrink_the_region(self) -> None:
         # 補間移動 の 0・1・100 は 1 フレーム目が -0.9 点の値だけを 0 で止めると、範囲が一瞬縮む
         body = (
@@ -1179,3 +1212,42 @@ class TestHowValuesReachTheSpec:
         value = _spec_value(spec, "radial", (0, 59), CompatibilityReport(), "試し")
         assert value == "radial"
         assert spec.coerce("radial") == "radial"
+
+
+class TestClaimedPoints:
+    @pytest.mark.parametrize("kind", [BakeTally, _Trial])
+    def test_every_count_is_given_back_or_not(self, kind: type) -> None:
+        """枠の欄を足して書き忘れると、捨てた物の分が戻らないまま減り、後ろの動きが理由なく止まる"""
+        kept, spent = _KEPT_COUNTS[kind], _SPENT_COUNTS[kind]
+        assert not kept & spent
+        assert kept | spent == {item.name for item in dataclasses.fields(kind)}
+
+    def test_dropping_over_and_over_runs_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """作っては捨てる手間をどの枠からも引かないと、制御の多いファイルで読み込みが終わらない"""
+        monkeypatch.setattr("sashimono.compat.aviutl.motion._SCRATCH_BUDGET", 25)
+        log, taken = CompatibilityReport(), 0
+        with bake_budget(10) as tally:
+            while take_keyframes(0, log, "") and has_room(10) and taken < 100:
+                with claimed_points() as claim:
+                    assert take_keyframes(10, log, "試し")
+                    taken += 10
+                    claim.drop()
+        # 手間の 25 点と、戻せなくなるまでの出力の枠 10 点の内
+        assert taken == 30
+        assert (tally.left, tally.scratch, tally.baked) == (5, 0, 0)
+
+    def test_dropping_while_trying_gives_the_output_back(self) -> None:
+        """試しの間に捨てた点を残る点に数えると、実際には入るオブジェクトが止まる"""
+
+        def build(log: CompatibilityReport) -> bool:
+            with claimed_points() as claim:
+                assert take_keyframes(8, log, "捨てる")
+                claim.drop()
+            return take_keyframes(8, log, "残す")
+
+        with bake_budget(10) as tally:
+            before = tally.scratch
+            assert baked_object(build, CompatibilityReport())
+        assert (tally.left, tally.baked) == (2, 8)
+        # 手間は捨てた分も引いたまま
+        assert before - tally.scratch == 16

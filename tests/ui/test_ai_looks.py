@@ -22,7 +22,16 @@ from sashimono.compat.looks import capture_preset
 from sashimono.compat.mapped import MappedObject
 from sashimono.compat.subtitle_looks import template_choice
 from sashimono.core.commands.fixed import with_fixed_items
-from sashimono.core.model import AnimatedValue, Clip, Project, ProjectSettings, Track, TrackKind
+from sashimono.core.commands.project_format import SetFrameRate
+from sashimono.core.model import (
+    AnimatedValue,
+    Clip,
+    LayerMode,
+    Project,
+    ProjectSettings,
+    Track,
+    TrackKind,
+)
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.sources import TEXT
@@ -217,6 +226,56 @@ def test_the_shelf_reads_with_the_rate_of_the_project(
         window.close()
         window.deleteLater()
     assert rates == [FrameRate(60)] * 3
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_the_shelf_follows_a_rate_changed_while_it_was_open(
+    qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: bool
+) -> None:
+    """棚を開いている間に最初の動画が入ると作品は 60 から 30fps になる 前のレートのまま置くと、
+    0.5 秒のフェードが 1 秒掛かる 読み直せない時は、黙って前のレートで置かずに理由を出す"""
+    path = tmp_path / "音.object"
+    path.write_text(
+        "[0]\nlayer=0\nframe=0,89\n[0.0]\neffect.name=グループ制御(音声)\n音量=100\n左右=0\n"
+        "対象レイヤー数=0\n[0.1]\neffect.name=音量フェード\nイン=0.50\nアウト=0.00\n"
+        "[1]\nlayer=1\nframe=0,79\n[1.0]\neffect.name=音声ファイル\nファイル=C:\\無い\\音.wav\n"
+        "[1.1]\neffect.name=音声再生\n音量=100\n左右=0\n",
+        encoding="utf-8",
+    )
+    entry = TemplateEntry(name="音", path=path)
+    window = MainWindow(
+        Project.create(ProjectSettings(frame_rate=FrameRate(60), layer_mode=LayerMode.MIXED)),
+        confirm_unsaved=False,
+    )
+
+    def opened(self: TemplateDialog) -> QDialog.DialogCode:
+        """棚で選んで〔置く〕を押すまでの間に、裏の読み込みが作品のレートを変える"""
+        monkeypatch.setattr(self, "_selected_entry", lambda: entry)
+        self._on_selected()
+        self._finish("place")
+        window.execute(SetFrameRate(FrameRate(30)))
+        if gone:
+            path.unlink()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(TemplateDialog, "exec", opened)
+    try:
+        window.show_templates()
+        clips = [c for t in window.document.project.timeline.tracks for c in t.clips]
+        if gone:
+            assert clips == []
+            assert "読み込めません" in window.statusBar().currentMessage()
+            return
+        (clip,) = clips
+        frames = [
+            next(key.frame for key in value.keyframes if key.value == 100.0)
+            for effect in clip.effects
+            if isinstance(value := effect.params.get("volume"), AnimatedValue) and value.keyframes
+        ]
+        assert frames == [15]
+    finally:
+        window.close()
+        window.deleteLater()
 
 
 class TestCrowdedLayers:

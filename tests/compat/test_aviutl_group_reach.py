@@ -16,12 +16,12 @@ import pytest
 from sashimono.compat.aviutl.aup2 import Aup2Project, parse_aup2
 from sashimono.compat.aviutl.exo import LAYER_LIMIT, ExoParseError, load_exo, parse_exo
 from sashimono.compat.aviutl.group_reach import SoundControl, _window, with_sound_controls
-from sashimono.compat.aviutl.mapping import map_object, map_objects
+from sashimono.compat.aviutl.mapping import map_exo, map_object, map_objects
 from sashimono.compat.aviutl.motion import bake_budget
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.looks import aup2_commands, exo_commands, template_placement
 from sashimono.compat.mapped import MappedObject
-from sashimono.core.commands import Command
+from sashimono.core.commands import AddClip, Command
 from sashimono.core.io.serialize import FORMAT_VERSION, project_version
 from sashimono.core.model import (
     GROUP_LAYERS,
@@ -72,9 +72,11 @@ def _text(*objects: tuple[int, tuple[int, int], tuple[str, ...]], off: tuple[int
     return "\n".join(lines) + "\n"
 
 
-def _items(document: Aup2Project, **hidden: frozenset[int]) -> tuple[list[MappedObject], list[str]]:
+def _items(
+    document: Aup2Project, hidden: frozenset[int] = frozenset()
+) -> tuple[list[MappedObject], list[str]]:
     report = CompatibilityReport()
-    items = map_objects(document.root.as_exo(), RATE, report=report, **hidden)
+    items = map_objects(document.root.as_exo(), RATE, report=report, hidden=hidden)
     return items, sorted(report.missing)
 
 
@@ -374,6 +376,24 @@ class TestSoundGroup:
         # 当てなかった分は、下がるはずの音が元の大きさで鳴る 理由を残す
         left_out = "音のグループ・オーディオバッファ（焼く点が多すぎるので当てない）"
         assert report.missing[left_out] == 5 - applied
+
+    def test_a_dropped_control_gives_its_points_back(self) -> None:
+        """当てなかった制御の点が枠に残ると、点が足りるはずの後ろのグループまで当たらず、
+        下がるはずの音が元の大きさで鳴る"""
+        inner = (_group("50"), "音量調整\n音量=50\n左右=0")
+        document = parse_aup2(
+            _text((0, (10, 19), (_group("20"),)), (1, (10, 19), inner), (2, FULL, (SOUND, _play())))
+        )
+        report = CompatibilityReport()
+        # 内のグループは 3 点の欄が 2 つ要り、4 点では 1 つ目を写した後で捨てる 外は 3 点で足りる
+        with bake_budget(4) as tally:
+            (item,) = map_objects(document.root.as_exo(), RATE, report=report)
+        assert _levels(item.clip)[15, 0] == pytest.approx(0.2)
+        assert (tally.left, tally.baked) == (1, 3)
+        # 捨てた事の記録は戻さない
+        assert (
+            report.missing["音のグループ・オーディオバッファ（焼く点が多すぎるので当てない）"] == 1
+        )
 
     def test_a_control_is_not_applied_by_halves(self) -> None:
         # 500% は 2 つの音量調整で写す 動く方だけ枠で落とすと、残りの 4 倍が全部の音に掛かる
@@ -751,6 +771,20 @@ def test_a_shifted_layer_past_the_limit_is_refused() -> None:
     text = _text((0, FULL, _drawn_shape(50)), (LAYER_LIMIT, FULL, _drawn_shape(50)))
     with pytest.raises(ExoParseError, match="大きすぎる"):
         parse_exo(text.removeprefix(HEAD))
+
+
+def test_an_object_that_is_not_placed_leaves_its_points() -> None:
+    """結べないシーンの動きが枠を使ったままだと、置く物の回る動きまで先頭の値で止まる"""
+    spin = "標準描画\nX=0,100,反復移動,0|3\nY=0.00\nZ=0.00"
+    text = _text((0, FULL, ("シーン\nシーン=9", spin)), (1, FULL, (_drawn_shape(50)[0], spin)))
+    project = Project.create(ProjectSettings(width=160, height=90, frame_rate=RATE))
+    with bake_budget(30) as tally:
+        commands = map_exo(parse_aup2(text).root.as_exo(), project, report=CompatibilityReport())
+    (clip,) = [command.clip for command in commands if isinstance(command, AddClip)]
+    (transform,) = (effect for effect in clip.effects if effect.kind == "transform")
+    moved = transform.params["pos_x"]
+    assert isinstance(moved, AnimatedValue) and moved.is_animated
+    assert tally.stopped == 0
 
 
 @pytest.mark.parametrize("mode", [LayerMode.MIXED, LayerMode.SEPARATED])

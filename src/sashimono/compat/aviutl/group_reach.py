@@ -27,7 +27,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
 from sashimono.compat.aviutl.exo import ExoObject
-from sashimono.compat.aviutl.motion import has_room, parse_motion, take_keyframes
+from sashimono.compat.aviutl.motion import claimed_points, has_room, parse_motion, take_keyframes
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.compat.mapped import MappedObject
 from sashimono.core.commands.fixed import loose_slot
@@ -334,17 +334,22 @@ def _placed(
 
     1 つでも焼く枠に入らなければ、この制御は丸ごと当てない 500% は音量調整 2 つ、モノラル化は
     音量調整と組で写すので、片方だけを残すと、下げるはずの音が何倍にもなる
+    当てなければ、先に写した分の点は枠へ戻す 戻さないと、後ろの制御まで入らなくなる
     """
     found: list[list[Effect]] = []
-    for effects in (control.filters, control.volume):
-        made: list[Effect] = []
-        for effect in effects:
-            windowed = _windowed(effect, control, part, whole, fps, log)
-            if windowed is None:
-                log.note_missing("音のグループ・オーディオバッファ（焼く点が多すぎるので当てない）")
-                return [], []
-            made += windowed
-        found.append(made)
+    with claimed_points() as claim:
+        for effects in (control.filters, control.volume):
+            made: list[Effect] = []
+            for effect in effects:
+                windowed = _windowed(effect, control, part, whole, fps, log)
+                if windowed is None:
+                    log.note_missing(
+                        "音のグループ・オーディオバッファ（焼く点が多すぎるので当てない）"
+                    )
+                    claim.drop()
+                    return [], []
+                made += windowed
+            found.append(made)
     return found[0], found[1]
 
 

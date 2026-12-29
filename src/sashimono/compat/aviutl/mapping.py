@@ -41,6 +41,7 @@ from sashimono.compat.aviutl.motion import (
     bake_budget,
     baked_object,
     borrowed_object,
+    claimed_points,
     parse_motion,
     take_keyframes,
     unkept,
@@ -1163,12 +1164,6 @@ def map_exo(
     settings = tuple(layer_settings)
     # 非表示のレイヤーのグループは AviUtl2 でも効かなかった
     hidden = frozenset(setting.layer for setting in settings if setting.hidden)
-    # 焼くキーフレームの合計を 1 回の読み込みで枠に収める（:func:`motion.bake_budget`）
-    with bake_budget():
-        written = [
-            _bind_scene(item, scenes or {}, log)
-            for item in map_objects(exo, project.rate, report=log, hidden=hidden)
-        ]
     known = media or {}
     mixed = places_mixed(project)
     library = {item.id: item for item in (*project.media, *items)}
@@ -1187,11 +1182,13 @@ def map_exo(
         log.note_missing(SILENT_SOUND)
         return True
 
-    mapped = [
-        _located_model(item, files or {})
-        for item in written
-        if item is not None and not silent(item)
-    ]
+    def settled(item: MappedObject) -> MappedObject | None:
+        bound = _bind_scene(item, scenes or {}, log)
+        return None if bound is None or silent(bound) else _located_model(bound, files or {})
+
+    # 焼くキーフレームの合計を 1 回の読み込みで枠に収める（:func:`motion.bake_budget`）
+    with bake_budget():
+        mapped = map_objects(exo, project.rate, report=log, hidden=hidden, settle=settled)
     if not mapped:
         return []
 
@@ -1345,13 +1342,13 @@ def _sound_tracks(
 
 
 def _bind_scene(
-    item: MappedObject | None, scenes: Mapping[int, SceneId], log: CompatibilityReport
+    item: MappedObject, scenes: Mapping[int, SceneId], log: CompatibilityReport
 ) -> MappedObject | None:
     """``シーン`` オブジェクトを、読み込んだシーンのクリップにする 結べなければ置かない
 
     映すシーンが無いクリップは何も映さず、中身の無い枠だけが残る 置かずに数える
     """
-    if item is None or item.scene_number is None:
+    if item.scene_number is None:
         return item
     scene_id = scenes.get(item.scene_number)
     if scene_id is None:
@@ -1440,24 +1437,39 @@ def map_objects(
     *,
     report: CompatibilityReport | None = None,
     hidden: frozenset[int] = frozenset(),
+    settle: Callable[[MappedObject], MappedObject | None] | None = None,
 ) -> list[MappedObject]:
     """ファイルのオブジェクトをまとめて写す ほかのレイヤーへ効く物もここで解く
+
+    ``settle`` は置く側が 1 つずつ仕上げる手 ``None`` を返した物は置かない 全部を写してから除くと、
+    置かない物の点が焼く枠を使ったままになり、後ろの物の動きが止まる
 
     1 つずつ写す :func:`map_object` では、音のグループやオーディオバッファがどの音を受け持つかが
     分からない それ自身は置いても何も出さないので、並びからは除く
     測ったのは AviUtl2 だけなので、AviUtl1 の .exo と .exa には当てず 1 つずつ写す
     """
     log = report if report is not None else global_report
+
+    def one(obj: ExoObject) -> MappedObject | None:
+        with claimed_points() as claim:
+            item = map_object(obj, rate, report=log)
+            if item is not None and item.kind == _TIME_CONTROL and exo.generation >= 2:
+                item = None
+            if item is not None and settle is not None:
+                item = settle(item)
+            if item is None:
+                claim.drop()
+            return item
+
     if exo.generation < 2:
-        alone = [map_object(obj, rate, report=log) for obj in exo.objects]
-        return [item for item in alone if item is not None]
+        return [item for obj in exo.objects if (item := one(obj)) is not None]
     objects = widened_groups(exo.objects, log, hidden)
     mapped: list[MappedObject] = []
     controls: list[SoundControl] = []
     for obj in objects:
         if obj.content is None or obj.content.name not in _SOUND_CONTROLS:
-            item = map_object(obj, rate, report=log)
-            if item is not None and item.kind != _TIME_CONTROL:
+            item = one(obj)
+            if item is not None:
                 mapped.append(item)
             continue
         # 読むのは 1 度だけ :func:`map_object` にも通して 2 度読むと、焼く枠を 2 重に使い、
@@ -2819,9 +2831,11 @@ def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: Compatibility
     # なじませ幅は横を 2 x ぼかし x 横の縮み、縦を 2 x ぼかし x 縦の縮みにする
     # 楕円は半径 1 の円に直して短い方の半径で割るので、短い方の幅を 1 つ渡せば縦と横の
     # どちらも縮みに合う 四角は縦と横の境目を別に測るので、縦の幅を倍率で渡す
-    feather = region(lambda _size, blur, across, down: 2.0 * blur * min(across, down))
     feather_aspect = AnimatedValue(100.0)
-    if shape == "rect":
+    if shape != "rect":
+        feather = region(lambda _size, blur, across, down: 2.0 * blur * min(across, down))
+    else:
+        # 楕円の幅を先に作って捨てない 捨てた点も焼く枠を使う
         feather = region(lambda _size, blur, across, _down: 2.0 * blur * across)
         if blur.is_animated or blur.static > 0.0 or not aspect.is_animated:
             # ぼかさないときの倍率は何にも効かない 動く縦横比の点をそこへ残さない
@@ -2894,22 +2908,25 @@ def _combined(
         return value(size.at(frame), blur.at(frame), aspect.at(frame))
 
     first = moving[0].keyframes
-    if (
-        not aspect.is_animated
-        and all(shape_of(item) == shape_of(moving[0]) for item in moving)
-        and _never_negative(blur)
-    ):
-        if not take_keyframes(len(first), log, "部分フィルタの範囲"):
-            return AnimatedValue(at(first[0].frame))
-        keys = tuple(replace(key, value=at(key.frame)) for key in first)
-    else:
-        low = min(item.keyframes[0].frame for item in moving)
-        high = max(item.keyframes[-1].frame for item in moving)
-        if not take_keyframes(high - low + 1, log, "部分フィルタの範囲"):
-            return AnimatedValue(at(low))
-        keys = tuple(Keyframe(frame, at(frame)) for frame in range(low, high + 1))
-    if all(key.value == keys[0].value for key in keys):
-        return AnimatedValue(keys[0].value)
+    with claimed_points() as claim:
+        if (
+            not aspect.is_animated
+            and all(shape_of(item) == shape_of(moving[0]) for item in moving)
+            and _never_negative(blur)
+        ):
+            if not take_keyframes(len(first), log, "部分フィルタの範囲"):
+                return AnimatedValue(at(first[0].frame))
+            keys = tuple(replace(key, value=at(key.frame)) for key in first)
+        else:
+            low = min(item.keyframes[0].frame for item in moving)
+            high = max(item.keyframes[-1].frame for item in moving)
+            if not take_keyframes(high - low + 1, log, "部分フィルタの範囲"):
+                return AnimatedValue(at(low))
+            keys = tuple(Keyframe(frame, at(frame)) for frame in range(low, high + 1))
+        if all(key.value == keys[0].value for key in keys):
+            # 動かない欄（ぼかし 0 の幅など）は数 1 つで持つ 取った点は作品に残らない
+            claim.drop()
+            return AnimatedValue(keys[0].value)
     return AnimatedValue(static=keys[0].value, keyframes=keys)
 
 
