@@ -1099,13 +1099,15 @@ class TestObjectBaking:
         assert not report.missing
         assert tally.left == 0
 
-    def test_dropped_pieces_still_spend_the_trial_room(self) -> None:
-        # 枠に入らずに捨てた区切りも、確かめた手間は焼いてみる枠から引く 引かないと、次の行や
+    def test_dropped_pieces_still_spend_the_curve_room(self) -> None:
+        # 枠に入らずに捨てた区切りも、確かめた手間は補間移動の枠から引く 引かないと、次の行や
         # オブジェクトで同じ計算を何度でも繰り返せる（PR #669 の CodeRabbit の指摘）
+        # 回転や反復移動を焼いてみる枠からは引かない（後ろの物の回転が止まらないように）
         line = ",".join("600" if index % 2 else "0" for index in range(61)) + ",補間移動,0"
         report = CompatibilityReport()
         with bake_budget() as tally:
-            tally.scratch = 3000
+            tally.curve_work = 3000
+            scratch = tally.scratch
             value = baked_object(
                 lambda log: animated_value(line, points=tuple(range(61)), log=log, label="X"),
                 report,
@@ -1113,7 +1115,8 @@ class TestObjectBaking:
         # 枠に入らずに区切りを捨て、中間点を直線で結んだ それでも確かめた手間は引いている
         assert all(keyframe.control_points is None for keyframe in value.keyframes)
         assert any("補間移動の区切りが焼く枠に入らない" in text for text in report.lines())
-        assert tally.scratch < 3000
+        assert tally.curve_work < 3000
+        assert tally.scratch == scratch
 
     @staticmethod
     def _formula(values: tuple[float, ...], frames: tuple[int, ...], frame: float) -> float:
@@ -1145,6 +1148,54 @@ class TestObjectBaking:
             at = step / 4.0
             assert abs(float(value.at(at)) - self._formula(values, frames, at)) <= limit
         assert not report.missing
+
+    def test_a_restored_overflow_becomes_a_line(self) -> None:
+        # 割った値を 2 の冪で戻すとき、組の相手のせいで行き過ぎた途中の値が数の上限を越えて
+        # 例外で読み込みが止まった（PR #669 の CodeRabbit の指摘） 記録つきの直線にする
+        across = ",".join(_plain(value) for value in (1e308, 1.79e308, 1.79e308)) + ",補間移動,3"
+        down = ",".join(_plain(value) for value in (0.0, 0.0, 1e308)) + ",補間移動,3"
+        group = (across, down, "0")
+        report = CompatibilityReport()
+        value = animated_value(
+            across, points=(0, 30, 60), log=report, label="X", group=group, axis=0
+        )
+        assert len(value.keyframes) == 3
+        assert all(math.isfinite(keyframe.value) for keyframe in value.keyframes)
+        assert any("直線にした" in text for text in report.lines())
+
+    @staticmethod
+    def _load(bodies: list[str]) -> tuple[list[MappedObject], BakeTally, CompatibilityReport]:
+        """``bodies`` を 1 回の読み込みとして順に写す"""
+        report = CompatibilityReport()
+        items: list[MappedObject] = []
+        with bake_budget() as tally:
+            for body in bodies:
+                item = map_object(parse_exo(body).objects[0], RATE, report=report)
+                assert item is not None
+                items.append(item)
+        return items, tally, report
+
+    @pytest.mark.parametrize("curve_budget", [None, 3000])
+    def test_curves_do_not_use_up_the_room_for_spins(
+        self, monkeypatch: pytest.MonkeyPatch, curve_budget: int | None
+    ) -> None:
+        # 補間移動の区切りを確かめる手間は、回転や反復移動を焼いてみる枠と分けて数える
+        # 同じ枠から引くと、補間移動の多い読み込みで枠が尽き、後ろの回転が先頭の値で止まった
+        # （PR #669 の CodeRabbit の指摘） 補間移動の枠が尽きても、その先の補間移動を直線にする
+        # だけで、回転は並べる順によらず main と同じに焼ける
+        from sashimono.compat.aviutl import motion
+
+        monkeypatch.setattr(motion, "_SCRATCH_BUDGET", 1000)
+        if curve_budget is not None:
+            monkeypatch.setattr(motion, "_CURVE_BUDGET", curve_budget, raising=False)
+        moving = _object("X=-300,300,-300,補間移動,0", frame="0,20,59")
+        spinning = _spin_filter("0,100,回転,0|360")
+        for bodies, spun in (([moving] * 8 + [spinning], -1), ([spinning] + [moving] * 8, 0)):
+            items, tally, report = self._load(bodies)
+            assert tally.stopped == 0
+            assert len(_param(items[spun], "rotation_x").keyframes) == 60
+            lined = any("補間移動の区切りが焼く枠に入らない" in text for text in report.lines())
+            assert lined == (curve_budget is not None)
 
     def test_curves_go_straight_before_spins_stop(self) -> None:
         # 焼いた点（回転 フィルタの 122 点）だけなら枠に入るのに、補間移動を区切って足す点と

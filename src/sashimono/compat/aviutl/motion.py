@@ -161,7 +161,7 @@ _HOKAN_RELATIVE = 1e-6
 #: 値の大きさごとに演算の順を変えて溢れを避けると、別の式で溢れが残る（PR #669 の CodeRabbit の
 #: 3 回の指摘 振れ幅・傾き・制御点）
 _HOKAN_SAFE = 2.0**500
-#: 区切りを 1 つ確かめる手間を、焼く点いくつぶんと数えるか（焼いてみる枠 :data:`_SCRATCH_BUDGET`）
+#: 区切りを 1 つ確かめる手間を、焼く点いくつぶんと数えるか（補間移動の枠 :data:`_CURVE_BUDGET`）
 #: 回る動きの 1 点は 2 マイクロ秒ほど、区切りを確かめる :meth:`_HokanTrack._piece` は 330 マイクロ
 #: 秒ほど、1 フレームの区切りを寄せる :meth:`_HokanTrack._closest` は 1.3 ミリ秒ほどかかった
 _PIECE_WORK = 200
@@ -662,9 +662,15 @@ def _hokan(
             Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
             for frame, value in zip(frames, values, strict=True)
         )
-    pieces = [
-        (frame, math.ldexp(value, shift), control, rough) for frame, value, control, rough in pieces
-    ]
+    try:
+        pieces = [
+            (frame, math.ldexp(value, shift), control, rough)
+            for frame, value, control, rough in pieces
+        ]
+    except OverflowError:
+        # 割った値を戻すと、組の相手のせいで行き過ぎた途中の値が数の上限を越えうる
+        # （PR #669 の CodeRabbit の指摘 1e308 から 1.79e308 の X と 1e308 へ動く Y）
+        pieces = [(frames[0], math.inf, None, False)]
     if not all(math.isfinite(value) for _, value, _, _ in pieces):
         # 値の端（1e308 ほど）では、曲線の途中の値が溢れる 区切りの値が無限だと作品を開けない
         if log is not None:
@@ -1119,6 +1125,14 @@ _BAKE_BUDGET = 1_000_000
 #: （PR #647 の CodeRabbit の指摘）
 _SCRATCH_BUDGET = 5_000_000
 
+#: 1 回の読み込みで、補間移動の区切りを確かめるのに使ってよい手間の合計
+#: 単位は :data:`_PIECE_WORK` と同じ（焼く点いくつぶん）
+#: 焼いてみる枠（:data:`_SCRATCH_BUDGET`）とは分ける 分けないと、補間移動の多い読み込みで枠を
+#: 使い切り、後ろのオブジェクトの回転や反復移動が先頭の値で止まる（PR #669 の CodeRabbit の指摘）
+#: 尽きたら、その先の補間移動は区切らずに中間点を直線で結ぶ 単位の 1 は 1.65 マイクロ秒ほどで、
+#: 焼く点の 1 つ（2 マイクロ秒ほど）と同じ桁なので、2 つの枠を使い切る読み込みも同じ桁の時間で終わる
+_CURVE_BUDGET = 5_000_000
+
 #: 取っておく組の相手の値の数（行・区切り・項目名の組） 1 つのオブジェクトの中で、同じ相手を
 #: 複数の軸から読むのに使い回す 取り置きはオブジェクトを焼き終えたら捨てる
 _PARTNER_KEEP = 8
@@ -1140,6 +1154,8 @@ class BakeTally:
     #: 焼いてみるのに使える残りの数（:data:`_SCRATCH_BUDGET`）
     #: 既定は作ったときの値（試験で小さくできるように、定義のときに決めない）
     scratch: int = field(default_factory=lambda: _SCRATCH_BUDGET)
+    #: 補間移動の区切りを確かめるのに使える残りの手間（:data:`_CURVE_BUDGET`）
+    curve_work: int = field(default_factory=lambda: _CURVE_BUDGET)
 
     @property
     def grew(self) -> bool:
@@ -1219,10 +1235,15 @@ def baked_object[T](build: Callable[[CompatibilityReport], T], log: Compatibilit
     tally = _budget.get()
     if tally is None or _trial.get() is not None or _holding.get():
         return build(log)
+    before = tally.scratch
     for straight in (False, True):
         # 区切って足す点と焼いた点を合わせて枠を越えたら、まず補間移動を直線へ戻して数え直す
         # 焼いた点だけなら入る物を、曲線のせいで回る動きや反復移動ごと先頭の値で止めない
         # （PR #669 の CodeRabbit の指摘 main で動いていた物を失わない）
+        if straight:
+            # 直線へ戻して焼き直す分は、焼いてみる枠から 2 度引かない 1 度目に焼いた点も
+            # 2 度目と同じなので、main と同じだけ焼ける 手間は多くて 2 倍に収まる
+            tally.scratch = before
         if tally.scratch <= 0:
             break
         trial = _Trial(tally.scratch)
@@ -1340,27 +1361,20 @@ def _scrap(count: int) -> None:
 
 
 def _work_room() -> int | None:
-    """補間移動の区切りを確かめるのに使える手間 枠の外なら ``None``（抑えない）
+    """補間移動の区切りを確かめるのに使える手間（:data:`_CURVE_BUDGET`） 枠の外なら ``None``
 
-    焼いてみている間は焼いてみる枠の残り、写し直している間（:func:`baked_object` が止めた後や、
-    :func:`bake_budget` の中で直に呼ばれたとき）は読み込みの焼いてみる枠の残り
+    焼いてみている間も写し直している間も、読み込みの補間移動の枠を使う 焼いてみる枠
+    （回転や反復移動の点）からは取らない
     """
-    trial = _trial.get()
-    if trial is not None:
-        return trial.room
     tally = _budget.get()
-    return None if tally is None else tally.scratch
+    return None if tally is None else tally.curve_work
 
 
 def _worked(count: int) -> None:
     """補間移動の区切りを確かめた手間を :func:`_work_room` と同じ枠から引く 捨てた物の分も引く"""
-    trial = _trial.get()
-    if trial is not None:
-        trial.room -= min(count, trial.room)
-        return
     tally = _budget.get()
     if tally is not None:
-        tally.scratch -= min(count, tally.scratch)
+        tally.curve_work -= min(count, tally.curve_work)
 
 
 def _point_room() -> int | None:
