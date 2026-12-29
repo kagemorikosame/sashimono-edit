@@ -228,6 +228,10 @@ DEFAULTS: dict[str, list[str]] = {
 }
 
 
+#: 風景の生成物と周辺ボケ光量
+SCENERY = ("雪", "雨", "雲", "水面", "フレア", "レンズフレア", "走査線", "周辺ボケ光量")
+
+
 def generator(name: str, **changes: str) -> list[str]:
     return _with(DEFAULTS[name], **changes)
 
@@ -577,6 +581,63 @@ def probes(folder: Path) -> tuple[Probe, ...]:
             MOVING,
         )
     )
+
+    # 中間点のある 補間移動
+    for name, changes in (
+        ("opf12_size_curve", {"サイズ": "200,700,300,補間移動,0"}),
+        ("opf13_blur_curve", {"サイズ": "400", "ぼかし": "0,100,20,補間移動,0"}),
+        ("opf14_aspect_curve", {"サイズ": "400", "縦横比": "-50.00,50.00,0.00,補間移動,0"}),
+        (
+            "opf15_all_curve",
+            {
+                "サイズ": "200,700,300,補間移動,0",
+                "ぼかし": "0,60,10,補間移動,0",
+                "縦横比": "-50.00,50.00,0.00,補間移動,0",
+                "マスクの種類": "四角形",
+            },
+        ),
+        (
+            "opf16_place_curve",
+            {"サイズ": "300", "X": "-500,500,0,補間移動,0", "Y": "0,300,-300,補間移動,0"},
+        ),
+    ):
+        bent = [[HEADER, "#frames=0,20,59"], partial(**changes), DEFAULTS["単色化"]]
+        found.append(Probe(name, (under, bent), MOVING))
+    # 組の相手も動くとき X と Y だけの組と、Z もある組 回る移動方法も見る
+    both = {"X": "-500,500,0,補間移動,0", "Y": "0,300,-300,補間移動,0"}
+    ways = {
+        "opf17_place_spin": {"X": "0,200,回転,0", "Y": "0,100,回転,0"},
+        "opf18_place_turn": {"X": "-300,300,直線移動(回転),0", "Y": "0,200,直線移動(回転),0"},
+        "opf19_place_x_only": {"X": both["X"]},
+        "opf20_place_flags": {"X": both["X"], "Y": "0,300,-300,補間移動,3"},
+    }
+    curved = [HEADER, "#frames=0,20,59"]
+    for name, changes in ways.items():
+        begin = curved if "補間移動" in changes["X"] else [HEADER, "#frames=0,59"]
+        block = [begin, partial(サイズ="300", **changes), DEFAULTS["単色化"]]
+        found.append(Probe(name, (under, block), MOVING))
+    shape = square(100)
+    buffer = _with(DEFAULTS["フレームバッファ"], フレームバッファをクリア="1")
+    placed = _with(DEFAULTS["基本出力"], **both)
+    found.append(Probe("cur01_basic_output", ([shape, draw()], [curved, buffer, placed]), MOVING))
+    laid = _with(DEFAULTS["パーティクル出力"], **both, 出力速度="0.0", 出力頻度="10.0")
+    found.append(Probe("cur02_particles", ([curved, square(40), laid],), MOVING))
+    no_z = [line for line in _with(draw(), **both) if not line.startswith("Z=")]
+    found.append(Probe("cur03_no_z", ([curved, shape, no_z],), MOVING))
+    # 項目の行を 1 つも書かない物 既定の並びを書いた物と同じ絵になるかで、省略の値を見る
+    bare = {name: [DEFAULTS[name], [DEFAULTS[name][0]]] for name in SCENERY}
+    for index, (name, forms) in enumerate(bare.items()):
+        for form, lines in zip(("full", "bare"), forms, strict=True):
+            below = (under,) if name == "周辺ボケ光量" else ()
+            found.append(Probe(f"omt{index:02d}_{form}", (*below, [lines, draw()]), STILL))
+    for form, lines in (
+        ("full", DEFAULTS["パーティクル出力"]),
+        ("bare", [DEFAULTS["パーティクル出力"][0]]),
+    ):
+        found.append(Probe(f"omt08_{form}", ([square(40), lines],), 120))
+    masked = DEFAULTS["部分フィルタ"]
+    for form, lines in (("full", masked), ("bare", [masked[0]])):
+        found.append(Probe(f"omt09_{form}", (under, [lines, DEFAULTS["単色化"]]), STILL))
 
     # --- 画像合成(オブジェクト) ---
     def blend(**changes: str) -> list[str]:

@@ -1180,16 +1180,31 @@ class TestObjectBaking:
         )
 
     def test_still_segments_are_not_counted_as_added_points(self) -> None:
-        # 0,0,1 は始めの区間が止まったまま、次の区間が 1 本のベジェで、足すキーは無い 止まった
-        # 区間のキーまで数えると、枠が残り 1 で直線になり、フレーム 40 が 0.193 から 0.333 へ
+        # 0,0,1 は始めの区間が止まったまま、足すキーは次の区間を区切った分だけ 止まった
+        # 区間のキーまで数えると、ちょうどの枠で直線になり、フレーム 40 が 0.210 から 0.333 へ
         # 変わった（PR #669 の CodeRabbit の指摘）
         report = CompatibilityReport()
-        with bake_budget(0) as tally:
-            value = animated_value("0,0,1,補間移動,0", points=(0, 30, 60), log=report, label="X")
+
+        def read() -> AnimatedValue:
+            return animated_value("0,0,1,補間移動,0", points=(0, 30, 60), log=report, label="X")
+
+        added = len(read().keyframes) - 3
+        with bake_budget(added) as tally:
+            value = read()
         assert any(keyframe.control_points is not None for keyframe in value.keyframes)
-        assert float(value.at(40)) == pytest.approx(0.193, abs=0.01)
+        assert float(value.at(40)) == pytest.approx(0.210, abs=0.002)
         assert not report.missing
         assert tally.left == 0
+
+    @pytest.mark.parametrize("size", [0.01, 1.0, 20.0, 600.0])
+    def test_a_small_curve_is_as_close_as_a_large_one(self, size: float) -> None:
+        """差の上限を画素で決めたままだと、秒や倍率の項目が粗い曲線になる 音量フェード の
+        イン 0.20,0.90,0.40 で音の大きさが AviUtl2 から 0.039 ずれた"""
+        line = ",".join(str(part * size) for part in (0.2, 0.9, 0.4)) + ",補間移動,0"
+        value = animated_value(line, points=(0, 10, 29), log=CompatibilityReport(), label="イン")
+        wanted = [self._formula((0.2, 0.9, 0.4), (0, 10, 29), frame) for frame in range(30)]
+        gaps = [abs(value.at(f) / size - number) for f, number in enumerate(wanted)]
+        assert max(gaps) <= 0.7 / 500
 
     def test_dropped_pieces_still_spend_the_curve_room(self) -> None:
         # 枠に入らずに捨てた区切りも、確かめた手間は補間移動の枠から引く 引かないと、次の行や

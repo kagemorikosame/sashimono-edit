@@ -131,7 +131,12 @@ class TestScenery:
         assert not report.missing
 
     @pytest.mark.parametrize(
-        ("name", "scale"), [("雪", "2000.000"), ("雨", "50.000,100.000,直線移動,0")]
+        ("name", "scale"),
+        [
+            ("雪", "2000.000"),
+            ("雪", "50.000,2000.000,直線移動,0"),
+            ("雨", "50.000,100.000,直線移動,0"),
+        ],
     )
     def test_grains_we_cannot_scale_are_counted(self, name: str, scale: str) -> None:
         """粒の欄の範囲の外と、雨の動く拡大率（升目が変わって筋が跳ぶ）は描けない 黙ると違いに
@@ -165,6 +170,44 @@ class TestScenery:
         assert clip is not None and clip.blend_mode == "multiply"
         clip, _ = _map("雪", DRAW)
         assert clip is not None and clip.blend_mode == "normal"
+
+    @pytest.mark.parametrize(
+        ("name", "item", "value"),
+        [
+            ("雪", "形状", "四角形"),
+            ("雪", "単一オブジェクト化", "1"),
+            ("雨", "単一オブジェクト化", "1"),
+            ("雲", "位置補正", "60"),
+            ("水面", "位置補正", "60"),
+            ("レンズフレア", "光芒拡大率", "4"),
+            ("レンズフレア", "虹輪開閉率", "4"),
+            ("レンズフレア", "虹輪数", "3"),
+            ("レンズフレア", "形状角度", "0"),
+            ("レンズフレア", "形状", "四角形"),
+            ("レンズフレア", "光輪ｽｸﾘｰﾝ合成", "1"),
+        ],
+    )
+    def test_aviutl1_scenery_keeps_the_previous_look(
+        self, name: str, item: str, value: str
+    ) -> None:
+        """AviUtl1 の物は測っていない AviUtl2 の決まりを当てると、.exo の絵が開き直すだけで変わる
+        写さない項目は、動かした時に数えないと違いに気付けない"""
+        draw = DRAW.replace("拡大率=100.000", "拡大率=50.000")
+        plain, report = _map(name, draw, generation=1)
+        assert plain is not None and plain.source is not None and not report.missing
+        assert plain.blend_mode == "normal"
+        assert plain.source.params.get("manner", "native") == "native"
+        (placed,) = (effect for effect in plain.effects if effect.kind == "transform")
+        assert _value(placed.params, "scale") == 50.0
+        moved, report = _map(f"{name}\n{item}={value}", draw, generation=1)
+        assert moved is not None and moved.source == plain.source
+        assert report.missing == {f"{name}の項目: {item}": 1}
+
+    @pytest.mark.parametrize("name", ["雪", "雨", "雲", "水面", "フレア", "レンズフレア"])
+    def test_a_reference_formula_is_told(self, name: str) -> None:
+        # 値の並びが同じだけで止まった数と見ると、止めたことが残らない
+        _, report = _map(f"{name}\nサイズ=9,9,直線移動,8|obj.frame\n速度=9,9,直線移動,8|a", DRAW)
+        assert [line for line in report.missing if "参照式" in line]
 
     def test_scanlines(self) -> None:
         """走査線を読めないと、AviUtl2 の作品の線が消える"""
@@ -272,8 +315,32 @@ class TestPlacements:
 
     def test_too_many_measured_particles_are_counted(self) -> None:
         """描く側は 4096 粒までしか重ねない 黙って通すと古い粒が消えたのに気付けない"""
-        _, report = _map("図形\nサイズ=40", "パーティクル出力\n出力頻度=1000.0\n出力速度=100.0")
-        assert any("同時に居る粒の数" in line for line in report.missing)
+        many = "パーティクル出力\n出力頻度=1000.0\n"
+        for body in (
+            "出力速度=100.0",
+            # 置いて行く粒・途中で止まる粒・ブレーキ・重力で戻る粒・途中から消えなくなる粒
+            "出力速度=0.0",
+            "出力速度=2000.0,0.0,直線移動,0",
+            "出力速度=2000.0\n加速度=-100.0",
+            "出力速度=2000.0\n重力=100.00",
+            "出力速度=100.0\n生存時間=1.0,0.0,直線移動,0",
+        ):
+            _, report = _map("図形\nサイズ=40", many + body, frames="0,599")
+            assert any("同時に居る粒の数" in line for line in report.missing), body
+
+    @pytest.mark.parametrize(
+        ("body", "frames"),
+        [
+            ("出力頻度=1000.0\n出力速度=100.0", "0,59"),
+            ("出力頻度=1000.0\n出力速度=2000.0", "0,599"),
+            ("出力頻度=1000.0\n出力速度=0.0\n生存時間=1.0,2.0,直線移動,0", "0,599"),
+            ("出力頻度=100.0\n出力速度=400.0\n重力=400.00", "0,35999"),
+        ],
+    )
+    def test_particles_that_fit_are_not_counted(self, body: str, frames: str) -> None:
+        # 数え過ぎると、同じ絵が出ているのに消えたと書かれ、本当に消えた物が埋もれる
+        _, report = _map("図形\nサイズ=40", f"パーティクル出力\n{body}", frames=frames)
+        assert not report.missing
 
     def test_aviutl1_particles_stay_the_previous_effect(self) -> None:
         """AviUtl1 の物は測っていない 新しい種類へ替えると、今まで読めた .exo の粒の動きが変わる

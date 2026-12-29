@@ -436,6 +436,23 @@ _EACH_SCALES = (1.0, 1000.0)
 #: 下の絵へ光を足す生成物
 _LIGHTS = ("フレア", "レンズフレア")
 
+#: AviUtl2 の物だけ写す項目と、その既定の値 AviUtl1 の物は測っていないので前の読み方のまま、
+#: 既定から動かした時に数える 当てると、今まで読めていた .exo の絵が開き直すだけで変わる
+_SCENERY_MEASURED: dict[str, dict[str, str]] = {
+    "雪": {"形状": "円", _AS_ONE_OBJECT: "0"},
+    "雨": {_AS_ONE_OBJECT: "0"},
+    "雲": {"位置補正": "25"},
+    "水面": {"位置補正": "25"},
+    "レンズフレア": {
+        "光芒拡大率": "1.1",
+        "虹輪開閉率": "1.1",
+        "虹輪数": "1",
+        "形状角度": "20",
+        "形状": "円",
+        _HALO_SCREEN: "0",
+    },
+}
+
 #: 組み込みのシーンチェンジのうち、場面切り替えの切り替え方でそのまま描ける物
 #: 名前は AviUtl の一覧の表示名 実物の配布物には 1 回も出てこない（sigma の 4 本は
 #: どれもスクリプト） ワイプや押し出しの向きは確かめる物が無いので、ここへは足さない
@@ -1712,7 +1729,9 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
             # 位置も粒ごとに生まれた時の値で決まるので、置く所（変形）へは渡さない 渡すと、
             # 放つ所を動かしたときに、もう放った粒まで一緒に動く
             seed = (obj.layer * 1009 + obj.start) % 100000
-            effects.append(_measured_particles(entry, points, log, seed))
+            effects.append(
+                _measured_particles(entry, points, log, seed, obj.duration / float(rate.fps))
+            )
             blend = _blend_of(entry, log)
             continue
         if entry.name == _PARTICLE_OUTPUT:
@@ -1737,7 +1756,7 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
                 convert=lambda value: 1.0 - value / 100.0,
             )
             blend = _blend_of(entry, log)
-            if content.name in _LIGHTS and blend == "normal":
+            if content.name in _LIGHTS and blend == "normal" and _measured(content):
                 # 光は 合成モード が通常でも下の絵へ足される（灰 128 の上で、黒の上の値が
                 # そのまま足された #595 の wfl_gray wlf_gray0）
                 # 光輪だけをスクリーンにしても、下の絵とは足した方が近い（差 0.72 と 3.37）
@@ -1804,6 +1823,7 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
         placement is not None
         and source is not None
         and content.name in _GRAINS
+        and _measured(content)
         and _is_off(content.params.get(_AS_ONE_OBJECT, "0"))
     ):
         source, placement = _grain_by_grain(content, source, placement, log)
@@ -2217,8 +2237,13 @@ def _drawn(
         for axis, names in enumerate(group):
             if key in names:
                 lines = tuple(raw(each) for each in group)
+                own = lines[axis]
+                if entry.name != _BASIC_OUTPUT:
+                    # 行が抜けていても、組の軸は 3 つ 2 軸の組と見ると補間移動の形が変わる
+                    # （:func:`~sashimono.compat.aviutl.motion._hokan_partners`）
+                    lines = tuple("0" if line is None else line for line in lines)
                 return animated_value(
-                    lines[axis],
+                    own,
                     points=points,
                     log=log,
                     label=label or f"描画設定の {key}",
@@ -2386,13 +2411,14 @@ def _axis_group(
     """``key`` の属する X Y Z の組の行の並びと、その中で何番目かと、組の項目の名前
 
     組でなければ ``(None, 0, ())`` ``known`` はフィルタの決まった組（:data:`_FILTER_AXES`）
-    ``key`` がその中にあれば、書かれた軸の数によらず組にする 書かれていない軸は ``None``
+    ``key`` がその中にあれば、書かれた軸の数によらず 3 軸の組にする 書かれていない軸は 0
+    決まった組でなければ、書かれていない軸は ``None``（2 軸の組）
 
     AviUtl2 の 回転 と (回転) の付く移動方法は組の相手の値も使う（#606） 組は名前の頭か末尾の
     X Y Z だけが違う項目（``中心X`` ``中心Y`` ``中心Z`` ``X軸回転`` ``Y軸回転`` ``Z軸回転``）
     """
     if key in known:
-        return tuple(params.get(name) for name in known), known.index(key), known
+        return tuple(params.get(name, "0") for name in known), known.index(key), known
     if not key:
         return None, 0, ()
     for head, letter, tail in ((key[:-1], key[-1], ""), ("", key[0], key[1:])):
@@ -2918,6 +2944,20 @@ def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: Compatibility
     )
     definition = registry.require(PARTIAL_FILTER)
 
+    def place(key: str, convert: Callable[[float], float] | None = None) -> AnimatedValue:
+        # X と Y は組で動く AviUtl1 は測っていないので、前のまま 1 行ずつ読む
+        group, axis, members = _axis_group(entry.params, key) if _measured(entry) else (None, 0, ())
+        return animated_value(
+            entry.params.get(key),
+            points=points,
+            log=log,
+            label=f"部分フィルタの {key}" if key == "Y" else f"{entry.name}の{key}",
+            convert=convert,
+            group=group,
+            axis=axis,
+            labels=tuple(f"{entry.name}の{member}" for member in members),
+        )
+
     def kept(value: AnimatedValue) -> ParamInput:
         # 数で渡すと、作る所が項目の範囲（なじませ幅は 1000 まで）へ収める AviUtl1 は測って
         # いないので、前のまま収めた値にする AviUtl2 は収めない値で絵が合った
@@ -2925,10 +2965,8 @@ def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: Compatibility
 
     return definition.create(
         shape=shape,
-        center_x=track("X", 0.0),
-        center_y=animated_value(
-            entry.params.get("Y"), points=points, log=log, label="部分フィルタの Y", convert=_flip
-        ),
+        center_x=place("X"),
+        center_y=place("Y", _flip),
         region_width=kept(width),
         region_height=kept(height),
         rotation=track("回転", 0.0),
@@ -3013,6 +3051,12 @@ def _scenery(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport)
     """
     definition, names = _SCENERY_ITEMS[entry.name]
     track = _tracks_of(entry, points, log)
+    measured = _measured(entry)
+    held = {} if measured else _SCENERY_MEASURED.get(entry.name, {})
+    for name, expected in held.items():
+        if not _equal_setting(entry.params.get(name, expected), expected):
+            log.note_missing(f"{entry.name}の項目: {name}")
+    names = {key: name for key, name in names.items() if key not in held}
     values: dict[str, ParamInput] = {}
     for source_name, name in names.items():
         spec = definition.spec(name)
@@ -3032,7 +3076,10 @@ def _scenery(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport)
     for color_name in ("色", "光芒色"):
         if color_name in entry.params:
             values["color"] = _color(entry.params[color_name])
-    handled = {*names, "色", "光芒色"}
+    handled = {*names, *held, "色", "光芒色"}
+    if not measured:
+        _note_dropped(entry, handled, log)
+        return definition.create(**values)
     if entry.name in _SCENERY_SHAPES:
         key, name = _SCENERY_SHAPES[entry.name]
         written = entry.params.get(key, "円").strip()
@@ -3078,7 +3125,8 @@ def _grain_by_grain(
     ):
         log.note_missing(f"{content.name}の項目: {_AS_ONE_OBJECT}（粒ごとの傾き・縦横比・動き）")
         return source, placement
-    if not _EACH_SCALES[0] <= placement["scale"].at(0) <= _EACH_SCALES[1]:
+    low, high = _range(placement["scale"])
+    if low < _EACH_SCALES[0] or high > _EACH_SCALES[1]:
         # 粒の欄の範囲で切られる 黙って違う大きさで描かないよう記録する
         log.note_missing(f"{content.name}の拡大率（粒ごとの大きさの範囲の外）")
     source = source.with_param(EACH_SCALE, placement["scale"]).with_param(
@@ -3220,7 +3268,7 @@ _PARTICLE_CHECKS: dict[str, str] = {
 
 
 def _measured_particles(
-    entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport, seed: int
+    entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport, seed: int, seconds: float
 ) -> Effect:
     """AviUtl2 の パーティクル出力 を ``particle_output`` へ（#595 の ``xpt`` から ``vpt``）
 
@@ -3244,16 +3292,9 @@ def _measured_particles(
     )
     for key, name in _PARTICLE_CHECKS.items():
         values[name] = not _is_off(entry.params.get(key, "0"))
-    rate, speed, lifetime = values["rate"], values["speed"], values["lifetime"]
-    assert isinstance(rate, AnimatedValue)
-    assert isinstance(speed, AnimatedValue)
-    assert isinstance(lifetime, AnimatedValue)
-    # 画面に居る粒の見込み 寿命 0 の粒は、画面の対角線（1920x1080 で 2203 画素）を進む間だけ
-    # 見えると数える 描く側は上限を越えた古い粒を描かないので、黙って消さずに記録する
-    crossing = 2203.0 / max(abs(speed.at(0)), 1.0)
-    longest = _peak(lifetime)
-    alive = max(_peak(rate), 0.0) * (min(longest, crossing) if longest > 0.0 else crossing)
-    if speed.at(0) != 0.0 and (not math.isfinite(alive) or alive > MAX_DRAWN):
+    # 描く側は上限を越えた古い粒を描かないので、黙って消さずに記録する
+    alive = _most_particles(values, seconds)
+    if not math.isfinite(alive) or alive > MAX_DRAWN:
         log.note_missing(
             f"{entry.name}の同時に居る粒の数（上限 {MAX_DRAWN} を超えた古い粒は描かない）"
         )
@@ -3263,8 +3304,47 @@ def _measured_particles(
     return registry.require(PARTICLE_OUTPUT).create(**values, seed=float(seed))
 
 
+def _most_particles(values: Mapping[str, ParamInput], seconds: float) -> float:
+    """``particle_output`` の同時に見える粒の多くての見込み
+
+    寿命 0 の粒は消えないので、画面の対角線（1920x1080 で 2203 画素）を進み切るまで見えると数える
+    速さ 0 や途中で止まる粒はいつまでも残る 初めの速さだけで見積もると、置いて行く粒や
+    ブレーキの掛かる粒が上限を越えても、記録も無く古い方から消える
+    """
+
+    def span(name: str) -> tuple[float, float]:
+        value = values[name]
+        assert isinstance(value, AnimatedValue)
+        return _range(value)
+
+    def weakest(low: float, high: float) -> float:
+        return 0.0 if low <= 0.0 <= high else min(abs(low), abs(high))
+
+    across = 2203.0
+    slow, fast = span("speed")
+    speed, top = weakest(slow, fast), max(abs(slow), abs(fast))
+    push, gravity = span("acceleration"), span("gravity")
+    stay = math.inf
+    for pull in (weakest(*push), weakest(*gravity)):
+        if pull > 0.0:
+            # 逆向きに放っても、この時間があれば止まって戻り、画面の反対へ抜ける
+            stay = min(stay, (top + math.sqrt(top * top + 2.0 * pull * across)) / pull)
+    turns_back = gravity != (0.0, 0.0) or push[0] * fast < 0.0 or push[1] * slow < 0.0
+    if speed > 0.0 and not turns_back:
+        stay = min(stay, across / speed)
+    shortest, longest = span("lifetime")
+    if shortest > 0.0:
+        stay = min(stay, longest)
+    return max(span("rate")[1], 0.0) * min(stay, seconds)
+
+
 def _peak(value: AnimatedValue) -> float:
-    """動く値のいちばん大きい所
+    """動く値のいちばん大きい所 :func:`_range` の上の端"""
+    return _range(value)[1]
+
+
+def _range(value: AnimatedValue) -> tuple[float, float]:
+    """動く値のいちばん小さい所と大きい所
 
     補間移動 のベジェはキーの値の外へ出る（``400,399,0`` でも 600F は 440 ほど） キーの値だけ
     見ると、その行き過ぎで超える数を見落とす 曲線の山は :meth:`AnimatedValue.bounds` が式から
@@ -3272,9 +3352,9 @@ def _peak(value: AnimatedValue) -> float:
     読み込みが返らなくなる
     """
     if not value.is_animated:
-        return value.static
+        return value.static, value.static
     keys = value.keyframes
-    return value.bounds(keys[0].frame, keys[-1].frame)[1]
+    return value.bounds(keys[0].frame, keys[-1].frame)
 
 
 def _vignette(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> Effect:
