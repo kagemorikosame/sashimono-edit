@@ -340,7 +340,70 @@ def probes(folder: Path) -> tuple[SoundProbe, ...]:
                 f"fade_moves_{name}_late", (Item(0, [group(), fade]), Item(1, low(), (10, 29)))
             ),
         ]
+    # 左右 100 の物をグループのモノラル化 0 で混ぜる順 混ぜてから振れば右から鳴り、振ってから
+    # 混ぜれば、左だけの音は消える 左右を持つ欄（音声再生・映像再生・音量調整）ごとに見る
+    left_movie = media("動画ファイル", folder / "movie_left.mp4", 音声付き=1, fps調整=0)
+    left_scene = [*scene[0][:-2], "シーン=2", "ループ再生=0"]
+    mix = [group(), mono]
+    one("mono_group_movie", mix, [left_movie, movie_draw()])
+    one("mono_group_movie_pan", mix, [left_movie, movie_draw(100, 100)])
+    one("mono_group_scene", mix, [left_scene, movie_draw()])
+    one("mono_group_scene_pan", mix, [left_scene, movie_draw(100, 100)])
+    one("mono_group_filter_pan", mix, [*left, _panned()])
+    one("mono_group_movie_filter_pan", mix, [left_movie, movie_draw(), _panned()])
+    one("mono_group_scene_filter_pan", mix, [left_scene, movie_draw(), _panned()])
+    one("mono_scene_pan", [group()], [left_scene, movie_draw(100, 100), mono])
+    # 音量調整 の左右と モノラル化 の順は、同じ物の中で並びの通りか、いつも混ぜた後か
+    one("order_clip_pan", [group()], [*left, _panned()])
+    one("order_clip_pan_mono", [group()], [*left, _panned(), mono])
+    one("order_clip_mono_pan", [group()], [*left, mono, _panned()])
+    one("order_group_pan_mono", [group(), _panned(), mono], left)
+    one("order_group_mono_pan", [group(), mono, _panned()], left)
+    found += [
+        SoundProbe(
+            "order_inner_filter_pan",
+            (Item(0, [group(), mono]), Item(1, [group(), _panned()]), Item(2, left)),
+        ),
+        SoundProbe(
+            "order_buffer_filter_pan",
+            (Item(0, [*left, _panned()]), Item(1, [block("オーディオバッファ"), playback(), mono])),
+        ),
+        SoundProbe(
+            "order_buffer_scene_pan",
+            (
+                Item(0, [left_scene, movie_draw(100, 100)]),
+                Item(1, [block("オーディオバッファ"), playback(), mono]),
+            ),
+        ),
+    ]
+    # 項目の行が無いときの既定
+    one("none_clip_fade", [group()], [*low(), block("音量フェード")])
+    found += [
+        SoundProbe(
+            "none_reach",
+            (Item(0, [group(50)[:-1]]), Item(1, low()), Item(3, high())),
+        ),
+        SoundProbe(
+            "none_nested_reach",
+            (Item(0, [group(50)[:-1]]), Item(1, [group(100, 0, 1)]), Item(2, low())),
+        ),
+        SoundProbe(
+            "none_levels",
+            (Item(0, [block("グループ制御(音声)", 対象レイヤー数=0)]), Item(1, low())),
+        ),
+        SoundProbe("none_mono", (Item(0, [group(), block("モノラル化")]), Item(1, left))),
+        SoundProbe("none_filter_volume", (Item(0, [group(), block("音量調整")]), Item(1, low()))),
+        SoundProbe("none_filter_fade", (Item(0, [group(), block("音量フェード")]), Item(1, low()))),
+        SoundProbe("none_playback", (Item(0, [low()[0], block("音声再生")]),)),
+        SoundProbe(
+            "none_buffer", (Item(0, low()), Item(1, [block("オーディオバッファ"), playback(50)]))
+        ),
+    ]
     return tuple(found)
+
+
+def _panned() -> list[str]:
+    return block("音量調整", 音量=100, 左右=100)
 
 
 def tone(hertz: int, seconds: float) -> np.ndarray:
@@ -365,8 +428,6 @@ def write_wave(path: Path, samples: np.ndarray) -> None:
 
 
 def write_materials(folder: Path) -> None:
-    import av
-
     seconds = 2.0
     for name, hertz in zip(("low", "high"), TONES, strict=True):
         write_wave(folder / f"{name}.wav", tone(hertz, seconds))
@@ -374,7 +435,15 @@ def write_materials(folder: Path) -> None:
     for name, hertz, sides in (("left", TONES[0], (1.0, 0.0)), ("right", TONES[1], (0.0, 1.0))):
         write_wave(folder / f"{name}.wav", tone(hertz, seconds) * np.array(sides))
     # 非圧縮の AVI にすると、書き出しの途中で AviUtl2 v2.1.6a が落ちた（2026-12-28） mp4 にする
-    with av.open(str(folder / "movie.mp4"), "w") as container:
+    both = tone(TONES[0], seconds)
+    for name, samples in (("movie", both), ("movie_left", both * np.array((1.0, 0.0)))):
+        _write_movie(folder / f"{name}.mp4", samples, seconds)
+
+
+def _write_movie(path: Path, samples: np.ndarray, seconds: float) -> None:
+    import av
+
+    with av.open(str(path), "w") as container:
         picture = container.add_stream("libx264", rate=Fraction(FPS))
         picture.width, picture.height, picture.pix_fmt = 64, 48, "yuv420p"
         sound = container.add_stream("aac", rate=RATE)
@@ -382,7 +451,7 @@ def write_materials(folder: Path) -> None:
         for _ in range(int(seconds * FPS)):
             shown = av.VideoFrame.from_ndarray(np.zeros((48, 64, 3), np.uint8), format="bgr24")
             container.mux(picture.encode(shown))
-        packed = _pcm(tone(TONES[0], seconds)).reshape(1, -1)
+        packed = _pcm(samples).reshape(1, -1)
         heard = av.AudioFrame.from_ndarray(packed, format="s16", layout="stereo")
         heard.sample_rate = RATE
         container.mux(sound.encode(heard))
@@ -391,7 +460,7 @@ def write_materials(folder: Path) -> None:
 
 
 def project_text(target: Path, chosen: tuple[SoundProbe, ...], folder: Path) -> str:
-    """見本を並べた .aup2 シーン 1 には低い音を 1 つ置く（シーンの音の見本が映す）"""
+    """見本を並べた .aup2 シーン 1 には低い音、2 には左だけの音を置く（シーンの音の見本が映す）"""
     header = aviutl_compare._HEADER.format(
         file=target, width=WIDTH, height=HEIGHT, rate=FPS, audio_rate=RATE
     )
@@ -415,11 +484,13 @@ def project_text(target: Path, chosen: tuple[SoundProbe, ...], folder: Path) -> 
         for item in probe.items:
             put(item, index * (LENGTH + GAP))
     out.append(f"[layer.0]\nscene=0\nlayer={HIDDEN}\nhide=1")
-    out.append(
-        f"[scene.1]\nscene=1\nname=シーン1\nvideo.width={WIDTH}\nvideo.height={HEIGHT}\n"
-        f"video.rate={FPS}\nvideo.scale=1\naudio.rate={RATE}"
-    )
-    put(Item(0, [media("音声ファイル", folder / "low.wav"), playback()], scene=1), 0)
+    for scene, name in ((1, "low"), (2, "left")):
+        out.append(
+            f"[scene.{scene}]\nscene={scene}\nname=シーン{scene}\nvideo.width={WIDTH}\n"
+            f"video.height={HEIGHT}\nvideo.rate={FPS}\nvideo.scale=1\naudio.rate={RATE}"
+        )
+        sound = [media("音声ファイル", folder / f"{name}.wav"), playback()]
+        put(Item(0, sound, scene=scene), 0)
     return "\n".join(out) + "\n"
 
 

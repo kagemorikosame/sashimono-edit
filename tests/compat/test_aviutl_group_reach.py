@@ -58,6 +58,16 @@ def _group(volume: str = "100", pan: str = "0", layers: int = 0) -> str:
     return f"グループ制御(音声)\n音量={volume}\n左右={pan}\n対象レイヤー数={layers}"
 
 
+GROUP = _group()
+MONO = "モノラル化\n比率=0"
+PANNED = "音量調整\n音量=100\n左右=100"
+SCENE = "シーン\nシーン=1"
+
+
+def _scene_draw(pan: str = "0") -> str:
+    return f"映像再生\n音量=100\n左右={pan}"
+
+
 BUFFER = "オーディオバッファ\nオーディオバッファをクリア=1"
 
 
@@ -620,6 +630,62 @@ class TestMonaural:
         )
         assert heard[15] == pytest.approx((0.0, 1.0))
 
+    @pytest.mark.parametrize(
+        ("control", "sound"),
+        [
+            ((GROUP, MONO), (SCENE, _scene_draw("100"))),
+            ((GROUP, MONO), (SCENE, _scene_draw(), PANNED)),
+            ((GROUP, MONO), (SOUND, _play(), PANNED)),
+            ((GROUP, PANNED, MONO), (SOUND, _play())),
+            ((GROUP,), (SOUND, _play(), PANNED, MONO)),
+            ((GROUP,), (SCENE, _scene_draw("100"), MONO)),
+        ],
+        ids=["シーン", "シーンの音量調整", "音量調整", "グループの中", "物の中", "シーンの中"],
+    )
+    def test_every_pan_comes_after_the_mixing(
+        self, control: tuple[str, ...], sound: tuple[str, ...]
+    ) -> None:
+        """左右を持つ欄はどれも混ぜた後に掛かる 並びのまま積むと、左だけの音が無音になる
+        （AviUtl2 はどれも 0.0 / 1.0 で鳴った）"""
+        items, _ = _items(parse_aup2(_text((0, FULL, control), (1, FULL, sound))))
+        assert _levels(items[-1].clip, right=0.0)[15] == pytest.approx((0.0, 1.0))
+
+    def test_a_movie_pans_after_the_mixing(self) -> None:
+        # 動画の音は別の欄に積む そちらだけ順が違うと、動画の声だけが消える
+        movie = (
+            "動画ファイル\nファイル=C:\\素材\\動画.mp4\n音声付き=1",
+            "映像再生\n音量=100\n左右=0",
+            PANNED,
+        )
+        items, _ = _items(parse_aup2(_text((0, FULL, (GROUP, MONO)), (1, FULL, movie))))
+        sound = replace(items[-1].clip, effects=items[-1].audio_effects)
+        assert _levels(sound, right=0.0)[15] == pytest.approx((0.0, 1.0))
+
+    def test_a_buffer_mixes_what_was_already_panned(self) -> None:
+        # バッファの混ぜ方まで前へ出すと、AviUtl2 で無音になる音が右から鳴る
+        items, _ = _items(
+            parse_aup2(_text((0, FULL, (SCENE, _scene_draw("100"))), (1, FULL, (BUFFER, MONO))))
+        )
+        assert _levels(items[0].clip, right=0.0)[15] == pytest.approx((0.0, 0.0))
+
+    def test_two_mixers_keep_their_order(self) -> None:
+        """比率の分の音量調整まで後ろへ回すと、比率 100（右だけ）の左だけの音が消えずに鳴る"""
+        right_only = "モノラル化\n比率=100"
+        sound = (SOUND, _play(), right_only, PANNED)
+        heard = _heard((0, FULL, (GROUP, MONO)), (1, FULL, sound), left=1.0, right=0.0)
+        assert heard[15] == pytest.approx((0.0, 0.0))
+
+
+@pytest.mark.parametrize("on_group", [True, False])
+def test_a_fade_without_lines_takes_half_a_second(on_group: bool) -> None:
+    """行の無い フェード を 0 秒と読むと、AviUtl2 で両端が消える音が急に始まって切れる"""
+    fade = ("音量フェード",)
+    control = (GROUP, *(fade if on_group else ()))
+    sound = (SOUND, _play(), *(() if on_group else fade))
+    heard = _heard((0, FULL, control), (1, FULL, sound))
+    assert heard[0, 0] < 0.1 and heard[29, 0] < 0.1
+    assert heard[15, 0] > 0.9
+
 
 def _first_generation(
     *objects: tuple[int, tuple[str, ...]],
@@ -670,6 +736,18 @@ class TestFirstGeneration:
         assert reaches == [1, 1]
         assert missing == ["オブジェクト: グループ制御(音声)（音量・左右を既定から動かした物）"]
         assert _levels(items[-1].clip)[15, 0] == 1.0
+
+    def test_a_group_without_the_line_still_reaches_one(self) -> None:
+        # AviUtl2 の省略値を当てると、前は動かなかった 2 本目からの絵が .exo を開き直すだけで動く
+        bare = _picture_group(1).replace("\n対象レイヤー数=1", "")
+        (item,), _ = _first_generation((1, (bare,)))
+        assert item.clip.source is not None and item.clip.source.params[GROUP_LAYERS] == 1
+
+    def test_a_pan_before_the_mixing_stays_before(self) -> None:
+        # 順を測ったのは AviUtl2 だけ 入れ替えると、.exo の音の左右が開き直すだけで変わる
+        sound = ("音声ファイル\nfile=a.wav", PANNED, "モノラル化\n比率=100", "標準再生\n音量=100.0")
+        (item,), _ = _first_generation((1, sound))
+        assert _levels(item.clip, right=0.0)[15] == pytest.approx((0.0, 0.0))
 
     def test_a_moving_region_still_stops_at_its_first_value(self) -> None:
         # 動かすと、前は止まっていた範囲が動き出す 止めたことは今までどおり数える
@@ -791,6 +869,40 @@ class TestPictureGroup:
         )
         assert not missing
         assert self._reaches(items) == [expected, inner]
+
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_a_reach_without_the_line_is_everything(self, nested: bool) -> None:
+        """AviUtl2 は行の無いグループで手前の全部を動かした（ogr15・ogr16） 1 と読むと、
+        2 本目からの絵が元の所に残り、入れ子でも記録が出ない"""
+        bare = _picture_group(1).replace("\n対象レイヤー数=1", "")
+        inner = ((1, FULL, (_picture_group(1),)),) if nested else ()
+        items, missing = _items(
+            parse_aup2(_text((0, FULL, (bare,)), *inner, (2, FULL, (SHAPE,)), (3, FULL, (SHAPE,))))
+        )
+        assert not missing
+        assert self._reaches(items) == [0, *([1] if nested else [])]
+
+    def test_a_broken_reach_is_told_apart_from_a_missing_line(self) -> None:
+        # 省略と同じ全部と読むと、壊れた 1 行で作品の絵が残らず動く 黙って 1 にしても気付けない
+        broken = _picture_group(1).replace("対象レイヤー数=1", "対象レイヤー数=?")
+        items, missing = _items(
+            parse_aup2(_text((0, FULL, (broken,)), (1, FULL, (_picture_group(1),))))
+        )
+        assert self._reaches(items) == [1, 1]
+        assert missing == ["AviUtl の数として読めない値: グループ制御の対象レイヤー数"]
+
+    def test_an_object_off_target_is_counted_without_the_line(self) -> None:
+        # 届く数を読めない物として外すと、外したはずの物が動く理由が残らない
+        bare = _picture_group(1).replace("\n対象レイヤー数=1", "")
+        _, missing = _items(parse_aup2(_text((0, FULL, (bare,)), (3, FULL, (SHAPE,)), off=(1,))))
+        assert missing == ["グループ制御の対象から外したオブジェクト（外せずに動く）"]
+
+    def test_a_composite_without_the_line_takes_everything(self) -> None:
+        # 1 と読むと、2 本目からの絵が重ねた 1 枚の外に残る（oic00）
+        items, _ = _items(
+            parse_aup2(_text((0, FULL, ("画像合成(オブジェクト)",)), (1, FULL, (SHAPE,))))
+        )
+        assert self._reaches(items) == [0]
 
     @pytest.mark.parametrize("line", ["1,1,直線移動,8|obj.frame", "1,1,移動量指定,4"])
     def test_a_reach_that_only_looks_still_is_not_widened(self, line: str) -> None:

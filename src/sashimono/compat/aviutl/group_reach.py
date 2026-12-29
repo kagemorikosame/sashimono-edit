@@ -26,7 +26,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
-from sashimono.compat.aviutl.exo import ExoObject
+from sashimono.compat.aviutl.exo import ExoEntry, ExoObject
 from sashimono.compat.aviutl.motion import (
     Lined,
     Motion,
@@ -49,6 +49,8 @@ __all__ = [
     "REACH_KEY",
     "SOUND_GROUP",
     "SoundControl",
+    "before_levels",
+    "omitted_reach",
     "widened_groups",
     "with_sound_controls",
 ]
@@ -65,6 +67,17 @@ _NEUTRAL: dict[str, dict[str, float]] = {
     "audio_monaural": {"ratio": 0.0},
 }
 _FADE = "audio_fade"
+_MIXER = "audio_monaural"
+
+
+def omitted_reach(entry: ExoEntry) -> int:
+    """対象レイヤー数の行が無いときの値
+
+    AviUtl2 に行を抜いたグループ制御・画像合成(オブジェクト)・グループ制御(音声) を書き出させると、
+    どれも手前のすべてを受け持った（``ogr15``・``ogr16``・``oic00``・``none_reach``） AviUtl1 は
+    測っていないので前のまま 広げるかを決める側と写す側が違う値を使うと、外の動きが記録も無く消える
+    """
+    return 0 if entry.generation >= 2 else 1
 
 
 # --- 絵のグループ制御 -------------------------------------------------------------------------
@@ -77,7 +90,7 @@ def _reach_of(obj: ExoObject) -> int | None:
     動きを止めたと数えられない（PR #672 の CodeRabbit の指摘）
     """
     motion = _reach_line(obj)
-    return None if motion is None or motion.varies else _first_reach(obj)
+    return None if motion is not None and motion.varies else _first_reach(obj)
 
 
 def _reach_line(obj: ExoObject) -> Motion | None:
@@ -86,6 +99,8 @@ def _reach_line(obj: ExoObject) -> Motion | None:
 
 def _first_reach(obj: ExoObject) -> int | None:
     """写す側が使う対象レイヤー数 動く数は先頭の値で止める（``mapping._target_layers``）"""
+    if obj.content is not None and REACH_KEY not in obj.content.params:
+        return omitted_reach(obj.content)
     motion = _reach_line(obj)
     if motion is None:
         return None
@@ -195,9 +210,9 @@ class SoundControl:
     buffer: bool = False
     #: ほかのグループに動かされるか
     group_target: bool = True
-    #: 積んだ音のフィルタ 受け持つ物のフィルタの後ろ、音量と左右の前に掛かる
+    #: 積んだ音のフィルタ（音量調整 のほか） 受け持つ物のフィルタの後ろ、音量と左右の前に掛かる
     filters: tuple[Effect, ...] = ()
-    #: 音量と左右
+    #: 音量と左右 積んだ 音量調整 の分も入る
     volume: tuple[Effect, ...] = ()
     #: 中間点のある補間移動を直線で結んだ写し 曲線が枠に入らない時に使う 補間移動が無ければ ``None``
     lined: Lined[SoundControl | None] | None = None
@@ -294,6 +309,23 @@ def with_sound_controls(
     ]
 
 
+def before_levels(effects: Sequence[Effect], mixer: Sequence[Effect]) -> list[Effect]:
+    """``mixer``（モノラル化 を含む列）を、``effects`` にある固定でない音量と左右の前へ入れた並び
+
+    AviUtl2 は 1 つの物の左右を、どの欄の物でも、モノラル化 で混ぜた後に掛けた（左だけの音に
+    左右 100 とモノラル化 0 で 0.0 / 1.0 ``order_clip_pan_mono``・``mono_group_scene_pan``）
+    並びのまま積むと、右へ振って空にした音を混ぜることになり、無音になる
+    モノラル化 のすぐ前の音量調整は比率の分なので動かさない（:func:`mapping._monaural`）
+    """
+    levels: list[Effect] = []
+    rest: list[Effect] = []
+    for effect, after in zip(effects, [*effects, None][1:], strict=True):
+        ratio = after is not None and after.kind == _MIXER
+        loose = effect.kind == "audio_volume" and not effect.fixed and not ratio
+        (levels if loose else rest).append(effect)
+    return [*rest, *mixer, *levels]
+
+
 def _controlled(
     item: MappedObject,
     controls: Sequence[SoundControl],
@@ -314,7 +346,9 @@ def _controlled(
                     *_group_spans(groups, buffer.layer, low, high, buffer.group_target),
                 ]
             )
-    effects: list[Effect] = []
+    own = item.audio_effects if item.with_sound else item.clip.effects
+    at = loose_slot(own)
+    effects = list(own[:at])
     for number, spans in enumerate(stages):
         if number and _pans(item) and any(_mixes(control) for control, _, _ in spans):
             # 物の左右の欄は列の最後に掛かる 混ぜるフィルタがその前に来ると、振る前の音を混ぜる
@@ -322,21 +356,23 @@ def _controlled(
         placed = [
             _placed(control, (low, high), (start, end), fps, log) for control, low, high in spans
         ]
-        for part in (0, 1):
-            effects += [effect for made in placed for effect in made[part]]
-    if not effects:
+        filters = [effect for made in placed for effect in made[0]]
+        if number == 0 and any(effect.kind == _MIXER for effect in filters):
+            # オーディオバッファ（2 段目から）は、振り終えた音を混ぜる 前へ入れるのは 1 段目だけ
+            effects = before_levels(effects, filters)
+        else:
+            effects += filters
+        effects += [effect for made in placed for effect in made[1]]
+    if len(effects) == at:
         return item
+    heard = (*effects, *own[at:])
     if item.with_sound:
-        at = loose_slot(item.audio_effects)
-        heard = (*item.audio_effects[:at], *effects, *item.audio_effects[at:])
         return replace(item, audio_effects=heard)
-    at = loose_slot(item.clip.effects)
-    own = item.clip.effects
-    return replace(item, clip=replace(item.clip, effects=(*own[:at], *effects, *own[at:])))
+    return replace(item, clip=replace(item.clip, effects=heard))
 
 
 def _mixes(control: SoundControl) -> bool:
-    return any(effect.kind == "audio_monaural" for effect in control.filters)
+    return any(effect.kind == _MIXER for effect in control.filters)
 
 
 def _pans(item: MappedObject) -> bool:

@@ -30,6 +30,8 @@ from sashimono.compat.aviutl.group_reach import (
     REACH_KEY,
     SOUND_GROUP,
     SoundControl,
+    before_levels,
+    omitted_reach,
     widened_groups,
     with_sound_controls,
 )
@@ -1506,6 +1508,7 @@ def _sound_control(obj: ExoObject, log: CompatibilityReport) -> SoundControl | N
 
     - 音量 と 左右 は 音声再生 と同じ掛かり方で、受け持つ物の値へさらに掛かる（50 と 50 で 0.25）
     - 値と動きはグループの時刻で読む 頭のずれた音でも、動きはグループの頭から数える
+    - 積んだ 音量調整 も同じ所で掛かる モノラル化 より前に積んでも、混ぜた後に振った
     - 積んだフィルタも受け持つ音に掛かり、音量フェード はグループの両端で上がり下がりする
     - オーディオバッファ は奥のレイヤーまでの音に 音声再生 の値を掛けて鳴らし直す
       ``オーディオバッファをクリア`` を切ると、元の音に重ねて鳴る（1 と 0.5 で 1.5）
@@ -1532,7 +1535,7 @@ def _sound_control(obj: ExoObject, log: CompatibilityReport) -> SoundControl | N
             filters += _monaural(entry, points, log)
         elif entry.name == "音量調整":
             _note_dropped(entry, {"音量", "左右"}, log)
-            filters += _loudness(entry, points, log)
+            volume += _loudness(entry, points, log)
         elif entry.name == "音量フェード":
             fade = _filter(entry, points, log)
             if fade is not None:
@@ -1543,7 +1546,7 @@ def _sound_control(obj: ExoObject, log: CompatibilityReport) -> SoundControl | N
         layer=max(1, obj.layer),
         start=obj.start,
         end=obj.start + obj.duration,
-        reach=0 if buffer else _target_layers(content, log, 0),
+        reach=0 if buffer else _target_layers(content, log, unreadable=0),
         buffer=buffer,
         group_target=obj.group_target,
         filters=tuple(filters),
@@ -1721,7 +1724,7 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
             at_head = False
             continue
         if entry.name == _MONAURAL and _measured(entry):
-            effects.extend(_monaural(entry, points, log))
+            effects = before_levels(effects, _monaural(entry, points, log))
             at_head = False
             continue
         if entry.name in _SOUND_LEVELS and _measured(entry):
@@ -2728,17 +2731,22 @@ def _camera_layers(entry: ExoEntry, log: CompatibilityReport) -> int:
     return max(0, int(number))
 
 
-def _target_layers(entry: ExoEntry, log: CompatibilityReport, default: int = 1) -> int:
+def _target_layers(entry: ExoEntry, log: CompatibilityReport, *, unreadable: int = 1) -> int:
     """``対象レイヤー数`` 0 は手前のすべて（AviUtl2 で 0 のグループ制御が 2 本とも動かした）"""
-    motion = entry.motion("対象レイヤー数")
+    if REACH_KEY not in entry.params:
+        return omitted_reach(entry)
+    motion = entry.motion(REACH_KEY)
     if motion is None:
-        return max(0, entry.integer("対象レイヤー数", default))
+        if _measured(entry) and _as_number(entry.params[REACH_KEY]) is None:
+            # 入れ子を広げる側は読めない数を外す 数えないと、外の動きが届かない理由が残らない
+            log.note_missing(f"AviUtl の数として読めない値: {entry.name}の対象レイヤー数")
+        return max(0, entry.integer(REACH_KEY, unreadable))
     if motion.varies:
         log.note_missing(f"{entry.name}の対象レイヤー数が動く（最初の値で止める）")
-    # 動きの書かれた値（``2,3,直線移動,0``）は整数として読めず、``entry.integer`` だと既定の 1 へ
+    # 動きの書かれた値（``2,3,直線移動,0``）は整数として読めず、``entry.integer`` だと省略値へ
     # 落ちる 記録した「最初の値で止める」と違い、2 本目が対象から外れる
     first = motion.first
-    return max(0, int(first)) if math.isfinite(first) and abs(first) < 1e9 else default
+    return max(0, int(first)) if math.isfinite(first) and abs(first) < 1e9 else unreadable
 
 
 def _group_control(entry: ExoEntry, log: CompatibilityReport) -> GeneratedSource:
@@ -4193,6 +4201,9 @@ def _filter(
     """
     if fixed_manner is None:
         fixed_manner = aviutl_manner
+    if entry.name == "音量フェード" and _measured(entry):
+        # 行を抜いて書き出させると、両端で 0.5 秒ずつ掛かった（``none_clip_fade``）
+        entry = replace(entry, params={**_SCRIPT_DEFAULTS[entry.name], **entry.params})
     if entry.name == "アニメーション効果":
         return _animation(entry, points, log)
     if "@" in entry.name:

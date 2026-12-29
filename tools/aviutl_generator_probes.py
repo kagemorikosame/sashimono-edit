@@ -507,6 +507,44 @@ def probes(folder: Path) -> tuple[Probe, ...]:
             STILL,
         )
     )
+
+    # 項目の行が無いときの既定 1 なら赤い四角は動かず、0（手前の全部）なら赤も動く
+    def without(lines: list[str], key: str) -> list[str]:
+        return [line for line in lines if not line.startswith(f"{key}=")]
+
+    found += [
+        Probe(
+            "ogr15_no_reach",
+            (
+                [without(group(X="200.00"), "対象レイヤー数")],
+                [square(100), draw()],
+                [square(100, "ff0000"), draw(x=-300.0)],
+            ),
+            STILL,
+        ),
+        Probe(
+            "ogr16_nested_no_reach",
+            (
+                [without(group(X="200.00"), "対象レイヤー数")],
+                [group(Y="100.00", 対象レイヤー数="1")],
+                [square(100), draw()],
+                [square(100, "ff0000"), draw(x=-300.0)],
+            ),
+            STILL,
+        ),
+        Probe(
+            "oic00_no_reach",
+            (
+                [
+                    without(DEFAULTS["画像合成(オブジェクト)"], "対象レイヤー数"),
+                    draw(x=200.0, zoom=50.0),
+                ],
+                [square(200), draw()],
+                [square(100, "ff0000"), draw(x=-500.0)],
+            ),
+            STILL,
+        ),
+    ]
     found.append(Probe("ogr13_moving_depth", ([group(Z="0.00,600.00,直線移動,0")], pair), MOVING))
 
     # --- 部分フィルタの残り 動く大きさ・動くぼかし・シーンの長さを合わせる ---
