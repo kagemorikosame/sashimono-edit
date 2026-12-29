@@ -14,6 +14,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ from sashimono.cli import commands
 from sashimono.cli import host as host_module
 from sashimono.cli.commands import Context, Exit, Outcome, execute, main, refusal_for
 from sashimono.cli.host import HEADLESS_REFUSAL
-from sashimono.core.io import atomic, locks, pre_upgrade, serialize
+from sashimono.core.io import atomic, folder_pin, locks, pre_upgrade, serialize
 from sashimono.core.io.locks import hold_new
 from sashimono.core.io.recovery import project_presence_dir
 from sashimono.core.io.serialize import load_project
@@ -36,6 +37,7 @@ from sashimono.core.timebase import FrameRate
 from sashimono.engine.cache.store import CacheStore
 from sashimono.engine.decode import probe_media
 from tests.media_fixtures import make_silent_gap
+from tests.way_back import kept_or_left
 
 SOURCE = Path(sashimono.__file__).resolve().parents[1]
 
@@ -355,6 +357,100 @@ class TestNew:
         assert not copy.exists()
         assert str(copy) not in outcome.message
         assert made.read_text(encoding="utf-8") == eleven
+
+    def test_a_copy_that_stayed_is_named_beside_an_old_leftover(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """前に照らして消す途中で落ちて残った物があっても、取り消せずに元の名前へ残った今回の写しの
+        場所を断りの文に出す 壊れると、残りの場所だけを出して写しの案内を抑え、前の版で開ける写し
+        がどこにあるかが分からない（#667 の CodeRabbit の 2 回目の講評）
+        """
+        copy = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
+
+        def refused(*_args: object, **_options: object) -> None:
+            raise atomic.TargetChangedError("試験: 書く先が替わった")
+
+        def unremovable(*_args: object) -> bool:
+            # 消せない（置き場の権限など） 写しは元の名前に残る
+            raise PermissionError(13, "消せない")
+
+        monkeypatch.setattr(folder_pin.Folder, "remove_verified", unremovable)
+        shelter = made.parent / ".sashimono-5e.withdrawing"
+        shelter.mkdir()
+        (shelter / "x").write_bytes(b"kept")
+        old = time.time() - folder_pin.WITHDRAWING_STALE_SECONDS - 60
+        os.utime(shelter, (old, old))
+        arguments = json.dumps({"kind": "rain"})
+        with monkeypatch.context() as failing:
+            failing.setattr(commands, "save_project", refused)
+            outcome = cli("run", made, "add_scenery", "--args", arguments, "--overwrite")
+        assert outcome.status != "ok"
+        assert copy.exists()
+        assert str(copy) in outcome.message
+        assert str(shelter) in outcome.message
+
+    def test_places_that_are_not_known_are_told_as_unknown(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """残した場所と前の残りの場所が分からない時（親を改名され、今の場所も取れない）は、古い
+        道を書かずに名前と「場所が分からない」を書く 壊れると、相対の道をそのまま出して何も無い
+        場所に見せるか、分からない事が伝わらない（#667 の 10 回目の講評）
+        """
+
+        def refused(*_args: object, **_options: object) -> None:
+            raise atomic.TargetChangedError("試験: 書く先が替わった")
+
+        def unknown(*_args: object) -> tuple[bool, str | None]:
+            return False, ".sashimono-7a.withdrawing/x"
+
+        def unknown_leftovers(_self: folder_pin.Folder) -> list[Path]:
+            return [Path(".sashimono-7c.withdrawing")]
+
+        monkeypatch.setattr(sashimono.native, "safe_io_remove_verified", unknown)
+        monkeypatch.setattr(folder_pin.Folder, "find_leftovers", unknown_leftovers)
+        arguments = json.dumps({"kind": "rain"})
+        with monkeypatch.context() as failing:
+            failing.setattr(commands, "save_project", refused)
+            outcome = cli("run", made, "add_scenery", "--args", arguments, "--overwrite")
+        assert outcome.status != "ok"
+        assert outcome.message.count("場所が分からない") == 2
+        assert ".sashimono-7a.withdrawing" in outcome.message
+        assert ".sashimono-7c.withdrawing" in outcome.message
+        assert str(made.parent / ".sashimono-7a.withdrawing") not in outcome.message
+
+    def test_something_put_on_the_copy_name_is_not_called_the_copy(
+        self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch, blocked: bool
+    ) -> None:
+        """取り消す間に写しの名前へ別の物が置かれたら、その物を前の版で開ける写しと案内しない
+
+        Windows は照らした手で改名された写しを消し、Linux と macOS は別の物を元の名前へ戻す
+        どちらでも名前に今あるのは写しではない 壊れると、名前があるかだけで別の物を写しと言う
+        （#667 の CodeRabbit の 3 回目の講評）
+        """
+        copy = made.with_name(made.name + serialize.PRE_UPGRADE_SUFFIX)
+
+        def refused(*_args: object, **_options: object) -> None:
+            raise atomic.TargetChangedError("試験: 書く先が替わった")
+
+        def swap(stage: str) -> None:
+            if stage == "checked":
+                copy.rename(copy.with_name(copy.name + ".退けた"))
+                copy.write_text("人の物", encoding="utf-8")
+
+        monkeypatch.setattr(folder_pin, "BETWEEN_CHECK_AND_REMOVE", swap)
+        arguments = json.dumps({"kind": "rain"})
+        with monkeypatch.context() as failing:
+            failing.setattr(commands, "save_project", refused)
+            outcome = cli("run", made, "add_scenery", "--args", arguments, "--overwrite")
+        assert outcome.status != "ok"
+        # 戻せない置き場では、元の名前から外れて仮のフォルダに残り、その場所を知らせる
+        left = list(made.parent.glob(".sashimono-*.withdrawing/x"))
+        place = kept_or_left(
+            copy, left, lambda found: found.read_text(encoding="utf-8") == "人の物", blocked=blocked
+        )
+        if place is not None:
+            assert str(place) in outcome.message
+        assert "前の版で開ける写しは" not in outcome.message
 
     def test_the_copy_is_placed_only_in_the_approved_folder(
         self, cli: Run, made: Path, monkeypatch: pytest.MonkeyPatch

@@ -364,6 +364,8 @@ class TestAFailedWriteLeavesTheOldFile:
         assert target.read_text(encoding="utf-8") == "2"
         [kept] = expect.kept
         assert kept.parent == tmp_path and kept.read_text(encoding="utf-8") == "1"
+        # 残した前のファイルの名前の形（``.before-``）で残す 形が違うと世代の片付けに拾われない
+        assert kept.name.startswith(f"{target.stem}.before-")
 
     def test_the_folder_is_synced_for_real(self, tmp_path: Path) -> None:
         # 本物の OS の呼び出しが通る（Linux と macOS は fsync Windows は何もしない）

@@ -192,7 +192,7 @@ from sashimono.core.io.atomic import (
     find_aside,
     write_atomic_bytes,
 )
-from sashimono.core.io.folder_pin import folder_of, verify_pinned
+from sashimono.core.io.folder_pin import folder_of, in_shelter, place_text, verify_pinned
 from sashimono.core.io.library import Library
 from sashimono.core.io.media_memory import MediaMemory, fingerprint, with_remembered
 from sashimono.core.io.pre_upgrade import (
@@ -503,17 +503,28 @@ def _probe_or_none(path: Path) -> MediaItem | None:
         return None
 
 
-def _removal_note(head: str, done: list[TrimItem], failed: list[TrimItem]) -> str:
+def _removal_note(
+    head: str, done: list[TrimItem], failed: list[TrimItem], left: list[Path] | None = None
+) -> str:
     """片付けの知らせ 消せた物と、消せなかった物の数 どちらも無ければ空
 
     消せなかった物があっても、消せた物を必ず書く 消せた物を書かずに失敗だけを伝えると、
-    本人は何も消えていないと思う
+    本人は何も消えていないと思う 照らした後に替わって元の名前へ戻せずに仮のフォルダへ残した
+    物（``left``）は場所まで書く 書かないと、元の名前から消えた物を本人が探せない
+    （#667 の CodeRabbit の指摘）
     """
     parts = []
     if done:
         parts.append(f"{head}: " + describe_trim(done).replace("\n", " "))
     if failed:
         parts.append(tr("{count} 件は消せなかったので残した", count=len(failed)))
+    if left:
+        parts.append(
+            tr(
+                "照らした後に替わって元の名前へ戻せなかった物を {places} に残した",
+                places="、".join(place_text(path) for path in left),
+            )
+        )
     return tr(" ／ ").join(parts)
 
 
@@ -702,6 +713,9 @@ class MainWindow(QMainWindow):
         #: AI が書いた場所と、置き換える前のファイルを残した場所（#327） 作品を開き直した後も
         #: 書き出しの様子や保存の知らせに残るので、:meth:`remembered_names` から返して伏せる
         self._ai_written: set[str] = set()
+        # 知らせに出した、照らして消す途中で残した場所（:meth:`_noted`） 知らせは AI への結果にも
+        # 入る 覚えずに渡すと、伏せる所が空白の入ったユーザー名の途中で止まり、残りが漏れる
+        self._noted_places: set[str] = set()
         if path is not None and not self._claim(path):
             # 別の窓で開いていて、開くのをやめると選ばれた 中身だけ見せて保存先を
             # 持たないと、錠を持たないまま同じファイルへ保存できてしまう 空で始める
@@ -1805,8 +1819,10 @@ class MainWindow(QMainWindow):
             # 中身が変わり、見せていない物まで消える 見せた数と消える数をそろえる
             # 上限に収まりきらない分は、次の上書き保存のときの片付け（消した物を知らせる）に任せる
             failed: list[TrimItem] = []
-            done = discard_items(approved_trim, failed=failed)
-            note = _removal_note(tr("確かめた物を片付けた"), done, failed)
+            left: list[Path] = []
+            done = discard_items(approved_trim, failed=failed, left=left)
+            self._noted(left)
+            note = _removal_note(tr("確かめた物を片付けた"), done, failed, left)
             if note:
                 self.statusBar().showMessage(note, 15000)
 
@@ -3925,14 +3941,43 @@ class MainWindow(QMainWindow):
                 # 親フォルダは作らない 確かめて押さえた既存のフォルダにだけ書く
                 save_project(self._document.project, path, expect=approved, make_parents=False)
             except OSError as exc:
+                left: list[Path] = []
+                leftovers: list[Path] = []
+                # 取り消した写しの名前と、照らすと写しと違う物があった名前は、そこに今ある物を
+                # 写しとして案内しない（#667 の 3 回目の講評）
+                occupied: list[Path] = []
+                gone: list[Path] = []
+                failures: list[tuple[Path, str]] = []
                 if isinstance(exc, TargetChangedError):
                     # 許した後に書く先やフォルダが替わって断った 新しく作った写しを残すと、
                     # 替わった後の書く先の隣に前の版の中身が残る（#652 の CodeRabbit の講評）
-                    withdraw_copies(made)
+                    # 前に落ちて残った物は今回の写しと分けて受け取る 混ぜると、今回の写しを
+                    # 消せずに元の名前へ残した時も写しの案内が消える（2 回目の講評）
+                    gone = withdraw_copies(made, left, leftovers, occupied, failures)
                 # 保存は断られても、前の版で開ける写しは置いた 黙ると、人は写しがどこにあるかを
                 # 知らない（PR #638 の CodeRabbit の指摘） 知らせるのは今ある物だけ 写しが
                 # 無くなっていれば、残した前の作品（同じ中身）の場所を知らせる
-                if copy is not None and _exists_in(copy):
+                # 取り消す間に名前が替わって戻せなかった物は、残した場所を知らせ、元の名前の物を
+                # 写しとして案内しない（#667 の CodeRabbit の指摘）
+                if left:
+                    _add_to_message(
+                        exc,
+                        tr(
+                            "（前の版で開ける写しを取り消す間に名前が別の物へ替わり、"
+                            "元の名前へ戻せなかった物を {place} に残した）",
+                            place=self._noted(left),
+                        ),
+                    )
+                elif copy is not None and copy in occupied:
+                    _add_to_message(
+                        exc,
+                        tr(
+                            "（前の版で開ける写しの名前 {name} には取り消す間に別の物が"
+                            "置かれたので、写しではない）",
+                            name=copy.name,
+                        ),
+                    )
+                elif copy is not None and copy not in gone and _exists_in(copy):
                     _add_to_message(
                         exc, tr("（前の版で開ける写しは {name} にある）", name=copy.name)
                     )
@@ -3942,6 +3987,20 @@ class MainWindow(QMainWindow):
                         tr(
                             "（置き換える前の作品は {name} として残した）",
                             name=approved.kept[-1].name,
+                        ),
+                    )
+                for path, why in failures:
+                    # 取り消せなかった訳を添える 何を直せば取り消せるのかが分かる（4 回目の講評）
+                    _add_to_message(
+                        exc,
+                        tr("（写し {name} を取り消せなかった: {why}）", name=path.name, why=why),
+                    )
+                if leftovers:
+                    _add_to_message(
+                        exc,
+                        tr(
+                            "（前に取り消す途中で残った物が {place} にある）",
+                            place=self._noted(leftovers),
                         ),
                     )
                 raise
@@ -4310,6 +4369,15 @@ class MainWindow(QMainWindow):
         note = ""
         if stuck:
             note += tr("（古いバックアップ {count} 本は消せなかったので残した）", count=len(stuck))
+            # 照らして消す途中で残った物（仮のフォルダ）は、本数だけでは見つけられない 場所を
+            # 添える 容量の上限を切っていても、この知らせは世代の入れ替えのたびに出る
+            # （#667 の CodeRabbit の 2 回目の講評）
+            shelters = [path for path in stuck if in_shelter(path)]
+            if shelters:
+                note += tr(
+                    "（照らして消す途中で残った物を {places} に残した）",
+                    places=self._noted(shelters),
+                )
         if private:
             return note
         # 控えを足したぶん上限を超えうる 超えたら古い物から片付けて、何を消したかを添える
@@ -4742,17 +4810,23 @@ class MainWindow(QMainWindow):
             return ""
         items: list[TrimItem] = []
         failed: list[TrimItem] = []
+        left: list[Path] = []
         for root in state_roots(self._preferences):
             # 1 件消せなくても trim_state は続けて、消せた物を返す ここで包むのは、
             # 置き場そのものを読めない（消す前に止まり、何も消していない）ときだけ
             with contextlib.suppress(OSError):
                 items.extend(
                     trim_state(
-                        limit_mb * 1024 * 1024, root, failed=failed, spare=self._first_offered
+                        limit_mb * 1024 * 1024,
+                        root,
+                        failed=failed,
+                        spare=self._first_offered,
+                        left=left,
                     )
                 )
+        self._noted(left)
         return _removal_note(
-            tr("容量の上限 {limit}MB を超えたので片付けた", limit=limit_mb), items, failed
+            tr("容量の上限 {limit}MB を超えたので片付けた", limit=limit_mb), items, failed, left
         )
 
     def warn_on_start(self, text: str) -> None:
@@ -6766,6 +6840,15 @@ class MainWindow(QMainWindow):
         folder = self._preferences.export_folder
         return Path(folder) if folder else None
 
+    def _noted(self, paths: list[Path]) -> str:
+        """知らせに出す場所を並べ、AI へ渡す時に伏せるよう全体を覚える（:meth:`remembered_names`）
+
+        画面には本当の場所を出す 覚えないと、AI へは場所の形で見分けて伏せる所に任され、空白の
+        入ったユーザー名（``C:\\Users\\Review User\\...``）では空白の前までしか伏せられない
+        """
+        self._noted_places.update(str(path) for path in paths)
+        return "、".join(place_text(path) for path in paths)
+
     def remembered_names(self) -> tuple[str, ...]:
         """アプリが作品の外で覚えている名前と場所（#342 :class:`EditorHost` を参照）
 
@@ -6773,6 +6856,7 @@ class MainWindow(QMainWindow):
         前に開いていた作品の場所、設定に入った置き場（退避・バックアップと書き出しのフォルダ）
         """
         names = set(self._subtitles.remembered_names()) | self._left_paths | self._ai_written
+        names |= self._noted_places
         names.update(self._assistant_export.remembered_names())
         # パッケージの書き出し先と開いたパッケージ（#423） 様子（package_status）に残る
         names.update(self._package.remembered_names())

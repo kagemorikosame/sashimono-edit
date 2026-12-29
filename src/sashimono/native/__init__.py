@@ -15,7 +15,7 @@ crate は ``native/`` にあり、``tools/build_native.py`` が組んでここ�
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
@@ -56,6 +56,7 @@ __all__ = [
     "safe_io_lock_create",
     "safe_io_lock_held",
     "safe_io_lock_release",
+    "safe_io_look_inside",
     "safe_io_narrow_shelter",
     "safe_io_open_folder",
     "safe_io_open_read",
@@ -64,6 +65,7 @@ __all__ = [
     "safe_io_readable_by_others",
     "safe_io_remove_empty_folder",
     "safe_io_remove_shelter",
+    "safe_io_remove_verified",
     "safe_io_rename",
     "safe_io_set_stat",
     "safe_io_stat",
@@ -473,6 +475,25 @@ def safe_io_unlink(handle: int, folder: str, name: str) -> None:
     _ext.safe_io_unlink(handle, folder, name)
 
 
+def safe_io_remove_verified(
+    handle: int,
+    folder: str,
+    name: str,
+    expected: tuple[int, int, int, int],
+    between: Callable[[str], object] | None = None,
+) -> tuple[bool, str | None]:
+    """フォルダの中の普通のファイル ``name`` を、印（``NameStatus.mark``）が ``expected`` の
+    時だけ消す
+
+    返すのは（消したか, 仮のフォルダに残した場所） 照らした後に替わった物を元の名前へ戻せない
+    時（Linux と macOS）だけ、残した場所（フォルダの中の道筋）を返す ``between`` は試験が照らした
+    後に名前を替える競りを作る口
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_remove_verified(handle, folder, name, expected, between)
+
+
 def safe_io_stat(handle: int, folder: str, name: str) -> tuple[int, int, int, int, bool, bool, int]:
     """フォルダの中の名前の身元 リンクは辿らない
 
@@ -488,6 +509,16 @@ def safe_io_list(handle: int, folder: str) -> list[str]:
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_list(handle, folder)
+
+
+def safe_io_look_inside(handle: int, folder: str, name: str) -> tuple[bool, str | None]:
+    """持っているフォルダの中のフォルダ ``name`` を、その手から開いて見る
+
+    返すのは（中に物があるか, 今の場所 分からなければ None）
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_look_inside(handle, folder, name)
 
 
 def safe_io_open_read(handle: int, folder: str, name: str) -> int:

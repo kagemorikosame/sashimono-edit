@@ -52,6 +52,7 @@ from sashimono.core.io.atomic import (
 from sashimono.core.io.folder_pin import (
     Folder,
     FolderSwappedError,
+    LeftInShelterError,
     NameStatus,
     Placed,
     folder_of,
@@ -1522,6 +1523,10 @@ def trim_backups(
     棚を替えられたとき、今回の控えが無い棚の古い世代を消す（#652 の CodeRabbit の講評）
     照らすのも並べるのも消すのも、1 度開いた棚の手から行う 照らした後に名前で並べて消すと、
     その間に棚を替えられたとき、照らしていない棚の世代を消す（#652 の CodeRabbit の講評）
+    消すのは並べた時に見た物（印）だけ 名前で消すと、並べた後に同じ名前へ替えられた別の物
+    （人の物や新しい控え）を消す
+    （#662 :meth:`~sashimono.core.io.folder_pin.Folder.remove_verified`）
+    替わっていた物は消さずに ``failed`` へ足す（世代が詰まっていない事を呼ぶ側が知らせる）
     """
     if isinstance(shelf, BackupShelf):
         folder = shelf.path
@@ -1534,27 +1539,38 @@ def trim_backups(
                 return
             # 旧い拡張子の控えも世代に数える 数えないと、改名前の控えはいつまでも消えずに残り、
             # 20 本に保つ約束が崩れる 名前は時刻から始まるので、拡張子が混ざっても古い順に並ぶ
-            # 中身の無い控え（壊れて残った物）は数えない（:func:`_held_generations`）
-            generations = _held_generations(held)
+            # 中身の無い控え（壊れて残った物）は数えない（:func:`_held_entries`）
+            # 消す時に同じ物かを照らすため、並べた時の印も持つ
+            generations = _held_entries(held)
+            # 前に照らして消す途中で落ちて残った物は、消せなかった物として場所を知らせる（#667）
+            stranded = held.find_leftovers()
+            if failed is not None:
+                failed.extend(stranded)
             if private:
-                generations = [name for name in generations if _owner_only(held, name)]
+                generations = [entry for entry in generations if _owner_only(held, entry[0])]
         except OSError:
             # 棚が無い・開けない・並べられない 消す物は分からないので何もしない
             return
         doomed = generations[: max(0, len(generations) - keep)]
         if most is not None:
             doomed = doomed[:most]
-        for old in doomed:
+        for old, found in doomed:
             # 入れ替えで古い 1 本を消せなくても、新しい控えは書けている 上げると保存の知らせが
             # 「バックアップは作れなかった」になり、作れた控えが無いことにされる
             # 消せなかった物は ``failed`` へ足し、呼ぶ側が保存の知らせに添える（黙らない）
+            # 元の名前へ戻せずに仮のフォルダへ残した物は、残した場所を知らせる
             try:
-                held.unlink(old)
+                removed = held.remove_verified(old, found.mark())
             except FileNotFoundError:
                 continue
-            except OSError:
+            except LeftInShelterError as exc:
                 if failed is not None:
-                    failed.append(folder / old)
+                    failed.append(Path(exc.filename))
+                continue
+            except OSError:
+                removed = False
+            if not removed and failed is not None:
+                failed.append(folder / old)
 
 
 def _owner_only(held: Folder, name: str) -> bool:
@@ -1753,15 +1769,27 @@ def backups_over(keep: int, root: Path | None = None) -> int:
 
 
 def discard_items(
-    items: Iterable[TrimItem], *, failed: list[TrimItem] | None = None
+    items: Iterable[TrimItem],
+    *,
+    failed: list[TrimItem] | None = None,
+    left: list[Path] | None = None,
 ) -> list[TrimItem]:
     """確かめた物を消す 消せた物を返す 消せなかった物（置き場が書けない）は飛ばして続け、
     ``failed`` へ足す 途中で上げると、それまでに消した物が知らされない
+
+    照らした後に替わった物を元の名前へ戻せずに仮のフォルダへ残した時は、先頭（中身）でも
+    付いているファイルでも、残した場所を ``left`` へ足す（:func:`_remove_counted`） 呼ぶ側が
+    知らせる 黙ると、元の名前から消えた物の場所が記録にしか残らない（#667 の CodeRabbit の指摘）
 
     同じファイルが 2 つの一覧（世代数と容量）に入っていても 1 度だけ数える
     """
     done: list[TrimItem] = []
     seen: set[str] = set()
+    # 同じフォルダの物は、片付けのたびに同じ残りを見つける 1 度だけ知らせる
+    stranded: list[Path] = []
+    # 残った仮のフォルダを探すのは 1 回の片付けで棚ごとに 1 度 項目ごとに探すと、同じ棚の
+    # 一覧を項目の数だけ並べ直し、片付けが項目の数の 2 乗で重くなる（#667 の 2 回目の講評）
+    swept: set[tuple[int, int]] = set()
     for item in items:
         keys = [_root_key(path) for path in item.paths]
         if all(key in seen for key in keys):
@@ -1771,16 +1799,22 @@ def discard_items(
             if item.folder is None:
                 _remove_files(item.paths)
             else:
-                _remove_counted(item)
-        except OSError:
+                _remove_counted(item, stranded, swept)
+        except OSError as exc:
+            if isinstance(exc, LeftInShelterError):
+                stranded.append(Path(exc.filename))
             if failed is not None:
                 failed.append(item)
             continue
         done.append(item)
+    if left is not None:
+        left.extend(dict.fromkeys(stranded))
     return done
 
 
-def _remove_counted(item: TrimItem) -> None:
+def _remove_counted(
+    item: TrimItem, stranded: list[Path], swept: set[tuple[int, int]] | None = None
+) -> None:
     """数えた時の身元を持つ ``item`` を、数えた時のフォルダの手から消す
 
     フォルダを開いて数えた時と同じ身元かを照らし、違えば何も消さずに ``OSError``（消せなかった
@@ -1790,31 +1824,36 @@ def _remove_counted(item: TrimItem) -> None:
     講評 世代の入れ替え :func:`trim_backups` と同じ形） 先頭（中身）は消せなければ ``OSError``
     ほかは消せる分だけ消す（:func:`_remove_files` と同じ）
     Windows は消し終えるまでフォルダと上のフォルダの改名を断る手で開く
+    照らすのと消すのは 1 つの手で行う 照らしてから名前で消すと、その間に同じ名前へ替えられた
+    別の物を消す（#662 :meth:`~sashimono.core.io.folder_pin.Folder.remove_verified`）
+    先頭の後のファイルで、替わった物を元の名前へ戻せずに仮のフォルダへ残した時は、その場所を
+    ``stranded`` へ足す（先頭なら :class:`LeftInShelterError` のまま上げる 場所は ``filename``）
+    前に照らして消す途中で落ちて残った仮のフォルダ（:meth:`Folder.find_leftovers`）の場所も
+    消す前に足す（先頭で上げても失わない） ``swept`` に身元がある棚は探し終えたので探さない
+    探した棚の身元をそこへ足す（:func:`discard_items` が 1 回の片付けで持ち回る）
     """
     parent = item.paths[0].parent
     with folder_of(parent, steady=True) as held:
         if held.identity() != item.folder:
             raise FolderSwappedError(f"数えた後にフォルダが替わったので消しません: {parent}")
+        # 前に照らして消す途中で落ちて残った物があれば、その場所も知らせる（#667）
+        if swept is None or item.folder not in swept:
+            stranded.extend(held.find_leftovers())
+            if swept is not None and item.folder is not None:
+                swept.add(item.folder)
         for index, (path, mark) in enumerate(zip(item.paths, item.marks, strict=True)):
             try:
-                found = held.stat(path.name)
+                removed = held.remove_verified(path.name, mark)
             except FileNotFoundError:
                 continue
-            except OSError:
+            except OSError as exc:
                 if index == 0:
                     raise
+                if isinstance(exc, LeftInShelterError):
+                    stranded.append(Path(exc.filename))
                 continue
-            if found.mark() != mark:
-                if index == 0:
-                    raise OSError(f"数えた後に別の物へ替わったので消しません: {path}")
-                continue
-            try:
-                held.unlink(path.name)
-            except FileNotFoundError:
-                continue
-            except OSError:
-                if index == 0:
-                    raise
+            if not removed and index == 0:
+                raise OSError(f"数えた後に別の物へ替わったので消しません: {path}")
 
 
 def _trim_item(label: str, counted: Sequence[_Counted], stamp: float | None = None) -> TrimItem:
@@ -1922,6 +1961,7 @@ def trim_state(
     allowed: Iterable[Path] | None = None,
     failed: list[TrimItem] | None = None,
     spare: Iterable[Path] = (),
+    left: list[Path] | None = None,
 ) -> list[TrimItem]:
     """容量を ``limit`` バイトに収めるよう古い物から片付ける 片付けた物を返す
 
@@ -1930,12 +1970,13 @@ def trim_state(
     何を消すかの決まりは :func:`plan_trim` ``allowed`` を渡すと、その中にある物だけを消す
     本人に見せて確かめた一覧を渡す 確かめた後に置き場の中身が変わっても（退避を移した、
     など）、確かめに出していない物は消さない 消せなかった物は飛ばして ``failed`` へ足す
+    仮のフォルダに残した物の場所は ``left`` へ足す（:func:`discard_items`）
     """
     items = plan_trim(limit, root, spare=spare)
     if allowed is not None:
         approved = {_root_key(path) for path in allowed}
         items = [item for item in items if all(_root_key(path) in approved for path in item.paths)]
-    return discard_items(items, failed=failed)
+    return discard_items(items, failed=failed, left=left)
 
 
 def _owned_files(base: Path) -> list[_Counted]:

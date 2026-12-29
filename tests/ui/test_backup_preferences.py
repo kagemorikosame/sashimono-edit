@@ -610,6 +610,59 @@ class TestTheBackups:
         finally:
             created.close()
 
+    def test_a_named_leftover_is_hidden_whole_from_the_assistant(
+        self, window: MainWindow, tmp_path: Path
+    ) -> None:
+        # 壊れると、知らせに出した残りの場所が伏せ字の表に無く、AI へ渡す時に場所の形で
+        # 見分けて伏せる所が空白の入ったユーザー名の途中で止まり、名前の残りが漏れる
+        # （#667 の CodeRabbit の 6 回目の講評） 画面には本当の場所を出す
+        # 置き場の設定に無い所（作品の隣の写しなど）の残りで見る 設定の置き場は前から伏せる
+        from sashimono.ai.outbound import file_secrets, redact, secret_pairs
+
+        shelf = tmp_path / "Users" / "Review User" / "作品の隣"
+        left = shelf / ".sashimono-5e.withdrawing"
+        shown = window._backups_settled([left], private=True)
+        assert str(left) in shown
+        table = file_secrets(
+            window.document.project,
+            project_path=None,
+            export_folder=None,
+            remembered=window.remembered_names(),
+        )
+        sent = redact(shown, secret_pairs(table))
+        assert "Review" not in sent and "User" not in sent
+
+    def test_a_leftover_from_a_checked_removal_is_named_when_generations_turn(
+        self, qt_application: QApplication, tmp_path: Path
+    ) -> None:
+        # 壊れると、世代の入れ替えで見つけた照らして消す途中の残り（中身のある仮のフォルダ）を
+        # 本数でしか知らせず、どこにあるかが分からない 容量の上限を切っていても出す
+        # （#667 の CodeRabbit の 2 回目の講評）
+        import time
+
+        from sashimono.core.io import folder_pin
+
+        del qt_application
+        root = tmp_path / "退避" / STATE_SUBFOLDER
+        created = _window(Preferences(state_folder=_setting(root), backup_generations=2))
+        assert created._preferences.state_limit_mb == 0
+        try:
+            created._path = tmp_path / "本編.sme"
+            for number in range(3):
+                created.execute(RenameProject(f"{number} 回目"))
+                assert created.save_project()
+            shelter = backup_folder(created._path, root) / ".sashimono-5e.withdrawing"
+            shelter.mkdir()
+            (shelter / "x").write_bytes(b"kept")
+            old = time.time() - folder_pin.WITHDRAWING_STALE_SECONDS - 60
+            os.utime(shelter, (old, old))
+            created.execute(RenameProject("残りのある回"))
+            assert created.save_project()
+            assert str(shelter) in created.statusBar().currentMessage()
+            assert (shelter / "x").read_bytes() == b"kept"
+        finally:
+            created.close()
+
     def test_a_save_not_synced_without_backups_keeps_the_previous_project(
         self, qt_application: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -635,6 +688,8 @@ class TestTheBackups:
             others = [path for path in tmp_path.iterdir() if path != created._path]
             kept = [path for path in others if path.is_file() and path.read_bytes() == before]
             assert len(kept) == 1
+            # 残した前のファイルの名前の形（``.before-``）で残す 形が違うと世代の片付けに拾われない
+            assert kept[0].name.startswith(f"{created._path.stem}.before-")
             assert kept[0].name in created.statusBar().currentMessage()
         finally:
             created.close()

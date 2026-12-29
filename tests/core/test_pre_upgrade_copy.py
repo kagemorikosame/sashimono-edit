@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -21,7 +22,7 @@ from typing import Any, BinaryIO
 import pytest
 
 from sashimono import native
-from sashimono.core.io import atomic, pre_upgrade, serialize
+from sashimono.core.io import atomic, folder_pin, pre_upgrade, serialize
 from sashimono.core.io.atomic import (
     CopiedOut,
     TargetChangedError,
@@ -29,7 +30,12 @@ from sashimono.core.io.atomic import (
     expect_now,
 )
 from sashimono.core.io.folder_pin import pin_folder
-from sashimono.core.io.pre_upgrade import keep_pre_upgrade_of_approved, snapshot_of
+from sashimono.core.io.pre_upgrade import (
+    PlacedCopy,
+    keep_pre_upgrade_of_approved,
+    snapshot_of,
+    withdraw_copies,
+)
 from sashimono.core.io.serialize import (
     FORMAT_VERSION,
     NEWEST_FORMAT_VERSION,
@@ -41,6 +47,7 @@ from sashimono.core.io.serialize import (
     save_project,
 )
 from sashimono.core.model import Clip, Project, Track, TrackKind
+from tests.way_back import kept_or_left
 
 
 def _written(path: Path, version: int) -> str:
@@ -2215,3 +2222,218 @@ class TestTheCopyOfAnApprovedSave:
             save_project(Project.create(), link, expect=expect, make_parents=False)
         assert not link.is_symlink()
         assert real.read_text(encoding="utf-8")
+
+
+def _set_created(path: Path, nanoseconds: int) -> None:
+    """Windows のファイルの作った時刻を ``nanoseconds``（1970 年から）へ替える
+
+    Python からは作った時刻を替えられない トンネリングの試験で、前の物と後の物の時刻の差を
+    確実に作るのに使う
+    """
+    if sys.platform != "win32":
+        raise NotImplementedError("作った時刻を替えるのは Windows だけ")
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.SetFileTime.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    # FILE_WRITE_ATTRIBUTES で開く 共有は読む・書く・消すのすべて OPEN_EXISTING
+    handle = kernel32.CreateFileW(str(path), 0x100, 0x7, None, 3, 0, None)
+    if handle in (None, wintypes.HANDLE(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        ticks = nanoseconds // 100 + 116_444_736_000_000_000
+        created = wintypes.FILETIME(ticks & 0xFFFFFFFF, ticks >> 32)
+        if not kernel32.SetFileTime(handle, ctypes.byref(created), None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+class TestWithdrawingCopies:
+    """本体の確かめで断った時の写しの取り消しは、照らした物だけを消す（#662）
+
+    照らしてから名前で消すと、その間に同じ名前へ替えられた人の写しを消す 置いた写しの印を
+    置いた後に名前で引き直すと、その間に替えられた人の写しの印を覚えて、取り消しで消す
+    """
+
+    def _placed(self, tmp_path: Path) -> tuple[Path, list[PlacedCopy]]:
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        made: list[PlacedCopy] = []
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path), made=made)
+        assert placed is not None and [entry.path for entry in made] == [placed]
+        return placed, made
+
+    def test_a_withdrawn_copy_goes(self, tmp_path: Path) -> None:
+        # 壊れると、照らして消す所へ移した後に、作ったままの写しまで取り消せなくなる
+        placed, made = self._placed(tmp_path)
+        assert withdraw_copies(made) == [placed]
+        assert not placed.exists()
+        assert sorted(path.name for path in tmp_path.iterdir()) == ["作品.sme"]
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="トンネリングは Windows の NTFS だけ")
+    def test_a_copy_placed_on_a_name_just_freed_is_withdrawn(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、Windows で消したばかりの名前（15 秒以内）へ写しを置いた時、NTFS のトンネリングで
+        # 作った時刻が前の物の値へ替わり、置く前の手から取った印と合わず、自分の写しを残す
+        # （#667 の CodeRabbit の指摘） 置いた後の物の印を覚える
+        # 前の物の作った時刻を遠い昔へ替えておき、置く前と後で時刻が必ず違う形を作る 時刻が
+        # たまたま近いと、置く前の印を覚える作りでも通り、試験が何も確かめない（2 回目の講評）
+        path = tmp_path / "作品.sme"
+        _written(path, FORMAT_VERSION - 1)
+        freed = path.with_name(path.name + PRE_UPGRADE_SUFFIX)
+        freed.write_text("前の写し", encoding="utf-8")
+        long_ago = 946_684_800 * 1_000_000_000  # 2000-01-01
+        _set_created(freed, long_ago)
+        # 印の時刻（:func:`folder_pin.mark_of` の 4 つ目）は Windows では作った時刻
+        assert folder_pin.mark_of(freed.stat())[3] == long_ago
+        freed.unlink()
+        before: list[int] = []
+        placed_status = atomic._placed_status
+
+        def watch(target: Path, written: os.stat_result) -> os.stat_result:
+            # 置く前の手から取った作った時刻を控える
+            before.append(folder_pin.mark_of(written)[3])
+            return placed_status(target, written)
+
+        monkeypatch.setattr(atomic, "_placed_status", watch)
+        made: list[PlacedCopy] = []
+        with pin_folder(tmp_path.resolve()):
+            placed = keep_pre_upgrade_of_approved(path, expect_now(path), made=made)
+        assert placed == freed
+        if folder_pin.mark_of(placed.stat())[3] != long_ago:
+            # トンネリングが無い所（ReFS やトンネリングを切った NTFS）では、確かめたい形が作れない
+            pytest.skip("この置き場では消した名前の作った時刻を受け継がない（トンネリングが無い）")
+        # トンネリングが起きた（置いた物は前の物の作った時刻を受け継ぎ、置く前の値と違う）
+        assert before and before[0] != long_ago
+        assert withdraw_copies(made) == [placed]
+        assert not placed.exists()
+
+    def test_a_copy_swapped_after_the_check_is_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: bool
+    ) -> None:
+        # 壊れると、照らした後に同じ名前へ替えられた人の写しを取り消しで消す 戻せない置き場
+        # では、残した場所を断りの文へ渡さない
+        placed, made = self._placed(tmp_path)
+        moved = placed.with_name(placed.name + ".退けた")
+        stages: list[str] = []
+
+        def swap(stage: str) -> None:
+            # Linux と macOS が移す前にもう 1 度見る段（rechecking）は数えない
+            if stage != "rechecking":
+                stages.append(stage)
+            if stage == "checked":
+                placed.rename(moved)
+                placed.write_text("人の写し", encoding="utf-8")
+
+        monkeypatch.setattr(folder_pin, "BETWEEN_CHECK_AND_REMOVE", swap)
+        left: list[Path] = []
+        gone = withdraw_copies(made, left)
+        assert stages[0] == "checked"
+        if sys.platform == "win32":
+            # 照らした手で消すので、消えたのは退けた元の写し
+            assert placed.read_text(encoding="utf-8") == "人の写し"
+            assert gone == [placed] and not moved.exists() and left == []
+        else:
+            # 移して照らし、違ったので戻した（戻せなければ残して場所を渡した） 何も消していない
+            kept_or_left(
+                placed,
+                left,
+                lambda found: found.read_text(encoding="utf-8") == "人の写し",
+                blocked=blocked,
+            )
+            assert gone == [] and moved.exists()
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows は移さずに開いた手で消す")
+    def test_a_swapped_copy_left_in_the_shelter_is_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、取り消す間に替わった物を元の名前へ戻せずに仮のフォルダへ残した時、その場所を
+        # 断りの文へ渡せず、元の名前の別の物を写しとして案内する（#667 の CodeRabbit の指摘）
+        placed, made = self._placed(tmp_path)
+
+        def swap(stage: str) -> None:
+            if stage == "checked":
+                placed.rename(placed.with_name(placed.name + ".退けた"))
+                placed.write_text("人の写し", encoding="utf-8")
+            elif stage == "sheltered":
+                placed.write_text("後から置いた物", encoding="utf-8")
+
+        monkeypatch.setattr(folder_pin, "BETWEEN_CHECK_AND_REMOVE", swap)
+        left: list[Path] = []
+        assert withdraw_copies(made, left) == []
+        [place] = left
+        assert place.read_text(encoding="utf-8") == "人の写し"
+        assert placed.read_text(encoding="utf-8") == "後から置いた物"
+
+    def test_a_leftover_shelter_beside_the_copy_is_reported(self, tmp_path: Path) -> None:
+        # 壊れると、前に照らして消す途中で落ちて残った物（元の名前から消えた物）の場所を、
+        # 取り消しの断りの文へ渡さない（#667）
+        placed, made = self._placed(tmp_path)
+        shelter = tmp_path / ".sashimono-5e.withdrawing"
+        shelter.mkdir()
+        (shelter / "x").write_text("前の写し", encoding="utf-8")
+        old = time.time() - folder_pin.WITHDRAWING_STALE_SECONDS - 60
+        os.utime(shelter, (old, old))
+        left: list[Path] = []
+        leftovers: list[Path] = []
+        assert withdraw_copies(made, left, leftovers) == [placed]
+        assert left == [] and leftovers == [shelter]
+        assert (shelter / "x").read_text(encoding="utf-8") == "前の写し"
+
+    def test_a_leftover_shelter_does_not_hide_a_copy_that_stayed(self, tmp_path: Path) -> None:
+        # 壊れると、前に落ちて残った物があるだけで、今回の写しを消せずに元の名前へ残した時も
+        # 呼ぶ側が写しの案内を抑え、今ある写しの場所を知らせない（#667 の 2 回目の講評）
+        placed, made = self._placed(tmp_path)
+        # 中身を替えて印と合わなくする 今回の写しは消されずに元の名前に残る
+        placed.write_bytes(placed.read_bytes() + b"+")
+        shelter = tmp_path / ".sashimono-6f.withdrawing"
+        shelter.mkdir()
+        (shelter / "x").write_text("前の写し", encoding="utf-8")
+        old = time.time() - folder_pin.WITHDRAWING_STALE_SECONDS - 60
+        os.utime(shelter, (old, old))
+        left: list[Path] = []
+        leftovers: list[Path] = []
+        occupied: list[Path] = []
+        assert withdraw_copies(made, left, leftovers, occupied) == []
+        assert placed.exists()
+        assert left == [] and leftovers == [shelter]
+        # 照らすと違ったので、呼ぶ側は名前の物を写しとして案内しない（3 回目の講評）
+        assert occupied == [placed]
+
+    def test_a_copy_swapped_right_after_placing_is_not_remembered(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、置いた後に名前で印を取り直すので、その間に替えられた人の写しの印を覚え、
+        # 取り消しで人の写しを消す 印は書いた手から取る
+        plain = pre_upgrade._place_new_copy
+
+        def then_swapped(*args: Any) -> tuple[Path, os.stat_result]:
+            placed, written = plain(*args)
+            placed.rename(placed.with_name(placed.name + ".退けた"))
+            placed.write_text("人の写し", encoding="utf-8")
+            return placed, written
+
+        monkeypatch.setattr(pre_upgrade, "_place_new_copy", then_swapped)
+        placed, made = self._placed(tmp_path)
+        assert withdraw_copies(made) == []
+        assert placed.read_text(encoding="utf-8") == "人の写し"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import gc
+import os
 import shutil
 import sys
 from collections.abc import Callable, Iterator
@@ -40,6 +41,7 @@ from sashimono.ui import system_clipboard
 from tests.fake_clipboard import FakeClipboard
 from tests.media_fixtures import SampleMedia, ffmpeg_available, make_sample
 from tests.offscreen_windows import hide_windows
+from tests.way_back import EVERYWHERE, block_putting_back
 
 if TYPE_CHECKING:
     from tests.ai.conftest import FakeHost
@@ -213,6 +215,26 @@ def isolated_user_folders(
     base = tmp_path_factory.mktemp("user")
     monkeypatch.setenv("APPDATA", str(base / "roaming"))
     monkeypatch.setenv("LOCALAPPDATA", str(base / "local"))
+
+
+@pytest.fixture(params=[False, True], ids=["戻せる置き場", "戻せない置き場"])
+def blocked(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> bool:
+    """照らして消す所が、替わった物を元の名前へ戻せない置き場か（``tests/way_back.py``）
+
+    戻る事を前提にした試験を、戻せる置き場と戻せない置き場の両方で走らせる 戻せない置き場は
+    Linux と macOS だけ（Windows は飛ばす）
+    """
+    if request.param:
+        block_putting_back(monkeypatch)
+    everywhere = bool(os.environ.get(EVERYWHERE)) and sys.platform != "win32"
+    return bool(request.param) or everywhere
+
+
+@pytest.fixture(autouse=True)
+def no_way_back_everywhere(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``SASHIMONO_TEST_NO_WAY_BACK=1`` なら全部の試験を戻せない置き場で走らせる（洗い出し用）"""
+    if os.environ.get(EVERYWHERE) and sys.platform != "win32":
+        block_putting_back(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
