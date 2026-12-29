@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PureWindowsPath
 
 from sashimono.compat.aviutl.exo import ExoParseError, load_exo
-from sashimono.compat.aviutl.mapping import SILENT_SOUND, map_object
+from sashimono.compat.aviutl.mapping import SILENT_SOUND, map_objects
 from sashimono.compat.aviutl.motion import bake_budget
 from sashimono.compat.aviutl.report import CompatibilityReport, global_report
 from sashimono.compat.layers import Spans, crowded, heard_stream, in_front, layer_tracks
@@ -94,6 +94,9 @@ __all__ = [
 #: AviUtl 側で読む拡張子
 _AVIUTL_SUFFIXES = (".exa", ".exa2", ".object", ".exo", ".exo2")
 
+#: 作品を渡さずに読むときのレート 見本の絵を作る新しい作品（``Project.create``）と同じ
+_SAMPLE_RATE = FrameRate(30, 1)
+
 #: YMM4 側で読む拡張子
 _YMM4_SUFFIXES = (".ymmt",)
 
@@ -141,8 +144,15 @@ class TemplateEntry:
     def label(self) -> str:
         return self.name
 
-    def load(self, *, report: CompatibilityReport | None = None) -> list[MappedObject]:
-        """中身を読んで、写した結果を返す"""
+    def load(
+        self, *, report: CompatibilityReport | None = None, rate: FrameRate = _SAMPLE_RATE
+    ) -> list[MappedObject]:
+        """中身を読んで、写した結果を返す
+
+        ``rate`` は置く作品のフレームレート エイリアスは長さをフレームの数で持ち、レートを
+        書かないので、フレームの数はどの作品でもそのまま 秒で書かれた物（音量フェード など）を
+        フレームへ直す時に使う 省くのは、作品へ置かない所（見本や、文字の見た目だけを読む所）
+        """
         log = report if report is not None else global_report
         if self.source == "ymm4":
             if self.error:
@@ -160,8 +170,7 @@ class TemplateEntry:
         # 棚で選んで見るだけでも 回転 や (回転) を焼く 取り込み（``map_exo``）と同じ枠で囲まないと、
         # 軸・区間・オブジェクトをまたいだ点の数に上限が無い（PR #647 の CodeRabbit の指摘）
         with bake_budget():
-            mapped = [map_object(obj, FrameRate(30, 1), report=log) for obj in exo.objects]
-        return [item for item in mapped if item is not None]
+            return map_objects(exo, rate, report=log)
 
 
 class TemplateCatalog:

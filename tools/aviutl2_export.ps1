@@ -14,6 +14,9 @@ AviUtl2 v2.1.6a で確かめた手順（Issue #108）
   4. 決まった枚数の PNG が揃い、最後の 1 枚を AviUtl2 が手放すまで待つ
   5. 主の窓へ WM_CLOSE を送り、閉じるのを待つ
 
+-Format avi なら〔AVIファイル出力〕で frame.avi を 1 本書かせる（音を測るとき #595）
+窓の形は連番と同じ古い形の保存の窓で、書き終わりは大きさが止まって手放されたことで見る
+
 書き出しの設定（PNG の透明色・JPEG の品質）は変えない 窓に出ている設定をそのまま言うだけ
 名前は入口が決めた一時のフォルダの中の frame.png AviUtl2 はここへ frame000.png から番号を振る
 
@@ -30,7 +33,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Project,
     [Parameter(Mandatory = $true)][string]$Folder,
     [Parameter(Mandatory = $true)][int]$Frames,
-    [int]$TimeoutSeconds = 1800
+    [int]$TimeoutSeconds = 1800,
+    [ValidateSet('png', 'avi')][string]$Format = 'png'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -81,8 +85,10 @@ $MF_BYPOSITION = 0x400
 $ProcessName = [System.IO.Path]::GetFileNameWithoutExtension($Aviutl2)
 $ProjectName = [System.IO.Path]::GetFileName($Project)
 $MainClass = 'aviutl2Manager'
-$MenuPath = @('ファイル', 'ファイル出力', '連番ファイル出力')
-$DialogName = '連番ファイル出力'
+$DialogName = if ($Format -eq 'avi') { 'AVIファイル出力' } else { '連番ファイル出力' }
+$MenuPath = @('ファイル', 'ファイル出力', $DialogName)
+# AVI は 1 本のファイルに全部のフレームが入る 待つ数はファイルの数
+$Expected = if ($Format -eq 'avi') { 1 } else { $Frames }
 # 保存の窓の名前の欄（ComboBoxEx の中の Edit）と〔保存〕〔キャンセル〕 古い形の保存の窓の決まった番号
 $NameBoxId = '1148'
 $SaveButtonId = '1'
@@ -213,7 +219,7 @@ function Close-Dialog($Main) {
 }
 
 function Get-Pictures {
-    return @(Get-ChildItem -LiteralPath $Folder -Filter "$BaseName*.png" -File -ErrorAction SilentlyContinue)
+    return @(Get-ChildItem -LiteralPath $Folder -Filter "$BaseName*.$Format" -File -ErrorAction SilentlyContinue)
 }
 
 function Test-Released([string]$Path) {
@@ -229,19 +235,19 @@ function Test-Released([string]$Path) {
 
 function Wait-Written {
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    [void](Wait-For { (Get-Pictures).Count -gt 0 } $DialogSeconds '書き出しの始まり（最初の PNG）')
+    [void](Wait-For { (Get-Pictures).Count -gt 0 } $DialogSeconds '書き出しの始まり（最初のファイル）')
     Say '書き出しています'
     $lastSize = -1
     $stableSince = $null
     while ($true) {
-        if ((Get-Date) -gt $deadline) { throw "書き出しが $TimeoutSeconds 秒で終わらない（$((Get-Pictures).Count) / $Frames 枚）" }
-        if (Test-Exited) { throw "書き出しの途中で AviUtl2 が終わった（$((Get-Pictures).Count) / $Frames 枚）" }
+        if ((Get-Date) -gt $deadline) { throw "書き出しが $TimeoutSeconds 秒で終わらない（$((Get-Pictures).Count) / $Expected 個）" }
+        if (Test-Exited) { throw "書き出しの途中で AviUtl2 が終わった（$((Get-Pictures).Count) / $Expected 個）" }
         $pictures = Get-Pictures
-        if ($pictures.Count -gt $Frames) {
+        if ($pictures.Count -gt $Expected) {
             # 多いまま待っても揃わない 入口の数え方とプロジェクトが食い違っている
-            throw "PNG が $($pictures.Count) 枚あり、見込みの $Frames 枚より多い"
+            throw "書き出しが $($pictures.Count) 個あり、見込みの $Expected 個より多い"
         }
-        if ($pictures.Count -eq $Frames) {
+        if ($pictures.Count -eq $Expected) {
             $last = $pictures | Sort-Object Name | Select-Object -Last 1
             $size = $last.Length
             if ($size -gt 0 -and $size -eq $lastSize) {
@@ -286,7 +292,7 @@ if (-not (Test-Path -LiteralPath $Folder -PathType Container)) {
 }
 if ((Get-Pictures).Count) {
     # 前の回の絵が混ざると、枚数が揃ったように見えて書き終える前に止めてしまう
-    Say "書き出す先のフォルダ $Folder に PNG が既にあります 空のフォルダを渡してください"
+    Say "書き出す先のフォルダ $Folder に書き出しが既にあります 空のフォルダを渡してください"
     exit 1
 }
 
@@ -302,9 +308,9 @@ try {
     Start-Sleep -Seconds 2
     $command = Find-MenuCommand $main
     [void]$NativeApi::Post([System.IntPtr]$main.Current.NativeWindowHandle, $WM_COMMAND, [System.IntPtr]$command, [System.IntPtr]::Zero)
-    Save-Sequence $main ([System.IO.Path]::Combine($Folder, "$BaseName.png"))
+    Save-Sequence $main ([System.IO.Path]::Combine($Folder, "$BaseName.$Format"))
     Wait-Written
-    Say "書き出しました $((Get-Pictures).Count) 枚"
+    Say "書き出しました $((Get-Pictures).Count) 個"
     $exitCode = 0
 } catch {
     Say "書き出せませんでした $($_.Exception.Message)"

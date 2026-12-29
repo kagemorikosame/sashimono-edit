@@ -460,6 +460,123 @@ def probes(folder: Path) -> tuple[Probe, ...]:
         )
     )
 
+    # --- グループ制御の残り 奥行き・傾き・対象から外した物（見出しの group.control）---
+    pair = [square(200), draw(x=200.0)]
+    for name, changes in (
+        ("ogr05_depth", {"Z": "400.00"}),
+        ("ogr06_near", {"Z": "-300.00", "X": "100.00"}),
+        ("ogr07_tilt_x", {"X軸回転": "50.00"}),
+        ("ogr08_tilt_y", {"Y軸回転": "50.00"}),
+        ("ogr09_tilt_all", {"X軸回転": "30.00", "Y軸回転": "40.00", "Z軸回転": "20.00"}),
+        ("ogr10_tilt_depth", {"Y軸回転": "50.00", "Z": "200.00", "拡大率": "150.000"}),
+    ):
+        found.append(Probe(name, ([group(**changes)], pair), STILL))
+    found.append(
+        Probe(
+            "ogr11_off_target",
+            (
+                [group(X="300.00", 拡大率="50.000")],
+                [[HEADER, "group.control=0"], square(200), draw(x=-200.0)],
+                [square(100, "ff0000"), draw(x=200.0)],
+            ),
+            STILL,
+        )
+    )
+    # 対象から外した物も、自分の奥のレイヤーの数には入るか（2 本目まで届くか）
+    found.append(
+        Probe(
+            "ogr12_off_counts",
+            (
+                [group(X="300.00", 拡大率="50.000", 対象レイヤー数="1")],
+                [[HEADER, "group.control=0"], square(200), draw(x=-200.0)],
+                [square(100, "ff0000"), draw(x=200.0)],
+            ),
+            STILL,
+        )
+    )
+    # 外のグループが内のグループだけに届くとき、内のグループの受け持つ物も外で動くか（音は動いた）
+    found.append(
+        Probe(
+            "ogr14_nested_reach",
+            (
+                [group(X="200.00", 対象レイヤー数="1")],
+                [group(Y="100.00", 対象レイヤー数="1")],
+                [square(100), draw()],
+                [square(100, "ff0000"), draw(x=-300.0)],
+            ),
+            STILL,
+        )
+    )
+
+    # 項目の行が無いときの既定 1 なら赤い四角は動かず、0（手前の全部）なら赤も動く
+    def without(lines: list[str], key: str) -> list[str]:
+        return [line for line in lines if not line.startswith(f"{key}=")]
+
+    found += [
+        Probe(
+            "ogr15_no_reach",
+            (
+                [without(group(X="200.00"), "対象レイヤー数")],
+                [square(100), draw()],
+                [square(100, "ff0000"), draw(x=-300.0)],
+            ),
+            STILL,
+        ),
+        Probe(
+            "ogr16_nested_no_reach",
+            (
+                [without(group(X="200.00"), "対象レイヤー数")],
+                [group(Y="100.00", 対象レイヤー数="1")],
+                [square(100), draw()],
+                [square(100, "ff0000"), draw(x=-300.0)],
+            ),
+            STILL,
+        ),
+        Probe(
+            "oic00_no_reach",
+            (
+                [
+                    without(DEFAULTS["画像合成(オブジェクト)"], "対象レイヤー数"),
+                    draw(x=200.0, zoom=50.0),
+                ],
+                [square(200), draw()],
+                [square(100, "ff0000"), draw(x=-500.0)],
+            ),
+            STILL,
+        ),
+    ]
+    found.append(Probe("ogr13_moving_depth", ([group(Z="0.00,600.00,直線移動,0")], pair), MOVING))
+
+    # --- 部分フィルタの残り 動く大きさ・動くぼかし・シーンの長さを合わせる ---
+    for name, changes in (
+        ("opf06_size_moves", {"サイズ": "200,600,直線移動,0"}),
+        ("opf07_blur_moves", {"サイズ": "400", "ぼかし": "0,100,直線移動,0"}),
+        ("opf08_both_move", {"サイズ": "200,600,直線移動,0", "ぼかし": "0,100,直線移動,0"}),
+        ("opf09_aspect_moves", {"サイズ": "400", "縦横比": "-50.00,50.00,直線移動,0"}),
+        (
+            "opf10_rect_moves",
+            {
+                "サイズ": "200,600,直線移動,0",
+                "ぼかし": "0,60,直線移動,0",
+                "縦横比": "30.00",
+                "マスクの種類": "四角形",
+            },
+        ),
+    ):
+        found.append(Probe(name, (under, [partial(**changes), DEFAULTS["単色化"]]), MOVING))
+    # 長さを合わせる物は、短く置いてもシーンの間ずっと掛かるか 置いた所の外の絵も見る
+    short = [HEADER, "#frames=20,39"]
+    found.append(
+        Probe(
+            "opf11_scene_length",
+            (
+                under,
+                [short, partial(サイズ="400", シーンの長さを合わせる="1"), DEFAULTS["単色化"]],
+            ),
+            MOVING,
+        )
+    )
+
     # --- 画像合成(オブジェクト) ---
     def blend(**changes: str) -> list[str]:
         return _with(DEFAULTS["画像合成(オブジェクト)"], **changes)

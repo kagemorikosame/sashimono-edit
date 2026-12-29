@@ -5268,7 +5268,7 @@ class MainWindow(QMainWindow):
         from sashimono.compat.looks import restyle_refusal
         from sashimono.ui.template_dialog import TemplateDialog
 
-        dialog = TemplateDialog(parent=self)
+        dialog = TemplateDialog(parent=self, rate=self.project.rate)
         answer = dialog.exec()
         # 開くたびに作る窓 閉じたら捨てる 消えるのは呼んだイベントループへ戻ったときなので、
         # この後で結果を読む間は残る
@@ -5277,6 +5277,13 @@ class MainWindow(QMainWindow):
             return
 
         action, objects = dialog.choice
+        if dialog.entry is not None and dialog.rate != self.project.rate:
+            # 棚の窓が開いている間も読み込みは進み、空の作品に最初の動画が入ると作品のレートが
+            # 変わる 読み直さないと、秒で書かれたフェードが前のレートの長さで入る
+            reread = self._load_template(dialog.entry)
+            if reread is None:
+                return
+            objects = reread
         if action == "restyle":
             clip_id = self.selected_clip
             located = (
@@ -5306,20 +5313,29 @@ class MainWindow(QMainWindow):
         そうでなければ棚のダイアログから置くときと同じく元のレイヤーの並びで置く
         何個もの物を 1 本のトラックへ置くと、重なった所で断られる
         """
-        from sashimono.compat.catalog import TemplateEntry, TemplateError
+        from sashimono.compat.catalog import TemplateEntry
 
         if not isinstance(entry, TemplateEntry):
             return False
-        try:
-            objects = entry.load()
-        except (*TemplateError, OSError) as exc:
-            self.statusBar().showMessage(
-                tr("{name} を読み込めません: {error}", name=entry.label, error=exc), 6000
-            )
+        # 読んでから置くまで画面へ戻らないので、間に作品のレートは変わらない
+        objects = self._load_template(entry)
+        if objects is None:
             return False
         return self._place_template(
             objects, entry.path.parent, frame, TrackId(track_id) if track_id else None
         )
+
+    def _load_template(self, entry: TemplateEntry) -> list[MappedObject] | None:
+        """棚の 1 本を今の作品のレートで読む 読めなければ理由をステータスバーに出して ``None``"""
+        from sashimono.compat.catalog import TemplateError
+
+        try:
+            return entry.load(rate=self.project.rate)
+        except (*TemplateError, OSError) as exc:
+            self.statusBar().showMessage(
+                tr("{name} を読み込めません: {error}", name=entry.label, error=exc), 6000
+            )
+            return None
 
     def _place_template(
         self,

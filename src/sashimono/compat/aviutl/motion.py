@@ -57,8 +57,14 @@ __all__ = [
     "animated_value",
     "bake_budget",
     "baked_object",
+    "borrowed_pair",
+    "claimed_points",
     "from_aviutl1",
+    "has_curve_room",
+    "has_room",
+    "is_curved",
     "parse_motion",
+    "turned_by_partner",
     "unkept",
 ]
 
@@ -227,6 +233,26 @@ class Motion:
     def moves(self) -> bool:
         """値が動くか 同じ値が並ぶだけなら動かないのと同じ"""
         return len(self.values) > 1 and any(value != self.values[0] for value in self.values)
+
+    @property
+    def varies(self) -> bool:
+        """時間で変わりうるか 値を 1 つに決めてよいかは、並んだ値でなく必ずこれで見る
+
+        値が同じでも、参照式やスクリプトの移動方法なら変わる（``100,100,回転,4|360`` や
+        ``1,1,直線移動,8|obj.frame``） 並んだ値だけで見ると、先頭の値で止めたことが記録に
+        残らない 見る所ごとに書くと旗を忘れるので、ここ 1 つにまとめる
+        旗の無い行で、同じ値でも変わると見るのは 移動量指定 だけ 0 でなければ 1 フレームに
+        その値ずつ進む 反復移動 と ランダム移動 は 2 つの値の間しか動かず、回転 は終わりの値の周りを
+        回るので、同じ値なら固定 これも変わると見ると、動かない拡大率 100 が未対応に数えられ、
+        簡易変形の形まで変わる（PR #672 の CodeRabbit の指摘）
+        同じ値の 回転 が動くのは組（X と Y など）の相手が回る時だけで、1 行からは分からない
+        相手のある項目を見る所は :func:`turned_by_partner` も見る
+        """
+        return (
+            self.moves
+            or bool(self.flags & (FLAG_EXPRESSION | FLAG_SCRIPT))
+            or (self.method == "移動量指定" and len(self.values) == 2 and self.last != 0.0)
+        )
 
 
 def parse_motion(raw: str | None) -> Motion | None:
@@ -479,7 +505,7 @@ def _scripted(
     else:
         steps = list(dict.fromkeys(round(k * period) for k in range(int(count) + 1)))
         tail = _tail_frames(steps[-1], length)
-    if not _room(len(steps) + len(tail)):
+    if not has_room(len(steps) + len(tail)):
         # 枠に入らない物は、折り返し点を作る前に断る 作ってから数えると、捨てる点のために
         # 読み込みの時間とメモリを使う（PR #647 の CodeRabbit の指摘）
         _too_many(log, label)
@@ -1178,12 +1204,27 @@ class _Trial:
     curves: int = 0
     #: 焼いてみる枠が尽きた
     failed: bool = False
+    #: 補間移動の枠が尽きて、写した曲線の点を作れなかった 焼いた動きは止めずに、まず直線へ戻す
+    starved: bool = False
     #: 今出しているのが出力に残る値か（組の相手の軸を作る間は偽）
     counting: bool = True
     #: 組の相手の値
     partners: OrderedDict[tuple[str, tuple[int, ...], str], Callable[[int], float]] = field(
         default_factory=OrderedDict
     )
+
+
+#: 作品に残る点の数えと、その欄 写した物を捨てたら、捨てる前の値へ戻す（:func:`claimed_points`）
+_KEPT_COUNTS: dict[type, frozenset[str]] = {
+    BakeTally: frozenset({"left", "baked", "curves"}),
+    _Trial: frozenset({"out", "added", "curves"}),
+}
+#: 捨てても戻さない欄 使った手間・止めた記録・焼いてみている間の状態 欄を足したら、上かここの
+#: どちらかへ必ず書く（書かないと試験が落ちる） どちらにも無いと、戻し忘れた枠が減り続ける
+_SPENT_COUNTS: dict[type, frozenset[str]] = {
+    BakeTally: frozenset({"stopped", "scratch", "curve_work"}),
+    _Trial: frozenset({"room", "failed", "starved", "counting", "partners"}),
+}
 
 
 #: 今の読み込みの枠 :func:`bake_budget` の中だけ持つ
@@ -1236,6 +1277,8 @@ def baked_object[T](build: Callable[[CompatibilityReport], T], log: Compatibilit
     if tally is None or _trial.get() is not None or _holding.get():
         return build(log)
     before = tally.scratch
+    # 外で直線に決めてある（:func:`borrowed_pair`）なら、始めから直線で写す
+    already = _straight.get()
     for straight in (False, True):
         # 区切って足す点と焼いた点を合わせて枠を越えたら、まず補間移動を直線へ戻して数え直す
         # 焼いた点だけなら入る物を、曲線のせいで回る動きや反復移動ごと先頭の値で止めない
@@ -1249,20 +1292,22 @@ def baked_object[T](build: Callable[[CompatibilityReport], T], log: Compatibilit
         trial = _Trial(tally.scratch)
         notes = CompatibilityReport()
         token = _trial.set(trial)
-        lined = _straight.set(straight)
+        lined = _straight.set(straight or already)
         try:
             result = build(notes)
         finally:
             _straight.reset(lined)
             _trial.reset(token)
         tally.scratch = trial.room
-        if not trial.failed and trial.out + trial.added <= tally.left:
+        fits = trial.out + trial.added <= tally.left
+        if fits and not trial.failed and not trial.starved:
             tally.left -= trial.out + trial.added
             tally.baked += trial.out
             tally.curves += trial.curves
             log.merge(notes.records())
             return result
-        if trial.failed or not trial.added or trial.out > tally.left:
+        curved = trial.added > 0 or trial.starved
+        if trial.failed or not curved or trial.out > tally.left:
             # 直線へ戻しても入らない（焼いた点だけで越えるか、焼いてみる枠が尽きた）
             break
     held = _holding.set(True)
@@ -1270,6 +1315,141 @@ def baked_object[T](build: Callable[[CompatibilityReport], T], log: Compatibilit
         return build(log)
     finally:
         _holding.reset(held)
+
+
+@dataclass
+class Claim:
+    """:func:`claimed_points` の中で取った点を、作品に残すか"""
+
+    dropped: bool = False
+    #: 捨てた後、同じ物を写し直すか
+    retried: bool = False
+
+    def drop(self, *, retried: bool = False) -> None:
+        """中で写した物を捨てる 取った点は抜けるときに枠へ戻る
+
+        ``retried`` は、すぐ後に同じ物を曲線だけ直線にして写し直す時に真にする 同じ点の手間は
+        写し直しが払うので、ここでは引かない（:func:`baked_object` の写し直しと同じ決まり
+        手間は多くて 2 倍に収まる） 引くと写し直しの枠が 1 度目より狭くなり、1 度目に入った動きまで
+        先頭の値で止まる
+        """
+        self.dropped = True
+        self.retried = retried
+
+
+@contextmanager
+def claimed_points() -> Iterator[Claim]:
+    """この中で写した物を捨てたら（:meth:`Claim.drop`）、出力の枠を入る前の値へ戻す
+
+    戻さないと、作品に 1 つも残らない点が枠を使い続け、後ろの物まで入らずに止まる
+    （PR #672 の CodeRabbit の指摘） 控えて戻すのはここだけにし、どの欄を戻すかは
+    :data:`_KEPT_COUNTS` に書く
+
+    手間は戻さない 焼いてみる枠を通さずに出力の枠から直に取った点は、戻す分だけ焼いてみる枠から
+    引く 引かないと、作っては捨てるのを物の数だけ繰り返しても、どの枠も減らず読み込みが
+    終わらない 焼いてみる枠で足りない分は、出力の枠へ戻さない
+    補間移動の点は引かない 手間は取った時に補間移動の枠から引いてある 焼いてみる枠からも引くと、
+    曲線を捨てただけで後ろの回転や反復移動が止まる（#669 で分けた決まり） 出力の枠の減りには
+    補間移動の点も入るので、払っていない手間は焼いた点の数（``baked``）で見る
+    """
+    tally = _budget.get()
+    counts = [count for count in (tally, _trial.get()) if count is not None]
+    before = [
+        (count, name, getattr(count, name))
+        for count in counts
+        for name in _KEPT_COUNTS[type(count)]
+    ]
+    baked, scratch = (tally.baked, tally.scratch) if tally is not None else (0, 0)
+    claim = Claim()
+    try:
+        yield claim
+    finally:
+        if claim.dropped:
+            unpaid = 0
+            if tally is not None and not claim.retried:
+                unpaid = max(0, (tally.baked - baked) - (scratch - tally.scratch))
+            for count, name, value in before:
+                setattr(count, name, value)
+            if tally is not None:
+                tally.left -= max(0, unpaid - tally.scratch)
+                tally.scratch -= min(unpaid, tally.scratch)
+
+
+@dataclass
+class Lined[T]:
+    """中間点のある補間移動を直線で結んで読み直した物（:func:`borrowed_pair`）"""
+
+    value: T
+    #: 1 度目の読み込みには無かった記録と、止めた動きの数
+    _notes: CompatibilityReport
+    _stopped: int
+    _told: bool = False
+
+    def adopt(self, log: CompatibilityReport) -> None:
+        """直線の物を使えた時に呼ぶ 読み直しで変わったことはここで 1 度だけ記録する
+
+        読み直した時や、枠に入ると分かる前に記録すると、曲線のまま写せた物や、当てずに終わった物まで
+        直線にした、止めたと数える 捨てると、読み直しで止まった動きに気付けない
+        """
+        if not self._told:
+            self._told = True
+            log.merge(self._notes.records())
+            tally = _budget.get()
+            if tally is not None:
+                tally.stopped += self._stopped
+
+
+def _borrowed[T](build: Callable[[CompatibilityReport], T], log: CompatibilityReport) -> T:
+    """作品にそのまま残らない物を読む 枠に入るかは :func:`baked_object` と同じに決め、取った分は返す
+
+    音のグループの動きは、受け持つ音へ写した時の点だけが作品に残る（:func:`take_keyframes` が
+    その時に数える） 読んだ分も引いたままだと、同じ動きが枠を 2 回使い、入るはずの動きが止まる
+    焼いてみる枠（手間の上限）は返さない
+    """
+    with claimed_points() as claim:
+        claim.drop()
+        return baked_object(build, log)
+
+
+def borrowed_pair[T](
+    build: Callable[[CompatibilityReport], T],
+    log: CompatibilityReport,
+    bends: Callable[[T], bool],
+) -> tuple[T, Lined[T] | None]:
+    """作品にそのまま残らない物を読み、曲線が枠に入らない時に使う直線の写しも添える
+
+    ``bends`` は、読んだ物に直線へ戻せる曲線（中間点のある補間移動）があるか 無ければ、
+    直線の写しは ``None``
+
+    読み直しは、1 度目と同じ残りの枠から始める 1 度目が使った残りから始めると、1 度目に焼けた
+    反復移動が先頭の値で止まる（PR #672 の CodeRabbit の指摘） 焼く点は 1 度目と同じなので手間は
+    2 度引かない（どちらも :func:`baked_object` が直線へ戻す時と同じ決まり） 始まりの枠を呼ぶ側に
+    控えさせると忘れるので、2 つの読み込みをここにまとめる
+    """
+    tally = _budget.get()
+    if tally is None:
+        # 枠の外では曲線が入らないことが無い
+        return _borrowed(build, log), None
+    scratch, stopped = tally.scratch, tally.stopped
+    notes = CompatibilityReport()
+    value = _borrowed(build, notes)
+    log.merge(notes.records())
+    if not bends(value):
+        return value, None
+    spent, halted = tally.scratch, tally.stopped
+    tally.scratch = scratch
+    again = CompatibilityReport()
+    token = _straight.set(True)
+    try:
+        straight = _borrowed(build, again)
+    finally:
+        _straight.reset(token)
+        more = max(0, (tally.stopped - halted) - (halted - stopped))
+        tally.scratch, tally.stopped = spent, halted
+    extra = CompatibilityReport()
+    for name, count in (again.missing - notes.missing).items():
+        extra.note_missing(name, count)
+    return value, Lined(straight, extra, more)
 
 
 @dataclass
@@ -1309,7 +1489,41 @@ def unkept() -> Iterator[Unkept]:
             trial.counting = before
 
 
-def _room(count: int) -> bool:
+def is_curved(value: AnimatedValue) -> bool:
+    """補間移動のベジェのキーを持つか その点は焼いた点と分けて数える（:func:`take_keyframes`）"""
+    return any(key.control_points is not None for key in value.keyframes)
+
+
+def has_curve_room(count: int) -> bool:
+    """補間移動の点 ``count`` 個を写せるか 出力の枠と、補間移動の枠の両方を見る"""
+    tally = _budget.get()
+    if tally is None:
+        return True
+    return tally.curve_work >= count and (_trial.get() is not None or tally.left >= count)
+
+
+def _take_curved(count: int) -> bool:
+    """写した補間移動の点 ``count`` 個を取る 手間は補間移動の枠から引き、焼いてみる枠は減らさない
+
+    焼いた点として取ると、合わせて枠を越えた時に補間移動を直線へ戻さず、回る動きごと止める
+    （#669 で決めた順と逆になる）
+    """
+    if not has_curve_room(count):
+        return False
+    tally, trial = _budget.get(), _trial.get()
+    if tally is not None:
+        tally.curve_work -= count
+    if trial is not None:
+        if trial.counting:
+            trial.added += count
+            trial.curves += count
+    elif tally is not None:
+        tally.left -= count
+        tally.curves += count
+    return True
+
+
+def has_room(count: int) -> bool:
     """焼く枠に ``count`` 個が入るか 取りはしない 値を出す前に見て、入らない物の計算を省く"""
     trial = _trial.get()
     if trial is not None:
@@ -1341,6 +1555,30 @@ def _take(count: int) -> bool:
     tally.left -= count
     tally.baked += count
     return True
+
+
+def take_keyframes(
+    count: int, log: CompatibilityReport, label: str, *, curved: bool = False
+) -> bool:
+    """読んだ値から作り直したキーフレーム ``count`` 個を作品に残してよいか 駄目なら数えて ``False``
+
+    1 つの値を何本ものクリップへ写す所（音のグループ）と、式で組み直してフレームごとに持つ所
+    （部分フィルタの範囲）が使う 読むときの枠に数えないと、点が受け持つ物の数だけ増えても止まらない
+    ``curved`` は補間移動の曲線のために打つ点か
+    """
+    if curved:
+        if count == 0 or _take_curved(count):
+            return True
+        trial = _trial.get()
+        if trial is not None:
+            trial.starved = True
+            return False
+        _too_many(log, label)
+        return False
+    if count == 0 or _take(count):
+        return True
+    _too_many(log, label)
+    return False
 
 
 def _scrap(count: int) -> None:
@@ -1553,6 +1791,22 @@ def _partner(group: Sequence[str | None] | None, axis: int) -> Motion | None:
         # 参照式の行は先頭の値で止める（:func:`_note`） 値の並びで相手の振れ幅を変えない
         return None
     return partner
+
+
+def turned_by_partner(raw: str | None, group: Sequence[str | None] | None, axis: int) -> bool:
+    """同じ値の並んだ 回転 の行が、組の相手の振れ幅で動くか（:func:`_spun` の ``d``）
+
+    ``0,0,回転,0`` の X も、相手の Y が ``0,100,回転,0`` なら 100 の円を描く
+    """
+    motion, partner = parse_motion(raw), _partner(group, axis)
+    return (
+        motion is not None
+        and motion.method == _SPIN
+        and partner is not None
+        and partner.method == _SPIN
+        and len(partner.values) > 1
+        and partner.values[0] != partner.values[1]
+    )
 
 
 def _spun(
