@@ -226,7 +226,8 @@ def blocked(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     """
     if request.param:
         block_putting_back(monkeypatch)
-    return bool(request.param) or bool(os.environ.get(EVERYWHERE))
+    everywhere = bool(os.environ.get(EVERYWHERE)) and sys.platform != "win32"
+    return bool(request.param) or everywhere
 
 
 @pytest.fixture(autouse=True)

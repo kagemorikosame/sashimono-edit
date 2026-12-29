@@ -48,6 +48,8 @@ def block_putting_back(monkeypatch: pytest.MonkeyPatch) -> None:
     ) -> tuple[bool, str | None]:
         parent = Path(folder)
         mode = stat.S_IMODE(parent.stat().st_mode)
+        # 片付けるのはこの呼び出しで作った物だけ 前からある残り（試験が置いた物）は消さない
+        before = set(parent.glob(".sashimono-*.withdrawing"))
 
         def hook(stage: str) -> None:
             if between is not None:
@@ -59,7 +61,7 @@ def block_putting_back(monkeypatch: pytest.MonkeyPatch) -> None:
             return real(handle, folder, name, expected, hook)
         finally:
             parent.chmod(mode)
-            for shelter in parent.glob(".sashimono-*.withdrawing"):
+            for shelter in set(parent.glob(".sashimono-*.withdrawing")) - before:
                 with contextlib.suppress(OSError):
                     shelter.rmdir()
 
