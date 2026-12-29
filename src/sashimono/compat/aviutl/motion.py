@@ -22,13 +22,14 @@ AviUtl は動きの付いた数値項目を 1 行で書く 値を並べ、最後
 
 **ここで写せるのは、値の並びと中間点までの補間と、AviUtl2 に描かせて決まりを測った
 動き（反復移動・ランダム移動・移動量指定 #460、補間移動・回転・(回転) の付く物 #605 #606）**
-参照式は再現できないので、先頭の値で写して未対応として記録する 中間点のある補間移動は
-式を突き止めきれていないので、測った形に寄せた近似で写して記録する 黙って直線で動かすと、
-実物と違う動きが出たまま気付けない
+中間点のある補間移動と 補間移動(回転) は #661 で突き止めた AviUtl2 と同じ式で写す
+（:class:`_HokanTrack` と :func:`_rotated_inner`） 参照式は再現できないので、先頭の値で
+写して未対応として記録する 黙って直線で動かすと、実物と違う動きが出たまま気付けない
 """
 
 from __future__ import annotations
 
+import bisect
 import itertools
 import math
 import random
@@ -39,6 +40,11 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import cache
+from typing import Literal
+
+import numpy as np
+from numpy.polynomial import Polynomial
 
 from sashimono.compat.aviutl import crt
 from sashimono.compat.aviutl.report import CompatibilityReport
@@ -121,26 +127,45 @@ _ROTATED = frozenset({"直線移動(回転)", "補間移動(回転)"})
 #: 補間移動 の値が 2 つのときの形（#605） CSS の ``cubic-bezier`` と同じ 4 つの数で、旗ごとに違う
 #: AviUtl2 v2.1.6a に 30・60・120 フレームと振れ幅 100・600 で描かせると、どれも同じ形へ
 #: 0.6 画素以内で重なった 旗の 1（加速）は始めの傾きが 0、2（減速）は終わりの傾きが 0 になる
+#: 旗のある 3 つは、#661 で突き止めた式（:class:`_HokanTrack`）の形へ寄せ直した 600 動く中で
+#: 0.3 画素の内（前の数は 1 画素ずれた m6hk14 m7hk04） 1 本のベジェのまま画面から直せる
 _HOKAN_TWO: dict[int, tuple[float, float, float, float]] = {
     0: (0.23, 0.205, 0.77, 0.795),
-    FLAG_ACCELERATE: (0.288, 0.0, 0.721, 0.749),
-    FLAG_DECELERATE: (0.275, 0.247, 0.712, 1.0),
-    FLAG_ACCELERATE | FLAG_DECELERATE: (0.289, 0.0, 0.711, 1.0),
+    FLAG_ACCELERATE: (0.292, 0.0, 0.715, 0.742),
+    FLAG_DECELERATE: (0.285, 0.258, 0.708, 1.0),
+    FLAG_ACCELERATE | FLAG_DECELERATE: (0.291, 0.0, 0.709, 1.0),
 }
 
-#: 補間移動(回転) の値が 2 つのときの、回す割合の形（#606 の m6lr06 0.6 画素以内）
-_HOKAN_ROTATED_TWO = (0.324, 0.181, 0.671, 0.81)
+#: 補間移動(回転) の内側の点の寄せ方（#661） 中間点の向きから、前後の区間の回転の差のこの数倍だけ
+#: 戻した所に内側の点を置く 1 軸の物では、区間の端の速さが「その区間の回転の 1/√3 と、隣の区間の
+#: 回転の 1 - 1/√3 を足した物」になる数 AviUtl2 v2.1.6a に描かせた 31 本（m6lr05 m6lr06
+#: m9lr01〜m9lr29）のどれも 0.6 画素の内に重なった
+_ROTATED_INNER = (1.0 - 1.0 / math.sqrt(3.0)) / 4.0
 
-#: 中間点のある補間移動の近似（#605） 中間点での速さは、前後の点を結んだ傾きの何倍か
-#: 向きが同じ側へ続く中間点で、測った速さは傾きの 1.1〜1.15 倍だった
-_HOKAN_SPEED = 1.13
-#: 折り返す中間点（前後で向きが変わるか、片側が止まっている）の、曲がりの時間の長さ
-#: 前後の区間の短い方に対する割合 折り返しの前後 10 フレームほどで曲がり、その外は真っ直ぐに近かった
-_HOKAN_TURN = 0.35
-#: 両端の曲がりの時間の長さ 区間に対する割合
-_HOKAN_END = 0.3
-#: 旗で止まって始まる（終わる）端の曲がりの時間の長さ 区間に対する割合
-_HOKAN_STILL_END = 0.25
+#: 中間点のある補間移動の時間の進み（#661） 区間ごとに進み具合を 3 次の式で曲げる強さ
+#: 中間点では前後の点の間のフレーム数の半分、両端では端の区間のフレーム数で 1 つ進む速さを、
+#: この数だけ速くする AviUtl2 v2.1.6a に描かせた 67 本（m6hk m9hk）のどれも、この数で
+#: 0.5 画素（測った位置の丸め）の内に重なった 1.13 や 1.12 にすると、600 動く中で
+#: 1 画素ずれる物が出る
+_HOKAN_PACE = 1.125
+#: 中間点のある補間移動を区切ったベジェで写すときの、式との差の上限（AviUtl の値の単位）
+#: 画素なら 0.05 で、描いた位置は 1 画素も動かない 0.01 にしても絵は変わらず、点が 4 割増えた
+#: （600 動く 60 フレームの物で 1 行 13 点ほど）
+_HOKAN_TOLERANCE = 0.05
+#: 振れ幅の大きい物の差の上限は、振れ幅に対する割合で決める 絶対の差だけで区切ると、
+#: 振れ幅が桁違いの物（1e300 など）は 1 フレームずつまで区切り、長いオブジェクトで点が溢れる
+_HOKAN_RELATIVE = 1e-6
+#: 補間移動の値の大きさの上限 これより大きい値の行は、曲線を求める入口で 2 の冪で割って
+#: 1 より小さくしてから求める（:func:`_hokan`） 2 の冪で割っても仮数は変わらないので、ずれ・傾き・
+#: 制御点の計算がどれも溢れずに同じ形になる 普通の大きさの値は割らないので、結果のビットも変わらない
+#: 値の大きさごとに演算の順を変えて溢れを避けると、別の式で溢れが残る（PR #669 の CodeRabbit の
+#: 3 回の指摘 振れ幅・傾き・制御点）
+_HOKAN_SAFE = 2.0**500
+#: 区切りを 1 つ確かめる手間を、焼く点いくつぶんと数えるか（補間移動の枠 :data:`_CURVE_BUDGET`）
+#: 回る動きの 1 点は 2 マイクロ秒ほど、区切りを確かめる :meth:`_HokanTrack._piece` は 330 マイクロ
+#: 秒ほど、1 フレームの区切りを寄せる :meth:`_HokanTrack._closest` は 1.3 ミリ秒ほどかかった
+_PIECE_WORK = 200
+_CLOSEST_WORK = 800
 
 
 #: AviUtl1 のトラックバーの行 ``始点,終点,移動方法の番号``
@@ -254,11 +279,6 @@ def _note(motion: Motion, log: CompatibilityReport, label: str) -> bool:
         # 時間制御の曲線は ``|`` の後ろに来うる 既定の曲線（何も書かれていない行）は、
         # AviUtl2 に描かせると直線移動と 1 画素も違わなかった（#460 の 5 回目 f5mv10 f5mv12）
         log.note_missing("AviUtl の時間制御（時間の伸縮は写せない）")
-    if motion.method in ("補間移動", "補間移動(回転)") and len(motion.values) > 2:
-        # 値が 2 つの物は測った形で写せる 中間点のある物は、折り返しの近くで時間の進みが
-        # 区間の中で変わり、区間ごとの 3 次の曲線では 11 画素ずれて式を決めきれなかった
-        # （#605 の m6hk02 など） 測った形に寄せた近似なので記録に残す
-        log.note_missing("AviUtl の補間移動の中間点（測った形に寄せた近似）")
     return True
 
 
@@ -356,7 +376,15 @@ def animated_value(
         # （そちらは時間の伸縮を写せないことを別に記録している）
         log.note_missing(f"AviUtl の中間点より値が少ない: {label}")
     if motion.method in ("補間移動", "補間移動(回転)"):
-        keyframes = _hokan(motion.values, frames, motion.flags, scale, log, label)
+        keyframes = _hokan(
+            motion.values,
+            frames,
+            motion.flags,
+            scale,
+            log,
+            label,
+            _hokan_partners(motion, group, axis, len(points)) if frames == points else (),
+        )
         _curved(sum(keyframe.control_points is not None for keyframe in keyframes))
         return AnimatedValue(keyframes[0].value, keyframes)
     interpolation = _interpolation(motion)
@@ -365,6 +393,36 @@ def animated_value(
         for frame, value in zip(frames, motion.values, strict=True)
     )
     return AnimatedValue(scale(motion.first), keyframes)
+
+
+def _hokan_partners(
+    motion: Motion, group: Sequence[str | None] | None, axis: int, count: int
+) -> list[tuple[float, ...]]:
+    """補間移動の組の相手のうち、中間点の速さを一緒に決める行の値
+
+    AviUtl2 は、組（X Y Z・中心X 中心Y 中心Z など）の中で移動方法と旗が同じ行どうしの値を
+    合わせて中間点の速さを決めた（#661 の m9hk19〜m9hk58 X Y・X Z・中心X 中心Y・
+    X軸回転 Z軸回転 で確かめた）
+    旗の違う行は 1 行ずつ決まり、相手の値を見なかった（m9hk53 m9hk54）
+    値の数が中間点と合わない行・参照式の行は、AviUtl2 の書いた物ではないので混ぜない
+    """
+    if group is None or motion.method != "補間移動":
+        return []
+    found: list[tuple[float, ...]] = []
+    for index, raw in enumerate(group):
+        if index == axis:
+            continue
+        other = parse_motion(raw)
+        if (
+            other is None
+            or other.flags & FLAG_EXPRESSION
+            or other.method != motion.method
+            or other.flags != motion.flags
+            or len(other.values) != count
+        ):
+            continue
+        found.append(other.values)
+    return found
 
 
 def _bakes(motion: Motion, group: Sequence[str | None] | None) -> bool:
@@ -542,134 +600,507 @@ def _hokan(
     scale: Callable[[float], float],
     log: CompatibilityReport | None = None,
     label: str = "",
+    partners: Sequence[tuple[float, ...]] = (),
 ) -> tuple[Keyframe, ...]:
     """補間移動をベジェのキーフレームへ 読み込んだ後も Sashimono の画面から曲線を直せる
 
-    値が 2 つなら測った形（:data:`_HOKAN_TWO`）をそのまま使う 中間点があれば、中間点ごとの
-    速さと曲がりの時間の長さを測った決まりから決め、区間ごとのベジェにする
-    （:func:`_hokan_handles`） 値の変わらない区間は止まったまま（AviUtl2 も 1 画素も動かなかった）
+    値が 2 つなら測った形（:data:`_HOKAN_TWO`）をそのまま使う 中間点があれば、AviUtl2 と同じ
+    式（:class:`_HokanTrack`）を区間ごとに細かいベジェへ区切って写す 1 本の 3 次の曲線では
+    式の形（時間の進みも曲がる）を表せず、折り返しのそばで 11 画素ずれた（#605）
+
+    ``partners`` は組（X Y Z など）の中で同じ移動方法と旗を持つ相手の行の値 AviUtl2 は組の
+    相手の値も中間点の速さに使う（:func:`_hokan_slope`）
     """
     ends = flags & (FLAG_ACCELERATE | FLAG_DECELERATE)
     if len(values) == 2:
-        points: list[tuple[float, float, float, float] | None] = [_HOKAN_TWO[ends]]
-    else:
-        points = _hokan_handles(
-            values,
-            frames,
-            still_start=bool(flags & FLAG_ACCELERATE),
-            still_end=bool(flags & FLAG_DECELERATE),
+        # 値が 2 つの物は組の相手によらなかった（m9hk30 m9hk31） 1 本のベジェのまま画面から直せる
+        return (
+            Keyframe(
+                frame=frames[0],
+                value=scale(values[0]),
+                interpolation=Interpolation.BEZIER,
+                control_points=_HOKAN_TWO[ends],
+            ),
+            Keyframe(frame=frames[1], value=scale(values[1])),
+        )
+    if _straight.get():
+        # 焼いた点と合わせると枠に入らなかったオブジェクトの写し直し（:func:`baked_object`）
+        # 区切って足す点をやめて、回る動きや反復移動を先頭の値で止めずに済ませる
+        if log is not None:
+            log.note_missing(
+                f"AviUtl の補間移動の区切りが焼く枠に入らない（中間点を直線で結んだ）: {label}"
+            )
+        return _lined(values, frames, scale)
+    size = max((abs(value) for line in (values, *partners) for value in line), default=0.0)
+    shift = math.frexp(size)[1] if size > _HOKAN_SAFE else 0
+    track = _HokanTrack.build(
+        tuple(math.ldexp(value, -shift) for value in values),
+        frames,
+        [tuple(math.ldexp(value, -shift) for value in line) for line in partners],
+        still_start=bool(flags & FLAG_ACCELERATE),
+        still_end=bool(flags & FLAG_DECELERATE),
+    )
+    if track is None:
+        # 差や傾きが数として扱えない（1e308 の両側を行き来する値など） 曲線を作れないので
+        # 中間点を直線で結ぶ 作品を開くときは無限の値を断るので、そのまま置くと開き直せない
+        if log is not None:
+            log.note_missing(f"AviUtl の補間移動の曲線を作れない区間を直線にした: {label}")
+        return tuple(
+            Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
+            for frame, value in zip(frames, values, strict=True)
+        )
+    pieces, used = track.pieces(shift, _work_room(), _point_room())
+    _worked(used)
+    if pieces is None:
+        # 区切って足す点が焼く枠に入らない 区切らずに中間点を直線で結ぶ（区切る前の写し方）
+        # 区切る手間も作品の大きさも、読み込みの枠の内に収める（PR #669 の CodeRabbit の指摘）
+        if log is not None:
+            log.note_missing(
+                f"AviUtl の補間移動の区切りが焼く枠に入らない（中間点を直線で結んだ）: {label}"
+            )
+        return tuple(
+            Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
+            for frame, value in zip(frames, values, strict=True)
+        )
+    try:
+        pieces = [
+            (frame, math.ldexp(value, shift), control, rough)
+            for frame, value, control, rough in pieces
+        ]
+    except OverflowError:
+        # 割った値を戻すと、組の相手のせいで行き過ぎた途中の値が数の上限を越えうる
+        # （PR #669 の CodeRabbit の指摘 1e308 から 1.79e308 の X と 1e308 へ動く Y）
+        pieces = [(frames[0], math.inf, None, False)]
+    if not all(math.isfinite(value) for _, value, _, _ in pieces):
+        # 値の端（1e308 ほど）では、曲線の途中の値が溢れる 区切りの値が無限だと作品を開けない
+        if log is not None:
+            log.note_missing(f"AviUtl の補間移動の曲線を作れない区間を直線にした: {label}")
+        return tuple(
+            Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
+            for frame, value in zip(frames, values, strict=True)
         )
     keyframes: list[Keyframe] = []
-    for index, frame in enumerate(frames):
-        control = points[index] if index < len(points) else None
+    lined = False
+    if any(rough for _, _, _, rough in pieces) and log is not None:
+        # 1 フレームの区間はそれ以上キーを打てず、AviUtl2 の式（9 次）を 1 本のベジェで表せない
+        # ことがある 整数のフレームの値は合うが、モーションブラーの読むフレームの間が少しずれる
+        log.note_missing(f"AviUtl の補間移動の 1 フレームの区間（フレームの間は近い形）: {label}")
+    for frame, value, control, _ in pieces:
         if control is not None and not all(math.isfinite(part) for part in control):
-            # 値がすべて有限でも、傾きや区間の差から制御点が無限になりうる 作品を開くときは
-            # 無限の制御点を断るので、そのまま置くと保存できた作品を開き直せない
-            # （PR #647 の CodeRabbit の指摘） 開く側と同じ条件で確かめ、その区間は直線にする
-            if log is not None:
-                log.note_missing(f"AviUtl の補間移動の曲線を作れない区間を直線にした: {label}")
+            # 差がごく小さい区切りでは、有限の値からでも制御点が無限になりうる（PR #647 の
+            # CodeRabbit の指摘） 開く側と同じ条件で確かめ、その区切りは直線にする
+            lined = True
             control = None
-            keyframes.append(
-                Keyframe(
-                    frame=frame, value=scale(values[index]), interpolation=Interpolation.LINEAR
-                )
-            )
-            continue
         if control is None:
-            keyframes.append(Keyframe(frame=frame, value=scale(values[index])))
+            keyframes.append(
+                Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
+            )
         else:
             keyframes.append(
                 Keyframe(
                     frame=frame,
-                    value=scale(values[index]),
+                    value=scale(value),
                     interpolation=Interpolation.BEZIER,
                     control_points=control,
                 )
             )
+    if lined and log is not None:
+        log.note_missing(f"AviUtl の補間移動の曲線を作れない区間を直線にした: {label}")
+    # 中間点のキーは区切らなくても打つ 区切って足した分だけを作品に残る点として数える
+    _added(len(keyframes) - len(frames))
     return tuple(keyframes)
 
 
-def _hokan_handles(
-    values: tuple[float, ...],
-    frames: tuple[int, ...],
-    *,
-    still_start: bool,
-    still_end: bool,
-) -> list[tuple[float, float, float, float] | None]:
-    """中間点のある補間移動の、区間ごとのベジェの制御点（値の変わらない区間は ``None``）
+def _lined(
+    values: tuple[float, ...], frames: tuple[int, ...], scale: Callable[[float], float]
+) -> tuple[Keyframe, ...]:
+    """中間点を直線で結ぶキーフレーム 補間移動の曲線を作れないか、区切りが枠に入らないとき"""
+    return tuple(
+        Keyframe(frame=frame, value=scale(value), interpolation=Interpolation.LINEAR)
+        for frame, value in zip(frames, values, strict=True)
+    )
 
-    AviUtl2 v2.1.6a に 11 通りの中間点の並びを描かせて測った（#605 の m6hk）
 
-    - 中間点の速さ 前後で向きが変わるか片側が止まっていれば 0 そうでなければ前後の点を
-      結んだ傾きの :data:`_HOKAN_SPEED` 倍
-    - 両端の速さ 端の区間の値の差の 1.5 倍から次の区間の値の差の 0.5 倍を引いて端の区間の
-      長さで割り、:data:`_HOKAN_SPEED` の半分を掛けた物 加速の旗で始めが、減速の旗で終わりが 0
-      （旗 1 の m6hk13 は、始めの区間が旗 3 の m6hk09 と、終わりの区間が旗 0 の m6hk02 と
-      同じ絵だった）
-    - 曲がりの時間の長さ 折り返す中間点は前後の区間の短い方の :data:`_HOKAN_TURN`、
-      両端は区間の :data:`_HOKAN_END`、そのほかは区間の 3 分の 1
+#: 1 フレームの区切りをベジェへ寄せるときに比べる時刻の数（:meth:`_HokanTrack._closest`）
+_CLOSEST_SAMPLES = 24
 
-    区間ごとの 3 次の曲線（時間に沿って一様）では、折り返しのそばで 11 画素ずれた
-    曲がりの時間を変えた 2 次元のベジェにすると、測った 11 通りで最大 23 画素（600 動く中で）
-    まで寄った 式そのものは突き止めきれていない
+#: 1 フレームの区切りで選ぶ横の制御点の升目の細かさ（0..1 をこの数で割る）
+_CLOSEST_GRID = 50
+
+#: 1 フレームの区切りで、選んだベジェが式から外れるかを見る媒介変数の数
+#: ベジェの時刻は媒介変数の 3 次式なので、媒介変数を細かく刻めば時刻の側も隙間なく見られる
+_CLOSEST_CHECK = 1024
+
+
+@cache
+def _closest_grid() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """横の制御点の升目（候補ごとの ``x1`` ``x2``）と、比べる時刻での縦の制御点の重み
+
+    返すのは候補の ``(x1, x2)`` と、比べる時刻ごとの ``y1`` の重み・``y2`` の重み・
+    終わりの値 1 の重み 比べる時刻は決まっているので、媒介変数を時刻から戻す二分法は 1 回だけ
+    解いて使い回す 区切りごとに解くと、中間点を 1 フレームごとに打った行で 1 区切り 28 ミリ秒
+    かかり、600 フレームで 18 秒止まった（PR #669 の CodeRabbit の指摘）
     """
-    count = len(values)
-    spans = [frames[index + 1] - frames[index] for index in range(count - 1)]
-    speed = [0.0] * count
-    turning = [False] * count
-    for index in range(1, count - 1):
-        before = values[index] - values[index - 1]
-        after = values[index + 1] - values[index]
-        if before * after <= 0.0:
-            turning[index] = True
-            continue
-        speed[index] = (
-            _HOKAN_SPEED
-            * (values[index + 1] - values[index - 1])
-            / (frames[index + 1] - frames[index - 1])
-        )
-    # 次の区間は長さで割らない 区間の長さを変えた m6hk04 m6hk12 で、こちらの方が合った
-    half = _HOKAN_SPEED / 2.0
-    first = values[1] - values[0]
-    last = values[-1] - values[-2]
-    speed[0] = (
-        0.0 if still_start else half * (1.5 * first - 0.5 * (values[2] - values[1])) / spans[0]
-    )
-    speed[-1] = (
-        0.0 if still_end else half * (1.5 * last - 0.5 * (values[-2] - values[-3])) / spans[-1]
+    steps = np.arange(_CLOSEST_GRID + 1) / _CLOSEST_GRID
+    first, second = (part.ravel() for part in np.meshgrid(steps, steps, indexing="ij"))
+    times = np.arange(1, _CLOSEST_SAMPLES) / _CLOSEST_SAMPLES
+    low = np.zeros((first.size, times.size))
+    high = np.ones_like(low)
+    # 横の制御点が 0..1 なら、媒介変数に対して時刻は増えるだけなので二分法で戻せる
+    for _ in range(40):
+        middle = (low + high) / 2.0
+        below = _bezier_part(middle, first[:, None], second[:, None]) < times[None, :]
+        low = np.where(below, middle, low)
+        high = np.where(below, high, middle)
+    at = (low + high) / 2.0
+    rest = 1.0 - at
+    return (
+        np.stack([first, second], axis=1),
+        3.0 * rest * rest * at,
+        3.0 * rest * at * at,
+        at * at * at,
     )
 
-    def handle(index: int, span: int) -> float:
-        if (index == 0 and still_start) or (index == count - 1 and still_end):
-            return _HOKAN_STILL_END * span
-        if index in (0, count - 1):
-            return _HOKAN_END * span
-        if turning[index]:
-            return _HOKAN_TURN * min(spans[index - 1], spans[index])
-        return span / 3.0
 
-    controls: list[tuple[float, float, float, float] | None] = []
-    for index in range(count - 1):
-        rise = values[index + 1] - values[index]
-        span = spans[index]
-        if rise == 0.0:
-            controls.append(None)
-            continue
-        out = handle(index, span)
-        into = handle(index + 1, span)
-        if out + into > span:
-            # 区間より長い腕は時間が戻る曲線になる 区間に収まるよう縮める
-            shrink = span / (out + into)
-            out, into = out * shrink, into * shrink
-        controls.append(
-            (
-                out / span,
-                out * speed[index] / rise,
-                1.0 - into / span,
-                1.0 - into * speed[index + 1] / rise,
+def _bezier_part(
+    at: np.ndarray, first: np.ndarray | float, second: np.ndarray | float
+) -> np.ndarray:
+    """(0, first, second, 1) を制御点とする 3 次ベジェの媒介変数 ``at`` での値"""
+    rest = 1.0 - at
+    found: np.ndarray = 3.0 * rest * rest * at * first + 3.0 * rest * at * at * second + at**3
+    return found
+
+
+def _hermite_polynomial(start: float, out: float, end: float, into: float) -> Polynomial:
+    """:func:`_hermite` の値を ``at`` の多項式にした物"""
+    return Polynomial(
+        [
+            start,
+            out,
+            3.0 * (end - start) - 2.0 * out - into,
+            2.0 * (start - end) + out + into,
+        ]
+    )
+
+
+def _largest(polynomial: Polynomial) -> float:
+    """``polynomial`` の 0..1 でのいちばん大きい絶対値 数でなければ無限
+
+    両端と、傾きが 0 になる所（多項式の導関数の実の根）を比べる 根を求める誤差に備えて、
+    虚部の小さい根と 0..1 を 32 に割った時刻も見る
+    """
+    if not np.all(np.isfinite(polynomial.coef)):
+        # 係数が溢れると根を求める所で落ちる 越えたと見て、区切るか近い形へ回す
+        # （PR #669 の CodeRabbit の指摘）
+        return math.inf
+    turning = polynomial.deriv().roots() if polynomial.degree() > 1 else np.array([])
+    candidates = [
+        np.linspace(0.0, 1.0, 33),
+        np.real(turning[np.abs(np.imag(turning)) < 1e-6]),
+    ]
+    times = np.clip(np.concatenate(candidates), 0.0, 1.0)
+    found = float(np.max(np.abs(polynomial(times))))
+    return found if math.isfinite(found) else math.inf
+
+
+def _hokan_slope(before: Sequence[float], after: Sequence[float]) -> list[float]:
+    """中間点の前後の差（組の軸ごと）から、その点での傾き（中間点 1 つぶん進むあたりの値）
+
+    AviUtl2 v2.1.6a に描かせた 67 本（#661 の m9hk）から突き止めた 軸ごとに、前の差と後ろの差を、
+    相手の側の重みで混ぜる 重みは組の差の長さの 2 乗に、その軸の差の 2 乗を足した物の平方根
+
+    - 1 軸だけなら調和平均（2ab/(a+b)）になり、向きが変わるか片側が止まっていれば 0
+    - 組の相手が動くと、この軸が止まっている側でも 0 にならない（直角に曲がる角で 96 など）
+
+    組の長さ（相手の軸を含めた長さ）だけで重みを取ると、直角の角で 2 割大きく、60 度と
+    120 度の曲がりで向きが逆へ 2 度ずれた（m9hk38 m9hk50 m9hk51）
+    両側の差に同じ数を掛けると傾きも同じ数倍になるので、大きい値は割ってから数える
+    2 乗が溢れて無限になると、重みが無限どうしの割り算になって値が壊れる
+    """
+    size = max((abs(part) for part in (*before, *after)), default=0.0)
+    if size == 0.0:
+        return [0.0] * len(before)
+    left = [part / size for part in before]
+    right = [part / size for part in after]
+    left_square = sum(part * part for part in left)
+    right_square = sum(part * part for part in right)
+    slope: list[float] = []
+    for one, other in zip(left, right, strict=True):
+        weight_left = math.sqrt(left_square + one * one)
+        weight_right = math.sqrt(right_square + other * other)
+        total = weight_left + weight_right
+        slope.append((weight_right * one + weight_left * other) / total * size if total else 0.0)
+    return slope
+
+
+def _hermite(start: float, out: float, end: float, into: float, at: float) -> tuple[float, float]:
+    """3 次のエルミート曲線の値と傾き（``at`` は 0..1）"""
+    square = at * at
+    cube = square * at
+    value = (
+        (2.0 * cube - 3.0 * square + 1.0) * start
+        + (cube - 2.0 * square + at) * out
+        + (3.0 * square - 2.0 * cube) * end
+        + (cube - square) * into
+    )
+    slope = (
+        (6.0 * square - 6.0 * at) * (start - end)
+        + (3.0 * square - 4.0 * at + 1.0) * out
+        + (3.0 * square - 2.0 * at) * into
+    )
+    return value, slope
+
+
+@dataclass(frozen=True, slots=True)
+class _HokanTrack:
+    """中間点のある補間移動 1 行の、AviUtl2 と同じ式（#661）
+
+    AviUtl2 v2.1.6a に 67 本（中間点の数・間隔・値の比・旗・組の相手を変えた物 #661 の m9hk）を
+    描かせ、1 フレームずつの位置からこの形を突き止めた どれも 0.5 画素（測った位置の丸め）の内
+
+    - 値は中間点を 1 つずつ進む 3 次のエルミート曲線 中間点の傾きは :func:`_hokan_slope`
+      両端の傾きは、端の区間の差 ``d0`` と次の区間の差 ``d1`` から作った ``(2 d0 - d1) / 3`` と
+      ``d0`` を同じ式で混ぜた物（値が 2 つなら ``d1`` を 0 として 0.8 d0）
+      加速の旗で始め、減速の旗で終わりの傾きが 0
+    - 時間は区間ごとに 3 次の式で曲がる（:data:`_HOKAN_PACE`） 中間点での進む速さは前後の
+      点の間のフレーム数で決まるので、区間の長さが違うと、短い側は中間点のそばで速く、
+      長い側は遅く進む 折り返しのそばの曲がりが区間の長さによらず 10 フレームほどに
+      見えたのはこのため
+    """
+
+    frames: tuple[int, ...]
+    values: tuple[float, ...]
+    #: 中間点ごとの値の傾き（中間点 1 つぶん進むあたり）
+    slopes: tuple[float, ...]
+    #: 中間点ごとの進む速さ（1 フレームあたり 中間点 1 つぶんを 1 とする）
+    paces: tuple[float, ...]
+
+    @classmethod
+    def build(
+        cls,
+        values: tuple[float, ...],
+        frames: tuple[int, ...],
+        partners: Sequence[tuple[float, ...]] = (),
+        *,
+        still_start: bool = False,
+        still_end: bool = False,
+    ) -> _HokanTrack | None:
+        """値の並びから作る 差や傾きが数として扱えなければ ``None``"""
+        lines = [values, *partners]
+        count = len(values)
+        rows = [tuple(line[index] for line in lines) for index in range(count)]
+        steps = [
+            tuple(after - before for before, after in zip(before_row, after_row, strict=True))
+            for before_row, after_row in itertools.pairwise(rows)
+        ]
+        slopes = [0.0] * count
+        for index in range(1, count - 1):
+            slopes[index] = _hokan_slope(steps[index - 1], steps[index])[0]
+        zero = (0.0,) * len(lines)
+        for index, step, beside in (
+            (0, steps[0], steps[1] if count > 2 else zero),
+            (count - 1, steps[-1], steps[-2] if count > 2 else zero),
+        ):
+            # 2 倍してから割ると、1e308 ほどの差で溢れて無限になる 先に割れば有限のまま
+            guess = tuple(
+                own * (2.0 / 3.0) - other / 3.0 for own, other in zip(step, beside, strict=True)
             )
+            slopes[index] = _hokan_slope(guess, step)[0]
+        if still_start:
+            slopes[0] = 0.0
+        if still_end:
+            slopes[-1] = 0.0
+        paces = [0.0] * count
+        for index in range(1, count - 1):
+            paces[index] = _HOKAN_PACE * 2.0 / (frames[index + 1] - frames[index - 1])
+        paces[0] = _HOKAN_PACE / (frames[1] - frames[0])
+        paces[-1] = _HOKAN_PACE / (frames[-1] - frames[-2])
+        numbers = (*slopes, *(part for step in steps for part in step))
+        if not all(math.isfinite(number) for number in numbers):
+            return None
+        return cls(tuple(frames), tuple(values), tuple(slopes), tuple(paces))
+
+    def at(self, frame: float) -> tuple[float, float]:
+        """``frame``（オブジェクトの頭からのフレーム）での値と、1 フレームあたりの傾き"""
+        index = max(0, min(bisect.bisect_right(self.frames, frame) - 1, len(self.frames) - 2))
+        left, right = self.frames[index], self.frames[index + 1]
+        span = right - left
+        moved, speed = _hermite(
+            0.0,
+            self.paces[index] * span,
+            1.0,
+            self.paces[index + 1] * span,
+            (frame - left) / span,
         )
-    return controls
+        value, slope = _hermite(
+            self.values[index],
+            self.slopes[index],
+            self.values[index + 1],
+            self.slopes[index + 1],
+            moved,
+        )
+        # 掛けてから割ると、値も傾きも有限なのに途中で溢れる（PR #669 の CodeRabbit の指摘）
+        return value, slope * (speed / span)
+
+    def pieces(
+        self, shift: int, work: int | None, points: int | None
+    ) -> tuple[list[tuple[int, float, tuple[float, float, float, float] | None, bool]] | None, int]:
+        """キーフレームにする点（フレーム・値・次の点までのベジェの制御点・式から外れるか）
+
+        区間ごとに、両端の値と傾きで作った 3 次の曲線が式と :data:`_HOKAN_TOLERANCE` の内で重なる
+        まで、真ん中のフレームで区切る 値が変わらず両端の傾きも 0 の区間は止まったまま（AviUtl2 も
+        1 画素も動かなかった） 最後の点は制御点を持たない 1 フレームの区切りで上限に収まらない物は
+        いちばん近いベジェにして、外れると印を付ける（:meth:`_closest`）
+
+        値は :func:`_hokan` が 2 の冪（``2 ** shift``）で割った物 上限の 0.05 も同じ数で割って比べる
+        確かめた手間（:data:`_PIECE_WORK` :data:`_CLOSEST_WORK`）が ``work`` を、区切って足す点
+        （中間点のほかのキー）が ``points`` を越えると分かったら止めて ``None``
+        どちらも ``None`` なら抑えない 止めたときも、それまでの手間を 2 つ目に返す
+        捨てた区切りの手間も枠から引かないと、次の行やオブジェクトで同じ計算を何度も繰り返せる
+        （PR #669 の CodeRabbit の指摘）
+        """
+        used = 0
+        found: list[tuple[int, float, tuple[float, float, float, float] | None, bool]] = []
+        spread = max(self.values) - min(self.values)
+        reach = max(abs(slope) for slope in self.slopes)
+        tolerance = max(math.ldexp(_HOKAN_TOLERANCE, -shift), _HOKAN_RELATIVE * max(spread, reach))
+        for index in range(len(self.frames) - 1):
+            left, right = self.frames[index], self.frames[index + 1]
+            if (
+                self.values[index] == self.values[index + 1]
+                and self.slopes[index] == 0.0
+                and self.slopes[index + 1] == 0.0
+            ):
+                found.append((left, self.values[index], None, False))
+                continue
+            waiting = [(left, right)]
+            while waiting:
+                # 待っている区切りも 1 つ以上のキーになる 中間点のキー（ここまでの区間と、この
+                # 区間の頭）を除いた数が、区切って足す点
+                if points is not None and len(found) + len(waiting) - index - 1 > points:
+                    return None, used
+                if work is not None and used + _PIECE_WORK > work:
+                    return None, used
+                start, end = waiting.pop()
+                used += _PIECE_WORK
+                control = self._piece(start, end, tolerance)
+                rough = False
+                if control is False:
+                    if end - start > 1:
+                        middle = (start + end) // 2
+                        waiting.append((middle, end))
+                        waiting.append((start, middle))
+                        continue
+                    if work is not None and used + _CLOSEST_WORK > work:
+                        return None, used
+                    used += _CLOSEST_WORK
+                    control, rough = self._closest(start, tolerance)
+                found.append((start, self.at(start)[0], control, rough))
+        found.append((self.frames[-1], self.values[-1], None, False))
+        return found, used
+
+    def _shape(self, start: int, end: int) -> tuple[Polynomial, float]:
+        """``start`` から ``end`` の式を、区切りの中の進み具合（0..1）の多項式にした物と、割った数
+
+        区切りは中間点をまたがないので、時間の 3 次式に値の 3 次式を重ねた 9 次の多項式になる
+        大きい値は 2 乗で溢れるので、両端の値と傾きのいちばん大きい物で割って作る
+        """
+        index = max(0, min(bisect.bisect_right(self.frames, start) - 1, len(self.frames) - 2))
+        left, right = self.frames[index], self.frames[index + 1]
+        span = right - left
+        scale = max(
+            1.0,
+            *(abs(number) for number in self.values[index : index + 2]),
+            *(abs(number) for number in self.slopes[index : index + 2]),
+        )
+        moved = _hermite_polynomial(
+            0.0, self.paces[index] * span, 1.0, self.paces[index + 1] * span
+        )
+        value = _hermite_polynomial(
+            self.values[index] / scale,
+            self.slopes[index] / scale,
+            self.values[index + 1] / scale,
+            self.slopes[index + 1] / scale,
+        )
+        local = Polynomial([(start - left) / span, (end - start) / span])
+        shape: Polynomial = value(moved(local))
+        return shape, scale
+
+    def _piece(
+        self, start: int, end: int, tolerance: float
+    ) -> tuple[float, float, float, float] | Literal[False] | None:
+        """``start`` から ``end`` を 1 本のベジェで表した制御点 表せなければ ``False``
+
+        両端の値と傾きで作った 3 次の曲線と式の差を、区切りの中のすべての時刻で上限と比べる
+        フレームの間も比べるのは、モーションブラーがフレームの間の時刻でも位置を読むため
+        いくつかの時刻だけで比べると、その間で越えても気付かない（PR #669 の CodeRabbit の指摘
+        314,-341,-169 の 74 から 77 は 7 つの時刻では収まり、75.65 フレームの辺りで 0.051 ずれた）
+        式も 3 次の曲線も多項式なので、差のいちばん大きい所は差の導関数の根から求まる
+        """
+        first, out = self.at(start)
+        last, into = self.at(end)
+        span = end - start
+        rise = last - first
+        shape, scale = self._shape(start, end)
+        if rise == 0.0:
+            # 値の戻ってくる区切りは、止まったままと比べる（下の ``None``）
+            guess = Polynomial([first / scale])
+        else:
+            guess = _hermite_polynomial(
+                first / scale, out / scale * span, last / scale, into / scale * span
+            )
+        if not _largest(shape - guess) <= tolerance / scale:
+            return False
+        if rise == 0.0:
+            # 値が戻ってくる区切り（組の相手のせいで、止まる軸が行き過ぎて戻る所） ベジェは差を
+            # 掛けて動くので表せない 両端の傾きが 0 で、中の差も上限の内なら止まったまま
+            return None
+        return (1.0 / 3.0, out * span / (3.0 * rise), 2.0 / 3.0, 1.0 - into * span / (3.0 * rise))
+
+    def _closest(
+        self, start: int, tolerance: float
+    ) -> tuple[tuple[float, float, float, float] | None, bool]:
+        """1 フレームの区切りにいちばん近いベジェの制御点と、上限を越えて外れるか
+
+        整数のフレームにしかキーを打てないので、これ以上は区切れない 両端の傾きで作る形だと
+        0,600,0 を 1 フレームずつ動かす物は 11 ずれるが、制御点の横の位置も動かすと 0.6 まで寄る
+        横の位置を升目（:func:`_closest_grid`）から選び、縦の位置は最小二乗で決める 値が行って
+        戻る区切り（両端が同じ値）はベジェで表せないので止めたままにする 外れるかは、選んだ
+        ベジェの媒介変数を細かく刻んで、その時刻の式と比べて決める
+        """
+        shape, scale = self._shape(start, start + 1)
+        first = self.at(start)[0] / scale
+        rise = self.at(start + 1)[0] / scale - first
+        bound = tolerance / scale
+        if rise == 0.0:
+            return None, not _largest(shape - first) <= bound
+        corners, near, far, end = _closest_grid()
+        times = np.arange(1, _CLOSEST_SAMPLES) / _CLOSEST_SAMPLES
+        rest = (shape(times) - first) / rise - end
+        aa = np.sum(near * near, axis=1)
+        ab = np.sum(near * far, axis=1)
+        bb = np.sum(far * far, axis=1)
+        ar = np.sum(near * rest, axis=1)
+        br = np.sum(far * rest, axis=1)
+        determinant = aa * bb - ab * ab
+        usable = np.abs(determinant) >= 1e-15
+        if not np.any(usable) or not math.isfinite(rise):
+            return None, True
+        safe = np.where(usable, determinant, 1.0)
+        first_height = (ar * bb - br * ab) / safe
+        second_height = (aa * br - ab * ar) / safe
+        misses = np.abs(near * first_height[:, None] + far * second_height[:, None] - rest)
+        worst = np.where(usable, np.max(misses, axis=1), np.inf)
+        if not np.any(np.isfinite(worst)):
+            return None, True
+        best = int(np.argmin(worst))
+        x1, x2 = (float(part) for part in corners[best])
+        y1, y2 = float(first_height[best]), float(second_height[best])
+        sweep = np.linspace(0.0, 1.0, _CLOSEST_CHECK + 1)
+        along = _bezier_part(sweep, x1, x2)
+        height = _bezier_part(sweep, y1, y2)
+        missed = float(np.max(np.abs(shape(along) - (first + rise * height))))
+        return (x1, y1, x2, y2), not missed <= bound
 
 
 # --- 回転 と (回転)（#606） ---------------------------------------------------------------
@@ -694,6 +1125,14 @@ _BAKE_BUDGET = 1_000_000
 #: （PR #647 の CodeRabbit の指摘）
 _SCRATCH_BUDGET = 5_000_000
 
+#: 1 回の読み込みで、補間移動の区切りを確かめるのに使ってよい手間の合計
+#: 単位は :data:`_PIECE_WORK` と同じ（焼く点いくつぶん）
+#: 焼いてみる枠（:data:`_SCRATCH_BUDGET`）とは分ける 分けないと、補間移動の多い読み込みで枠を
+#: 使い切り、後ろのオブジェクトの回転や反復移動が先頭の値で止まる（PR #669 の CodeRabbit の指摘）
+#: 尽きたら、その先の補間移動は区切らずに中間点を直線で結ぶ 単位の 1 は 1.65 マイクロ秒ほどで、
+#: 焼く点の 1 つ（2 マイクロ秒ほど）と同じ桁なので、2 つの枠を使い切る読み込みも同じ桁の時間で終わる
+_CURVE_BUDGET = 5_000_000
+
 #: 取っておく組の相手の値の数（行・区切り・項目名の組） 1 つのオブジェクトの中で、同じ相手を
 #: 複数の軸から読むのに使い回す 取り置きはオブジェクトを焼き終えたら捨てる
 _PARTNER_KEEP = 8
@@ -715,6 +1154,8 @@ class BakeTally:
     #: 焼いてみるのに使える残りの数（:data:`_SCRATCH_BUDGET`）
     #: 既定は作ったときの値（試験で小さくできるように、定義のときに決めない）
     scratch: int = field(default_factory=lambda: _SCRATCH_BUDGET)
+    #: 補間移動の区切りを確かめるのに使える残りの手間（:data:`_CURVE_BUDGET`）
+    curve_work: int = field(default_factory=lambda: _CURVE_BUDGET)
 
     @property
     def grew(self) -> bool:
@@ -728,9 +1169,12 @@ class _Trial:
 
     #: 焼いてみるのに使える残り
     room: int
-    #: 出力に残る点（組の相手の軸を除く）
+    #: 出力に残る焼いた点（組の相手の軸を除く）
     out: int = 0
-    #: 補間移動で足したベジェの点
+    #: 出力に残る、補間移動を区切って足したキー（中間点のキーは入らない） 焼いた点と同じく
+    #: 作品に残るので、採るかどうかは ``out`` と合わせて決める
+    added: int = 0
+    #: 補間移動のベジェのキー 保存の大きさを確かめるきっかけ（``BakeTally.grew``）だけに使う
     curves: int = 0
     #: 焼いてみる枠が尽きた
     failed: bool = False
@@ -750,6 +1194,8 @@ _trial: ContextVar[_Trial | None] = ContextVar("aviutl_bake_trial", default=None
 _holding: ContextVar[bool] = ContextVar("aviutl_bake_holding", default=False)
 #: 先頭の値だけを使い、作品に残さない値を出している間は真（:func:`unkept`）
 _unkept: ContextVar[Unkept | None] = ContextVar("aviutl_bake_unkept", default=None)
+#: 補間移動を区切らずに中間点を直線で結んで写し直している間は真（:func:`baked_object`）
+_straight: ContextVar[bool] = ContextVar("aviutl_bake_straight", default=False)
 #: 組の相手の値を出している間は真（:func:`_member_values`）
 _partnering: ContextVar[bool] = ContextVar("aviutl_bake_partnering", default=False)
 
@@ -789,21 +1235,36 @@ def baked_object[T](build: Callable[[CompatibilityReport], T], log: Compatibilit
     tally = _budget.get()
     if tally is None or _trial.get() is not None or _holding.get():
         return build(log)
-    if tally.scratch > 0:
+    before = tally.scratch
+    for straight in (False, True):
+        # 区切って足す点と焼いた点を合わせて枠を越えたら、まず補間移動を直線へ戻して数え直す
+        # 焼いた点だけなら入る物を、曲線のせいで回る動きや反復移動ごと先頭の値で止めない
+        # （PR #669 の CodeRabbit の指摘 main で動いていた物を失わない）
+        if straight:
+            # 直線へ戻して焼き直す分は、焼いてみる枠から 2 度引かない 1 度目に焼いた点も
+            # 2 度目と同じなので、main と同じだけ焼ける 手間は多くて 2 倍に収まる
+            tally.scratch = before
+        if tally.scratch <= 0:
+            break
         trial = _Trial(tally.scratch)
         notes = CompatibilityReport()
         token = _trial.set(trial)
+        lined = _straight.set(straight)
         try:
             result = build(notes)
         finally:
+            _straight.reset(lined)
             _trial.reset(token)
         tally.scratch = trial.room
-        if not trial.failed and trial.out <= tally.left:
-            tally.left -= trial.out
+        if not trial.failed and trial.out + trial.added <= tally.left:
+            tally.left -= trial.out + trial.added
             tally.baked += trial.out
             tally.curves += trial.curves
             log.merge(notes.records())
             return result
+        if trial.failed or not trial.added or trial.out > tally.left:
+            # 直線へ戻しても入らない（焼いた点だけで越えるか、焼いてみる枠が尽きた）
+            break
     held = _holding.set(True)
     try:
         return build(log)
@@ -899,8 +1360,52 @@ def _scrap(count: int) -> None:
     trial.room -= count
 
 
+def _work_room() -> int | None:
+    """補間移動の区切りを確かめるのに使える手間（:data:`_CURVE_BUDGET`） 枠の外なら ``None``
+
+    焼いてみている間も写し直している間も、読み込みの補間移動の枠を使う 焼いてみる枠
+    （回転や反復移動の点）からは取らない
+    """
+    tally = _budget.get()
+    return None if tally is None else tally.curve_work
+
+
+def _worked(count: int) -> None:
+    """補間移動の区切りを確かめた手間を :func:`_work_room` と同じ枠から引く 捨てた物の分も引く"""
+    tally = _budget.get()
+    if tally is not None:
+        tally.curve_work -= min(count, tally.curve_work)
+
+
+def _point_room() -> int | None:
+    """補間移動を区切って足せるキーの数 焼いてみている間と枠の外は ``None``（ここでは抑えない）
+
+    焼いてみている間は、焼いた点と合わせて :func:`baked_object` が決める
+    """
+    if _trial.get() is not None:
+        return None
+    tally = _budget.get()
+    return None if tally is None else tally.left
+
+
+def _added(count: int) -> None:
+    """補間移動を区切って足したキーを、作品に残る点として数える
+
+    焼いてみている間は数えるだけで、採るかどうかは :func:`baked_object` が焼いた点と合わせて決める
+    そうでなければ出力の枠から取る（区切る前に :func:`_point_room` で入ると確かめている）
+    """
+    trial = _trial.get()
+    if trial is not None:
+        if trial.counting:
+            trial.added += count
+        return
+    tally = _budget.get()
+    if tally is not None:
+        tally.left -= min(count, tally.left)
+
+
 def _curved(count: int) -> None:
-    """補間移動で足したベジェの点を数える 保存の大きさを確かめるきっかけにする"""
+    """補間移動のベジェのキーを数える 保存の大きさを確かめるきっかけにする（枠からは取らない）"""
     trial = _trial.get()
     if trial is not None:
         if trial.counting:
@@ -1248,6 +1753,74 @@ def _slerp(a: Quaternion, b: Quaternion, amount: float) -> Quaternion:
     return (mixed[0] / norm, mixed[1] / norm, mixed[2] / norm, mixed[3] / norm)
 
 
+def _multiply(a: Quaternion, b: Quaternion) -> Quaternion:
+    """4 元数の積 ``a`` の後に ``b`` を回す（体に付いた軸で ``b`` を回す）"""
+    w1, x1, y1, z1 = a
+    w2, x2, y2, z2 = b
+    return (
+        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+        w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+        w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+    )
+
+
+def _logarithm(q: Quaternion) -> tuple[float, float, float]:
+    """単位 4 元数の回転の軸に、回す角度の半分（ラジアン）を掛けた物"""
+    w, x, y, z = q
+    size = math.sqrt(x * x + y * y + z * z)
+    if size < 1e-12:
+        return 0.0, 0.0, 0.0
+    angle = math.atan2(size, w)
+    return x / size * angle, y / size * angle, z / size * angle
+
+
+def _exponent(vector: Sequence[float]) -> Quaternion:
+    """:func:`_logarithm` の逆"""
+    x, y, z = vector
+    size = math.sqrt(x * x + y * y + z * z)
+    if size < 1e-12:
+        return 1.0, 0.0, 0.0, 0.0
+    scale = math.sin(size) / size
+    return math.cos(size), x * scale, y * scale, z * scale
+
+
+def _continuous(nodes: Sequence[Quaternion]) -> list[Quaternion]:
+    """隣と内積が負にならないよう裏返した向きの並び
+
+    同じ向きでも符号で内側の点（:func:`_rotated_inner`）の置き場所が変わる 裏返さないと、
+    区間の回転を 180 度より大きい向きで数え、AviUtl2 の回らない遠回りをする
+    """
+    found = [nodes[0]]
+    for node in nodes[1:]:
+        if sum(left * right for left, right in zip(found[-1], node, strict=True)) < 0.0:
+            node = (-node[0], -node[1], -node[2], -node[3])
+        found.append(node)
+    return found
+
+
+def _rotated_inner(nodes: Sequence[Quaternion]) -> list[Quaternion]:
+    """補間移動(回転) の中間点ごとの内側の点（#661）
+
+    AviUtl2 v2.1.6a に描かせた 31 本（1 軸の折り返し・比・遠回り・旗・X と Y の組）から突き止めた
+    区間 k の回転（体に付いた軸）を ``v_k`` として、中間点 i の内側の点は向き ``q_i`` から
+    ``v_i - v_(i-1)`` の :data:`_ROTATED_INNER` 倍だけ戻した所 両端の外は回転 0 と見る
+    区間の中は :func:`_turned` が両端の回転と内側の点どうしの回転を 4t(1-t) で寄せる
+    1 軸だけなら角度の 3 次の曲線になり、端の速さは区間の回転の 1/√3 と隣の 1 - 1/√3 の和
+    """
+    turns = [(0.0, 0.0, 0.0)]
+    for left, right in itertools.pairwise(nodes):
+        conjugate = (left[0], -left[1], -left[2], -left[3])
+        turns.append(_logarithm(_multiply(conjugate, right)))
+    turns.append((0.0, 0.0, 0.0))
+    found: list[Quaternion] = []
+    for index, node in enumerate(nodes):
+        before, after = turns[index], turns[index + 1]
+        step = [-_ROTATED_INNER * (late - early) for early, late in zip(before, after, strict=True)]
+        found.append(_multiply(node, _exponent(step)))
+    return found
+
+
 def _still(frame: int) -> float:
     """組の相手の行が無いときの値 書かれていない項目は 0 と見る（既定の位置と角度が 0 なので）"""
     del frame
@@ -1340,7 +1913,7 @@ def _turned(
     測った（#606 の m6lr m7lr X が -300 から 300 へ動く行は 60 から -60 へ 0 を通って動き、
     Y も (回転) で -150 から 150 なら X は -120 から ±180 をまたいで 120 へ動いた）
     組の相手が (回転) でなければ、その行の区切りの値を角度に使い、相手の行はそのまま動く
-    補間移動(回転) は回す割合を測った形（:data:`_HOKAN_ROTATED_TWO`）で進める
+    補間移動(回転) は中間点の前後の向きも使って曲げて回す（:func:`_rotated_inner`）
 
     戻した角度は ±180 で折り返す ``angular`` の項目（角度として描く）は、隣の点と同じ周へ
     そろえて逆向きに 1 周しないようにする 位置の項目は折り返しの前後が別の位置なので、
@@ -1369,15 +1942,23 @@ def _turned(
     if plan is None or isinstance(plan, str):
         return None
     ends, own = plan
-    if not _fits((left, right, _between(a, b)) for left, right, a, b in ends):
-        # 区間の両端の向きから打つ点の数を数え、値を出す前に止める 折り返しで足す点は値を出す
-        # まで分からないので、越えたかどうかの最後は :func:`_baked` が実際の数で決める
+    nodes = _continuous([ends[0][2], *(b for _, _, _, b in ends)])
+    inner = _rotated_inner(nodes) if motion.method.startswith("補間移動") else None
+    spans = [
+        (left, right, _turn_amount(nodes[index], nodes[index + 1], inner, index))
+        for index, (left, right, _, _) in enumerate(ends)
+    ]
+    if not _fits(spans):
+        # 打つ点の数を値を出す前に数えて止める 数え方は下で打つ物と同じ :func:`_turn_amount`
+        # 折り返しで足す点は値を出すまで分からないので、越えたかどうかの最後は
+        # :func:`_baked` が実際の数で決める
         _too_many(log, label)
         return []
-    curve = _HOKAN_ROTATED_TWO if motion.method.startswith("補間移動") else None
     origin = points[0]
     samples: list[tuple[int, float]] = []
-    for index, (left, right, a, b) in enumerate(ends):
+    for index, (left, right, amount) in enumerate(spans):
+        a, b = nodes[index], nodes[index + 1]
+        near = None if inner is None else (inner[index], inner[index + 1])
 
         def turn_at(
             frame: int,
@@ -1385,16 +1966,22 @@ def _turned(
             right: int = right,
             a: Quaternion = a,
             b: Quaternion = b,
+            near: tuple[Quaternion, Quaternion] | None = near,
         ) -> float:
             amount = (frame - left) / (right - left)
-            if curve is not None:
-                amount = _ease_curve(amount, curve)
-            return _angles(_slerp(a, b, amount))[own]
+            turned = _slerp(a, b, amount)
+            if near is not None:
+                # 区間の両端を結ぶ回転と、内側の点どうしを結ぶ回転の間を 4t(1-t) で寄せる
+                # 内側の点どうしが 180 度より離れると短い向きで結ぶので、AviUtl2 と同じく遠回りする
+                # （m9lr14 の 0 から 170 は -190 回った）
+                bent = _slerp(near[0], near[1], amount)
+                turned = _slerp(turned, bent, 4.0 * amount * (1.0 - amount))
+            return _angles(turned)[own]
 
         # 区間の頭も入れて折り返しを調べてから、前の区間の終わりと重なる頭を除く 頭を先に除くと、
         # 前の区間の終わりから次の点までの飛びを調べず、直線でつないでしまう
         # （PR #647 の CodeRabbit の指摘 170 180 190 の X は 180 の中間点の直後で -180 へ飛ぶ）
-        part = _segment(left, right, _between(a, b), turn_at, True)
+        part = _segment(left, right, amount, turn_at, True)
         part = _split_jumps(part, turn_at, wraps=angular)
         if index > 0:
             part = part[1:]
@@ -1442,6 +2029,25 @@ def _turn_plan(
         for left, right in itertools.pairwise(frames)
     ]
     return ends, axis
+
+
+def _turn_amount(
+    a: Quaternion, b: Quaternion, inner: Sequence[Quaternion] | None, index: int
+) -> float:
+    """区間 ``index``（向き ``a`` から ``b``）で打つ点の数を決める回る量
+
+    単位は :func:`_between` と同じ（度の 4 倍）
+
+    補間移動(回転) は内側の点へ寄って曲がるので、両端の向きが同じでも途中が動く 両端の差だけで
+    数えると 0,0,90 の始めの区間に頭と終わりしか打たず、フレーム 19 が 4.8 ずれた
+    （PR #669 の CodeRabbit の指摘） 曲線は両端の回転と内側の点どうしの回転の間を動くので、
+    両端と内側の点を結ぶ折れ線の長さを回る量と見る
+    """
+    if inner is None:
+        return _between(a, b)
+    near, far = inner[index], inner[index + 1]
+    bent = _between(a, near) + _between(near, far) + _between(far, b)
+    return max(_between(a, b), bent)
 
 
 def _between(a: Quaternion, b: Quaternion) -> float:
@@ -1513,20 +2119,3 @@ def _line_of(motion: Motion) -> str:
         return text
     tail = f"|{motion.extra}" if motion.extra else ""
     return f"{text},{motion.method},{motion.flags}{tail}"
-
-
-def _ease_curve(amount: float, curve: tuple[float, float, float, float]) -> float:
-    """``cubic-bezier`` の形で進み具合を曲げる キーフレームの補間と同じ計算を使う"""
-    probe = AnimatedValue(
-        0.0,
-        (
-            Keyframe(
-                frame=0,
-                value=0.0,
-                interpolation=Interpolation.BEZIER,
-                control_points=curve,
-            ),
-            Keyframe(frame=1_000_000, value=1.0),
-        ),
-    )
-    return probe.at(amount * 1_000_000)
