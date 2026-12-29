@@ -1132,7 +1132,12 @@ class PreviewWidget(QOpenGLWidget):
             return None
         local = self._frame - camera.timeline_start
         view = camera_view(
-            camera.source.params, local, self._project.settings.resolution, camera.effects
+            camera.source.params,
+            local,
+            self._project.settings.resolution,
+            camera.effects,
+            rate=self._project.settings.frame_rate,
+            start=camera.timeline_start,
         )
         own = self._frame - clip.timeline_start
         # カメラ制御オプションは描く側と同じく、固定の変形でない側に残っている物を見る

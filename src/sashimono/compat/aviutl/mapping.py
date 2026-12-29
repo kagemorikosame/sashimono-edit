@@ -1511,6 +1511,13 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
             at_head = False
             continue
         effect = _filter(entry, points, log)
+        if effect is not None and effect.kind == "camera_shake" and entry.generation >= 2:
+            # AviUtl2 の揺れはレイヤーごとに違い、同じレイヤーならどこから始めても同じだった
+            # （#671） 種の欄にレイヤーの番号（AviUtl2 の 0 始まり）を入れ、作品の側でも
+            # レイヤーの違うカメラが同じ揺れにならないようにする
+            effect = replace(
+                effect, params={**effect.params, "seed": AnimatedValue(float(obj.layer - 1))}
+            )
         head, at_head = at_head, False
         if effect is not None and source is not None and head:
             # テキストのすぐ後ろのグラデーションは、テキストの塗りとして読む（#312）

@@ -10,9 +10,18 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication
 
-from sashimono.core.commands import AddClip, AddTrack, SetKeyframe, SetParam
+from sashimono.core.commands import AddClip, AddMedia, AddTrack, SetKeyframe, SetParam
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND
-from sashimono.core.model import AnimatedValue, Clip, Keyframe, Project, Track, TrackKind
+from sashimono.core.model import (
+    AnimatedValue,
+    Clip,
+    Keyframe,
+    Project,
+    ProjectSettings,
+    Track,
+    TrackKind,
+)
+from sashimono.core.timebase import FrameRate
 from sashimono.effects.sources import CAMERA
 from sashimono.ui.camera_handles import (
     ORBIT_DEGREES_PER_PIXEL,
@@ -320,3 +329,30 @@ def test_a_pivot_behind_the_camera_keeps_moving_but_not_scaling(make_widget: Mak
     # 真ん中を引けば動く
     _drag(widget, (160.0, 90.0), (180.0, 90.0))
     assert recorder.committed
+
+
+def test_the_outline_shakes_with_the_drawn_picture(
+    make_widget: MakeWidget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 壊れると、30fps でない .aup2 の作品で、手ぶれのカメラが撮る絵と選択の枠がずれて動く（#671）
+    from sashimono.engine import camera3d
+    from sashimono.ui import preview
+
+    told: list[tuple[object, object]] = []
+
+    def record(*args: object, **named: object) -> camera3d.CameraView:
+        told.append((named["rate"], named["start"]))
+        return camera3d.camera_view(*args, **named)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(preview, "camera_view", record)
+    camera = Clip(timeline_start=0, duration=60, source=CAMERA.create())
+    media = _media()
+    picture = _clip(media)
+    project = AddMedia(media).apply(Project.create(ProjectSettings(frame_rate=FrameRate(60))))
+    for index, clip in enumerate((camera, picture)):
+        track = Track(kind=TrackKind.VIDEO, name=f"V{index + 1}")
+        project = AddClip(track.id, clip).apply(AddTrack(track).apply(project))
+    widget = make_widget(project, picture.id)
+    widget.set_camera_view(True)
+    widget._camera_outline(picture, camera, None)
+    assert told and set(told) == {(FrameRate(60), 0)}
