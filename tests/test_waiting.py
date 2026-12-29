@@ -49,20 +49,30 @@ def test_the_place_is_recorded_while_the_step_is_stuck(
 
 
 def test_waiting_between_steps_is_not_recorded_as_a_stall(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """返った仕事の時刻を残すと、次の仕事までの待ちを止まったと書く 書くのは 1 度だけなので、
-    その後で本当に止まった所が残らない（PR #675 のレビュー）"""
-    monkeypatch.setattr(waiting, "STALL_SECONDS", 0.05)
-    recorded = _tell_when_recorded(monkeypatch)
-    steps: list[bool] = []
+    その後で本当に止まった所が残らない（PR #675 のレビュー）
 
-    def step() -> None:
-        # 1 回目はすぐ返る 2 回目が始まる前に書かれていれば、待ちを数えている
-        steps.append(recorded.is_set())
-        if len(steps) == 2:
-            _stuck_in_the_window(recorded)
+    見張るスレッドを立てず、偽の時計を進めて 1 回ずつ見させる 実際の秒で区切ると、混んだ機械で
+    すぐ返るはずの仕事が間に合わずに落ちる
+    """
+    now = 0.0
+    looked: list[bool] = []
 
-    waiting.wait_until(lambda: len(steps) == 2, "2 回目で止まる仕事", step=step, pause=0.5)
-    assert steps == [False, False]
-    assert "_stuck_in_the_window" in capsys.readouterr().err
+    def pass_the_limit() -> None:
+        nonlocal now
+        now += waiting.STALL_SECONDS
+        looked.append(recorder.look())
+
+    works = iter([lambda: None, pass_the_limit])
+    recorder = waiting._StallRecorder("2 回目で止まる仕事", lambda: next(works)(), lambda: now)
+
+    recorder.step()
+    pass_the_limit()
+    assert looked == [False]
+    assert capsys.readouterr().err == ""
+
+    recorder.step()
+    assert looked == [False, True]
+    assert "2 回目で止まる仕事" in capsys.readouterr().err

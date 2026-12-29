@@ -517,7 +517,9 @@ def _video_options(codec: str, settings: ExportSettings) -> dict[str, str]:
     既定の指定を足さない 足すと本人の指定が黙って消える（PR #675 のレビュー）
     """
     options = encoder_options(codec, settings.video_bitrate)
-    if {"asm", "no-asm"} & set(_param_keys(settings.options.get("x264opts", ""))):
+    keys = _param_keys(settings.options.get("x264opts", ""))
+    # x264 は頭の no と no- を「切る」と読むので、noasm も no-asm も asm の指定
+    if any(key.removeprefix("no").removeprefix("-") == "asm" for key in keys):
         options.pop("x264-params", None)
     ours, theirs = options.get("x264-params"), settings.options.get("x264-params")
     if ours and theirs:
@@ -540,10 +542,15 @@ def _encode_frame(
 
 
 def _param_keys(text: str) -> list[str]:
-    """まとめ書きのオプション（``x264-params`` など）の中の項目の名前"""
+    """まとめ書きのオプション（``x264-params`` など）の中の項目の名前
+
+    x264 と同じく ``_`` は ``-`` と同じに見る
+    """
     # 項目の区切りは ``:`` 、名前と値は ``=`` x264opts だけは ``,`` で区切った書き方も通る
     return [
-        item.split("=", 1)[0].strip().lower() for item in text.replace(",", ":").split(":") if item
+        item.split("=", 1)[0].strip().lower().replace("_", "-")
+        for item in text.replace(",", ":").split(":")
+        if item
     ]
 
 

@@ -57,9 +57,13 @@ class _StallRecorder:
     書くのは 1 つの待ちで 1 度だけ 標準エラーへ書くので、試験が通れば表に出ない
     """
 
-    def __init__(self, what: str, step: Callable[[], None]) -> None:
+    def __init__(
+        self, what: str, step: Callable[[], None], clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self._what = what
         self._step = step
+        #: 試験が偽の時計を渡し、機械の速さに頼らずに秒を進める
+        self._clock = clock
         #: 今の 1 回を始めた時刻 仕事の外にいる間は ``None``（次の仕事までの待ちは数えない）
         self._began: float | None = None
         #: 始まりと終わりを、書くスレッドへ知らせる 書いている間は仕事の終わりも待たせる
@@ -85,7 +89,7 @@ class _StallRecorder:
         本当に止まった所を書けない（PR #675 のレビュー）
         """
         with self._changed:
-            self._began = time.monotonic()
+            self._began = self._clock()
             self._changed.notify()
         try:
             self._step()
@@ -94,22 +98,22 @@ class _StallRecorder:
                 self._began = None
 
     def _watch(self) -> None:
+        with self._changed:
+            while not self._over and not self.look():
+                left = None
+                if self._began is not None:
+                    left = max(0.0, self._began + STALL_SECONDS - self._clock())
+                self._changed.wait(left)
+
+    def look(self) -> bool:
+        """今の 1 回が長く返っていなければ書き残す 書いたら真"""
         # 鍵を持ったまま書く 書く間に仕事が返って先へ進むと、抜けた後の居場所が残る
         with self._changed:
-            while not self._over:
-                if self._began is None:
-                    self._changed.wait()
-                    continue
-                left = self._began + STALL_SECONDS - time.monotonic()
-                if left > 0:
-                    self._changed.wait(left)
-                    continue
-                print(
-                    f"--- {self._what}を待つ間の仕事が {STALL_SECONDS:g} 秒返らない",
-                    file=sys.stderr,
-                )
-                dump_threads()
-                return
+            if self._began is None or self._clock() < self._began + STALL_SECONDS:
+                return False
+            print(f"--- {self._what}を待つ間の仕事が {STALL_SECONDS:g} 秒返らない", file=sys.stderr)
+            dump_threads()
+            return True
 
 
 def _wait(

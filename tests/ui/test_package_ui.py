@@ -36,7 +36,7 @@ from sashimono.ui.workspace import Preferences
 from tests.ai.conftest import allow_sending
 from tests.media_fixtures import SampleMedia
 from tests.ui.ai_tool_calls import call_tool
-from tests.waiting import wait_until
+from tests.waiting import GUARD_SECONDS, wait_until
 
 #: AI がファイルを書けるのは、書く先のフォルダを書き終えるまで押さえられる所だけ（Windows・Linux・
 #: macOS #610 :func:`~sashimono.ai.safety.pin_holds_the_folder` 押さえられない所では確かめの箱を
@@ -45,9 +45,6 @@ from tests.waiting import wait_until
 HELD_WRITES = pytest.mark.skipif(
     not pin_holds_the_folder(), reason="この OS では書く先のフォルダを押さえられない"
 )
-
-#: 閉じる窓が固まったと見なして、試験の側から放すまでの秒 ふつうは待たずに閉じる
-GIVE_UP_SECONDS = 60.0
 
 
 def _project(sample: SampleMedia) -> Project:
@@ -222,10 +219,12 @@ def test_closing_while_unpacking_does_not_wait_for_the_package(
     package.write_bytes(b"")
     release = _held_open(monkeypatch)
     window._start_package_open(package, by_assistant=True)
-    closing = threading.Timer(GIVE_UP_SECONDS, release.set)
-    closing.start()
+    # 閉じる速さは見ない 頼みが届かない崩れで試験ごと固まらないよう、長い上限で放すだけ
+    give_up = threading.Timer(GUARD_SECONDS, release.set)
+    give_up.daemon = True
+    give_up.start()
     window.close()
-    closing.cancel()
+    give_up.cancel()
     assert not release.is_set(), "止める頼みで抜けず、試験が放すまで窓が閉じなかった"
 
 

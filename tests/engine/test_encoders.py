@@ -275,24 +275,41 @@ class TestX264Options:
     @pytest.mark.parametrize(
         "options",
         [
-            {"x264opts": "asm=sse2"},
-            {"x264opts": "keyint=30:asm=sse2"},
-            {"x264-params": "asm=sse2"},
+            # 値を省いて頭に no を付けた書き方は x264opts だけが受ける（x264-params は = が要る）
+            *({"x264opts": item} for item in ("noasm", "no-asm", "no_asm")),
+            *(
+                {name: item}
+                for name in ("x264opts", "x264-params")
+                for item in ("asm=sse2", "asm=0", "noasm=1", "no-asm=1", "no_asm=1")
+            ),
+            {"x264opts": "keyint=30:no_asm=1"},
+            {"x264-params": "keyint=30:no_asm=1"},
             {"x264opts": "asm=sse2", "x264-params": "keyint=30"},
         ],
+        ids=lambda options: " ".join(f"{name}:{value}" for name, value in options.items()),
     )
     def test_the_users_own_asm_wins(
         self, options: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """FFmpeg は ``x264-params`` を ``x264opts`` より後に当てるので、既定を足すだけだと
-        ``x264opts`` に書いた本人の指定が黙って消える 実際に開いて、x264 が使うと言う命令で見る"""
+        ``x264opts`` に書いた本人の指定が黙って消える x264 が受ける書き方を並べ、実際に開いて、
+        本人の指定だけを渡した時と同じ命令を使うかで見る"""
         if "SSE4.2" not in _x264_capabilities({}):
             pytest.skip("SSE2 までにしても一覧が変わらない CPU")
         monkeypatch.setattr(native, "cpu_has_avx512", lambda: True)
         settings = exporter.ExportSettings(path=tmp_path / "a.mp4", options=options)
         said = _x264_capabilities(exporter._video_options("libx264", settings))
-        assert "SSE2" in said
+        assert said == _x264_capabilities(options)
         assert "SSE4.2" not in said
+
+    @pytest.mark.parametrize("item", ["no-asm=0", "no_asm=0", "noasm=0"])
+    def test_asking_for_every_instruction_is_also_the_users_choice(
+        self, item: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        # 切らない（使える命令を全部使う）と書いた人の指定を、AVX2 までに狭めない
+        monkeypatch.setattr(native, "cpu_has_avx512", lambda: True)
+        settings = exporter.ExportSettings(path=tmp_path / "a.mp4", options={"x264opts": item})
+        assert exporter._video_options("libx264", settings) == {"x264opts": item}
 
     def test_other_x264opts_keep_the_default(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
