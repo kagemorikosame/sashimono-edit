@@ -2691,7 +2691,14 @@ class FrameRenderer:
             return
         resolution = self._project.settings.resolution
         local = frame - camera.timeline_start
-        view = camera_view(camera.source.params, local, resolution, camera.effects)
+        view = camera_view(
+            camera.source.params,
+            local,
+            resolution,
+            camera.effects,
+            rate=rate,
+            start=camera.timeline_start,
+        )
         layer = self._layer("camera", depth)
         stage = self._camera_stage(depth)
         stage.begin()

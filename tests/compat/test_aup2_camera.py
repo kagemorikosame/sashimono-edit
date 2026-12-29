@@ -665,3 +665,42 @@ def test_an_aviutl1_camera_keeps_the_old_look() -> None:
     # 向きは作った作品のカメラと同じ（上を選び直す）
     made = camera_view({**params, "manner": "native"}, 0, (640, 360))
     assert (view.basis() == made.basis()).all()
+
+
+_SHAKE = "effect.name=手ぶれ\n振幅=50.0\n角度=5.00\n間隔=20.0\n"
+
+
+def test_the_layer_picks_the_shake(tmp_path: Path) -> None:
+    # AviUtl2 の揺れはレイヤーごとに違い、同じレイヤーなら開始のフレームやオブジェクトの番号に
+    # よらず同じだった（#671 の r1 と r3） 種の欄にレイヤーの番号を入れないと、レイヤーの違う
+    # カメラが全部同じ揺れになる
+    text = (
+        HEAD
+        + _camera_object(0, layer=0, extra=f"[0.1]\n{_SHAKE}")
+        + _camera_object(1, layer=3, extra=f"[1.1]\n{_SHAKE}")
+        + _text_object(2, layer=5)
+    )
+    project = place(text, project_with(LayerMode.MIXED), tmp_path)
+    seeds = [
+        _number(effect.params["seed"])
+        for clip in _clips(project)
+        for effect in clip.effects
+        if effect.kind == "camera_shake"
+    ]
+    assert sorted(seeds) == [0.0, 3.0]
+
+
+def test_an_aviutl1_shake_keeps_its_seed() -> None:
+    # 壊れると、AviUtl1 の .exo の手ぶれが前の版と違う揺れになる（AviUtl1 は測っていない）
+    from sashimono.compat.aviutl.exo import parse_exo
+    from sashimono.compat.aviutl.mapping import map_exo
+    from sashimono.core.model import ProjectSettings
+
+    shaken = _EXO_CAMERA.replace("layer=1", "layer=4")
+    shake = "[0.1]\n_name=手ぶれ\n振幅=50.0\n角度=5.00\n間隔=20.0\n"
+    exo = parse_exo(shaken + shake)
+    project = Project.create(ProjectSettings(width=640, height=360))
+    project = apply(project, map_exo(exo, project, report=CompatibilityReport()))
+    camera = next(clip for clip in _clips(project) if clip.is_camera)
+    (effect,) = [effect for effect in camera.effects if effect.kind == "camera_shake"]
+    assert _number(effect.params["seed"]) == 0.0
