@@ -43,6 +43,7 @@
     "（照らして消す途中で残った物を {places} に残した）": " (items left over from an interrupted checked removal were kept at {places})",
     "照らした後に替わって元の名前へ戻せなかった物を {places} に残した": "items that changed after being checked could not be put back and were kept at {places}",
     "{folder} の中の {name}（親のフォルダが動いたので場所が分からない）": "{name} inside {folder} (the location is unknown because the parent folder was moved)",
+    "{name}（親のフォルダが動いたので場所が分からない）": "{name} (the location is unknown because the parent folder was moved)",
     "{count} 件を素材一覧へ読み込んだ": "Imported {count} item(s) into the media list",
     "{count} 件を読み込んだ": "Imported {count} item(s)",
     "{count} 件を読み込んだ {note}": "Imported {count} item(s). {note}",

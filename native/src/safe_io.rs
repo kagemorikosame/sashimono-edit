@@ -1908,6 +1908,25 @@ mod os {
         result.map(|()| names)
     }
 
+    /// 開いたフォルダ `handle` の中のフォルダ `name` を、その手から辿らずに開いて見る
+    /// 返すのは（中に物があるか, 今の場所） 今の場所は開いた手から取り、取れなければ無し
+    /// （[`place_of`] 覚えた道 `folder` は、今もそこを指す時だけ使う） 名前の道で開き直すと、
+    /// 親を改名された後は何も無い所を見て、残りを知らせから落とす（#667 の 9 回目の講評）
+    pub fn look_inside(
+        handle: Handle,
+        folder: &Path,
+        name: &OsStr,
+    ) -> io::Result<(bool, Option<OsString>)> {
+        let text = c_text(name)?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: text は NUL で終わる
+        let opened = Owned(check(unsafe {
+            libc::openat(descriptor(handle)?, text.as_ptr(), flags)
+        })?);
+        let filled = !list(Handle::from(opened.0), folder)?.is_empty();
+        Ok((filled, place_of(opened.0, &folder.join(name))))
+    }
+
     #[cfg(target_os = "linux")]
     fn errno() -> *mut libc::c_int {
         // SAFETY: 今のスレッドの errno の場所を返すだけ
@@ -3695,6 +3714,18 @@ mod os {
             .collect()
     }
 
+    /// Windows は名前で並べる 押さえていない手は親の改名を止めないが、並べるのも中を見るのも
+    /// 同じ名前の道で行うので、見た物と知らせる場所は食い違わない
+    pub fn look_inside(
+        _handle: Handle,
+        folder: &Path,
+        name: &OsStr,
+    ) -> io::Result<(bool, Option<OsString>)> {
+        let place = folder.join(name);
+        let filled = std::fs::read_dir(&place)?.next().is_some();
+        Ok((filled, Some(place.into_os_string())))
+    }
+
     /// 読むために開く リンクは辿らない（リンクそのものを開く）
     pub fn open_read(_handle: Handle, folder: &Path, name: &OsStr) -> io::Result<isize> {
         open(
@@ -3958,6 +3989,20 @@ fn safe_io_create(
 fn safe_io_list(py: Python<'_>, handle: Handle, folder: PathBuf) -> PyResult<Vec<OsString>> {
     py.detach(|| os::list(handle, &folder))
         .map_err(|error| os_error(error, &folder))
+}
+
+/// フォルダの中のフォルダ `name` を、持っている手から開いて見る（[`os::look_inside`]）
+/// 返すのは（中に物があるか, 今の場所 分からなければ None）
+#[pyfunction]
+fn safe_io_look_inside(
+    py: Python<'_>,
+    handle: Handle,
+    folder: PathBuf,
+    name: OsString,
+) -> PyResult<(bool, Option<OsString>)> {
+    checked(&name)?;
+    py.detach(|| os::look_inside(handle, &folder, &name))
+        .map_err(|error| os_error(error, &folder.join(&name)))
 }
 
 /// フォルダの中の名前を読むために開き、記述子を返す リンクは辿らない
@@ -4391,6 +4436,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_sync_folder, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_create, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_list, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_look_inside, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_open_read, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_set_stat, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_read_access, module)?)?;

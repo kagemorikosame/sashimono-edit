@@ -2040,6 +2040,40 @@ class TestFarFutureTimes:
         assert [path.exists() for path in made] == [False, False, True]
 
 
+class TestLeftoversAfterTheShelfMoved:
+    """残りの走査は持っている棚の手から中を見る 棚を改名されても残りを知らせから落とさない
+    （#667 の 9 回目の講評）
+
+    Linux と macOS は手を基準に並べるので、改名前の名前の道で中を開くと何も無い所を見る
+    Windows は消す所が棚を改名を断る手（``steady``）で開くので、そもそも改名できない
+    """
+
+    def test_a_leftover_is_told_at_the_place_it_is_now(self, tmp_path: Path) -> None:
+        # 壊れると、走査の間に棚を改名された時、名前は手から並べるのに中を古い道で開き、
+        # 中身のある残りを知らせない
+        shelf = tmp_path / "棚"
+        shelf.mkdir()
+        full = _old_shelter(shelf, ".sashimono-8a.withdrawing", b"kept")
+        moved = tmp_path / "移した棚"
+        with folder_pin.folder_of(shelf, steady=True) as held:
+            try:
+                shelf.rename(moved)
+            except PermissionError:
+                assert sys.platform == "win32"
+                assert held.find_leftovers() == [full]
+                return
+            assert sys.platform != "win32"
+            [left] = held.find_leftovers()
+        assert left.is_absolute() and left.resolve() == (moved / full.name).resolve()
+        assert (left / "x").read_bytes() == b"kept"
+        assert str(shelf) not in folder_pin.place_text(left)
+
+    def test_an_unknown_place_of_a_leftover_is_told_by_its_name(self) -> None:
+        # 壊れると、走査で場所が分からない残りを、古い道で書くか知らせから落とす
+        told = folder_pin.place_text(Path(".sashimono-8b.withdrawing"))
+        assert ".sashimono-8b.withdrawing" in told and "場所が分からない" in told
+
+
 class TestAnUnknownPlace:
     """残した場所が分からない時（親を改名され、開いた手からも今の場所を取れない）は、古い道を
     場所として出さない（#667 の 8 回目の講評）

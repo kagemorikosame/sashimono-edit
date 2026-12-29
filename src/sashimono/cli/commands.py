@@ -477,8 +477,14 @@ def _left_in_shelter(left: list[Path]) -> str:
 
 
 def _not_the_copy(copy: Path) -> str:
-    """写しを取り消す間に、写しの名前へ別の物が置かれていた時に添える文"""
-    return f" 前の版で開ける写しの名前 {copy} には取り消す間に別の物が置かれたので、写しではない"
+    """写しを取り消す間に、写しの名前へ別の物が置かれていた時に添える文
+
+    名前だけを書く（画面と同じ） 取り消す間に親のフォルダを改名されると、覚えた道は古い道になり、
+    無い場所を書く（#667 の 9 回目の講評）
+    """
+    return (
+        f" 前の版で開ける写しの名前 {copy.name} には取り消す間に別の物が置かれたので、写しではない"
+    )
 
 
 def _leftovers(found: list[Path]) -> str:
@@ -536,7 +542,8 @@ def _write(host: HeadlessHost, target: _Target) -> None:
             note = ""
         else:
             note = _copy_left(copy)
-        note += "".join(f" 写し {path} を取り消せなかった（{why}）" for path, why in failures)
+        # 取り消せなかった写しも名前だけを書く（画面と同じ 親の改名で古い道を書かない）
+        note += "".join(f" 写し {path.name} を取り消せなかった（{why}）" for path, why in failures)
         note += _leftovers(leftovers)
         raise RefusalError(f"読んだ後に書く先が変わったので書きませんでした: {exc}{note}") from exc
     except OSError as exc:

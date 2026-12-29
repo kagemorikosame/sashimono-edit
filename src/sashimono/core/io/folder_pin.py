@@ -137,6 +137,9 @@ def place_text(path: Path) -> str:
     """
     if path.is_absolute():
         return str(path)
+    if path.parent == Path():
+        # 仮のフォルダその物（:meth:`Folder.find_leftovers`）
+        return tr("{name}（親のフォルダが動いたので場所が分からない）", name=path.name)
     return tr(
         "{folder} の中の {name}（親のフォルダが動いたので場所が分からない）",
         folder=path.parent.name,
@@ -345,6 +348,10 @@ class Folder:
         名前の形（:data:`_WITHDRAWING`）が合い、リンクでないフォルダで、十分に古い物
         （:data:`WITHDRAWING_STALE_SECONDS`）だけを見る 開けない物は中を確かめられないので知らせる
         並べられなければ空を返す（消す所そのものは続ける）
+        中は持っている手から開いて見て、場所はその手の今の場所を返す（:meth:`remove_verified` と
+        同じ形 分からなければ相対の道で、知らせる所が :func:`place_text` で書く） 名前の道
+        ``self.path`` で開き直すと、親を改名された後は何も無い所を見て、残りを知らせから落とす
+        （#667 の 9 回目の講評）
         """
         try:
             names = self.names()
@@ -361,18 +368,27 @@ class Folder:
                 continue
             if found.regular or found.link or found.mtime_ns >= limit:
                 continue
-            place = self.path / name
             try:
-                with folder_of(place) as shelter:
-                    inside = shelter.names()
+                filled, now = native.safe_io_look_inside(self._handle, str(self.path), name)
             except FileNotFoundError:
                 continue
             except OSError:
-                inside = ["?"]
-            if inside:
+                # 開けない物は中を確かめられないので知らせる 場所は手が今も名前の道にある時だけ
+                # その道で書く
+                filled, now = True, str(self.path / name) if self._still_here() else None
+            if filled:
+                place = Path(now) if now is not None else Path(name)
                 _log.warning("照らして消す途中で残った物を %s に残しています", place)
                 left.append(place)
         return left
+
+    def _still_here(self) -> bool:
+        """持っている手が、今も名前の道 ``self.path`` にあるか"""
+        try:
+            self.verify()
+        except OSError:
+            return False
+        return True
 
     def remove_verified(self, name: str, mark: tuple[int, int, int, int]) -> bool:
         """普通のファイル ``name`` を、印（:meth:`NameStatus.mark`）が ``mark`` の時だけ消す
@@ -396,7 +412,8 @@ class Folder:
             _log.warning("照らした後に替わった物を元の名前へ戻せず、%s に残しました", place)
             raise LeftInShelterError(
                 errno.EEXIST,
-                f"照らした後に {self.path / name} が替わり、元の名前へ戻せなかったので残しました",
+                # 元の場所は名前だけで書く 親を改名された後は ``self.path`` が古い道になる
+                f"照らした後に {name} が替わり、元の名前へ戻せなかったので残しました",
                 str(place),
             )
         return removed

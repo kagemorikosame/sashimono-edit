@@ -56,6 +56,7 @@ __all__ = [
     "safe_io_lock_create",
     "safe_io_lock_held",
     "safe_io_lock_release",
+    "safe_io_look_inside",
     "safe_io_narrow_shelter",
     "safe_io_open_folder",
     "safe_io_open_read",
@@ -508,6 +509,16 @@ def safe_io_list(handle: int, folder: str) -> list[str]:
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_list(handle, folder)
+
+
+def safe_io_look_inside(handle: int, folder: str, name: str) -> tuple[bool, str | None]:
+    """持っているフォルダの中のフォルダ ``name`` を、その手から開いて見る
+
+    返すのは（中に物があるか, 今の場所 分からなければ None）
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.safe_io_look_inside(handle, folder, name)
 
 
 def safe_io_open_read(handle: int, folder: str, name: str) -> int:
