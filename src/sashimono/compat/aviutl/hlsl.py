@@ -34,7 +34,7 @@ class HlslError(ValueError):
 class PixelShader:
     """GLSL にしたピクセルシェーダ"""
 
-    #: 断片シェーダの本文（``#version`` から）
+    #: 断片シェーダの本文 版の行（``#version``）は組む側が頭に付ける
     source: str
     #: ``register(tN)`` の N の順の資源の名前 ``sampler2D`` の uniform の名前と同じ
     textures: tuple[str, ...]
@@ -81,6 +81,13 @@ _FUNCTIONS = {
     "ddx": "dFdx",
     "ddy": "dFdy",
 }
+
+#: HLSL から移した本文にだけ許す拡張 求める OpenGL を 4.1 へ下げる前（#678）は GLSL 4.30 で
+#: 組んでいたので、スカラーの成分の繰り返し（``x.xxx``）・波かっこの初期値・配列の配列を使う台本が
+#: 通っていた 4.10 の決まりだけにすると、今まで描けていた台本が Windows でも描けなくなる
+#: ``enable`` は拡張の無い機械（macOS）では警告だけで、その書き方を使わない台本はそのまま通る
+_EXTENSIONS = """#extension GL_ARB_shading_language_420pack : enable
+#extension GL_ARB_arrays_of_arrays : enable"""
 
 #: GLSL に無い組み込みの関数 型ごとに足す
 _HELPERS = """
@@ -213,7 +220,7 @@ def translate_pixel_shader(hlsl: str, entry: str) -> PixelShader:
     declared = "\n".join(f"uniform sampler2D {textures[index]};" for index in sorted(textures))
     source = "\n".join(
         (
-            "#version 430 core",
+            _EXTENSIONS,
             "in vec2 v_uv;",
             "out vec4 frag_color;",
             declared,

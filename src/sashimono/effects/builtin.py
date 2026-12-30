@@ -60,7 +60,6 @@ float hash(vec2 p) {
 #: uniform の宣言と、よく使う小さな関数を置く
 PRELUDE = (
     """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 
@@ -262,7 +261,6 @@ vec4 image_pixel(sampler2D image, vec2 size, vec2 p, bool loop) {
 #: 「この画素はどの欠片か」を探さずに済む
 PIECE_PRELUDE = (
     """
-#version 430 core
 layout(location = 0) in vec2 a_position;
 out vec2 v_uv;
 out vec2 v_source;

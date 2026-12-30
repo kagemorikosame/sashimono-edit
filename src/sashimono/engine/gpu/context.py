@@ -24,7 +24,11 @@ from PySide6.QtGui import (
 )
 
 # 形式は起動画面より前に決めるので、重い部品を読まない所に置く（#526） ここからも引けるように残す
-from sashimono.engine.gl_format import REQUIRED_GL_VERSION, preferred_surface_format
+from sashimono.engine.gl_format import (
+    REQUIRED_GL_NAME,
+    REQUIRED_GL_VERSION,
+    preferred_surface_format,
+)
 
 __all__ = [
     "CurrentGLContext",
@@ -137,7 +141,7 @@ class OffscreenGLContext:
             return
         if not self._context.create():
             raise GLContextError(
-                f"OpenGL {REQUIRED_GL_VERSION[0]}.{REQUIRED_GL_VERSION[1]} "
+                f"OpenGL {REQUIRED_GL_NAME} "
                 "のコンテキストを作れない GPU ドライバを確認すること"
             )
         self._require_usable_gl()
@@ -175,13 +179,13 @@ class OffscreenGLContext:
         from OpenGL.GL import glCreateShader, glGenVertexArrays
 
         # 実際に取れた版を先に見る 下の関数は 2.0 / 3.0 から在るので、3.x の
-        # コンテキストでも素通りしてしまう 4.3 で入った機能（計算シェーダなど）を
-        # 使う所まで進んでから落ちることになる
+        # コンテキストでも素通りしてしまう シェーダの版（``SHADER_VERSION_LINE``）が
+        # 通らず、最初のシェーダを組む所まで進んでから落ちることになる
         granted = self._context.format()
         version = (granted.majorVersion(), granted.minorVersion())
         if version < REQUIRED_GL_VERSION:
             raise GLContextError(
-                f"OpenGL {REQUIRED_GL_VERSION[0]}.{REQUIRED_GL_VERSION[1]} が要るが、"
+                f"OpenGL {REQUIRED_GL_NAME} が要るが、"
                 f"取れたのは {version[0]}.{version[1]} GPU ドライバを確認すること"
             )
 
@@ -196,7 +200,7 @@ class OffscreenGLContext:
             ]
             if missing:
                 raise GLContextError(
-                    f"OpenGL {REQUIRED_GL_VERSION[0]}.{REQUIRED_GL_VERSION[1]} "
+                    f"OpenGL {REQUIRED_GL_NAME} "
                     f"の関数が見つからない（{'、'.join(missing)}）"
                     f"ドライバが返した版は {_reported_gl_version()}"
                     "GPU ドライバを確認すること"
@@ -287,7 +291,7 @@ class CurrentGLContext:
 
 @functools.cache
 def opengl_usable() -> bool:
-    """この機械で OpenGL 4.3 を使えるか 1 つのプロセスで 1 度だけ確かめる
+    """この機械で、求める版の OpenGL を使えるか 1 つのプロセスで 1 度だけ確かめる
 
     使えない機械（GPU の無い仮想機械や CI）で GL のプレビューを窓に出すと、
     窓ごと GL で描くようになり、閉じた後の片付け（ごみ集めか Python の終わり）で

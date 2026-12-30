@@ -65,7 +65,6 @@ MIN_SIZE = 16
 _LAYOUTS = {"yuv420p": 0, "nv12": 1}
 
 _FRAGMENT_SHADER = """
-#version 430 core
 out vec4 frag_color;
 // 符号化済みの sRGB の RGBA8（上下を返して、行 0 が絵の上の端）
 uniform sampler2D u_texture;

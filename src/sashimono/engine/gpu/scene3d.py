@@ -67,7 +67,6 @@ _FIVE_VIEW_ANGLE = 120.0
 _SAME_DEPTH = 0.05
 
 _VERTEX_SHADER = """
-#version 430 core
 layout(location = 0) in vec2 a_position;
 out vec2 v_uv;
 out float v_depth;
@@ -96,7 +95,6 @@ void main() {
 #: 立体（立方体・球体・簡易変形・小物・モデルファイル）の頂点 並びは
 #: :data:`sashimono.native.MESH_STRIDE` の 12 個（位置・面の向き・絵の位置・色）
 _MESH_VERTEX_SHADER = """
-#version 430 core
 layout(location = 0) in vec3 a_position;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
@@ -131,7 +129,6 @@ void main() {
 _FRAGMENT_SHADER = (
     (
         """
-#version 430 core
 #define MAX_LIGHTS {lights}
 #define MAX_SHADOWS {shadows}
 #define SELF_BASE 0.64
@@ -354,7 +351,6 @@ void main() {
 
 
 _SHADOW_VERTEX = """
-#version 430 core
 layout(location = 0) in vec2 a_position;
 out vec2 v_uv;
 out float v_depth;
@@ -373,7 +369,6 @@ void main() {
 """
 
 _MESH_SHADOW_VERTEX = """
-#version 430 core
 layout(location = 0) in vec3 a_position;
 layout(location = 2) in vec2 a_uv;
 layout(location = 3) in vec4 a_color;
@@ -395,7 +390,6 @@ void main() {
 """
 
 _SHADOW_FRAGMENT = """
-#version 430 core
 in vec2 v_uv;
 in float v_depth;
 in float v_alpha;

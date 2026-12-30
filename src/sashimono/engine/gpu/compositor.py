@@ -69,7 +69,6 @@ vec3 srgb_encode_open(vec3 c) {
 
 _FRAGMENT_SHADER = (
     """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_texture;
@@ -96,7 +95,6 @@ void main() {
 
 _RESOLVE_FRAGMENT_SHADER = (
     """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_texture;
@@ -122,7 +120,6 @@ void main() {
 #: ``u_cell`` が 0 より大きければ ``u_color`` と ``u_second`` の市松にする（プレビューの地 #456）
 #: 目は描く先の画素で数える 合成先の左下から数えるので、どのコマでも同じ所に目が来る
 _FILL_FRAGMENT_SHADER = """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform vec4 u_color;
@@ -145,7 +142,6 @@ void main() {
 #: 比べれば 8 ビットへ丸めると 0 になる薄い絵も拾える 帯だけを読み戻すので、
 #: 画面全体を CPU へ読むより転送が 1000 分の 1 ほどで済む
 _EXTENT_FRAGMENT_SHADER = """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_texture;
@@ -176,7 +172,6 @@ void main() {
 #: ``ONE_MINUS_SRC_ALPHA`` で重ねてきた結果） 混ぜる式は W3C の合成の定義どおり
 _BLEND_FRAGMENT_SHADER = (
     """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_texture;

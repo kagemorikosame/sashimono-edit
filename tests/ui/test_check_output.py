@@ -449,7 +449,7 @@ class _NoGpuContext:
         pass
 
     def complete(self) -> None:
-        raise GLContextError("試験: OpenGL 4.3 が使えない")
+        raise GLContextError("試験: OpenGL 4.1 が使えない")
 
     def move_to_thread(self, _thread: object) -> None:
         pass

@@ -285,11 +285,10 @@ def nudge(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str, int], None
             changed = changed.replace(quotient, f"nudged({quotient})")
         assert changed != shader
         nudged = (
-            "#version 430 core\nfloat nudged(float x) {\n"
+            "float nudged(float x) {\n"
             f"    return x > 0.0 ? intBitsToFloat(floatBitsToInt(x) + ({ulp})) : x;\n}}\n"
         )
-        changed = changed.replace("#version 430 core\n", nudged, 1)
-        assert "float nudged" in changed
+        changed = nudged + changed
         registry.register(replace(definition, fragment_shader=changed), replace=True)
 
     yield apply
@@ -838,7 +837,7 @@ def test_the_integer_random_is_the_same_on_every_gpu(gl_context: OffscreenGLCont
     gl_context.make_current()
     program = Program(
         VERTEX_SHADER,
-        "#version 430 core\nin vec2 v_uv;\nout vec4 frag_color;\n"
+        "in vec2 v_uv;\nout vec4 frag_color;\n"
         "uniform vec4 parts;\nuniform float salt;\nuniform float extra;\nuniform bool three;\n"
         + FAR_RANDOM
         + """

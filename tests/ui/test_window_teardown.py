@@ -5,7 +5,7 @@
 アプリのどちらへ当てても、当てなくても落ちた 落ちるのは、GL のプレビューを出した窓を
 閉じた後のごみ集めか、Python の終わりの片付けで、プレビューやドックを先に壊す・窓を
 その場で壊すなど片付けの順を変えても直らなかった 落ちなかったのは、GL のプレビューを
-窓に入れなかった窓だけ そこで OpenGL 4.3 を使えない機械では、プレビューを窓に入れず
+窓に入れなかった窓だけ そこで求める版の OpenGL を使えない機械では、プレビューを窓に入れず
 案内の文を置く（:func:`~sashimono.engine.gpu.opengl_usable`）
 
 別のプロセスで走らせる 落ちるときは例外ではなくプロセスが消えるので、同じ
@@ -119,7 +119,7 @@ def test_the_app_window_survives_close_and_garbage_collection(tmp_path: Path) ->
 
 
 class TestWithoutOpenGL:
-    """OpenGL 4.3 を使えない機械の窓 GPU のある機械でも、使えないことにして確かめる"""
+    """求める版の OpenGL を使えない機械の窓 GPU のある機械でも、使えないことにして確かめる"""
 
     @pytest.fixture
     def window(self, qt_application: QApplication, monkeypatch: pytest.MonkeyPatch) -> MainWindow:

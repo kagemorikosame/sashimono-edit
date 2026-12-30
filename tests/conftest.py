@@ -36,6 +36,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
+from sashimono.engine.gl_format import REQUIRED_GL_NAME
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext, preferred_surface_format
 from sashimono.ui import system_clipboard
 from tests.fake_clipboard import FakeClipboard
@@ -485,7 +486,7 @@ def make_clip(start: int, duration: int, media: MediaItem, source_in: int = 0) -
 
 @functools.cache
 def gpu_available() -> bool:
-    """OpenGL 4.3 が本当に使えるか 1 セッションで 1 度だけ確かめる
+    """求める版の OpenGL が本当に使えるか 1 セッションで 1 度だけ確かめる
 
     GPU の無い環境（CI など）でも Qt はコンテキストを「作れて」しまう
     :class:`OffscreenGLContext` は作った直後に関数が呼べるかまで確かめて
@@ -509,7 +510,7 @@ def gpu() -> None:
     ``pytestmark = pytest.mark.usefixtures("gpu")`` でモジュールごと付けられる
     """
     if not gpu_available():
-        pytest.skip("OpenGL 4.3 が使えない（GPU ドライバが無い環境）")
+        pytest.skip(f"OpenGL {REQUIRED_GL_NAME} が使えない（GPU ドライバが無い環境）")
 
 
 @pytest.fixture(scope="session")

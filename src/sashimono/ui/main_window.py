@@ -287,6 +287,7 @@ from sashimono.engine.decode import ProbeError, forget_probe, probe_media
 from sashimono.engine.decode.batch import ProbeBatch
 from sashimono.engine.encode import BitrateChoice, build_settings, chosen_range, export_target
 from sashimono.engine.encode.export_job import ScopeGuard
+from sashimono.engine.gl_format import REQUIRED_GL_NAME
 from sashimono.engine.gpu import opengl_usable
 from sashimono.engine.package.archive import (
     PACKAGE_SUFFIX,
@@ -1017,9 +1018,9 @@ class MainWindow(QMainWindow):
             self._preview.hide()
             notice = QLabel(
                 tr(
-                    "OpenGL 4.3 を使えないため、プレビューを出せません\n"
+                    "OpenGL {version} を使えないため、プレビューを出せません\n"
                     "GPU のドライバを確かめてください 編集と保存はできます"
-                ),
+                ).format(version=REQUIRED_GL_NAME),
                 viewer,
             )
             notice.setAlignment(Qt.AlignmentFlag.AlignCenter)

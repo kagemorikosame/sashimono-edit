@@ -89,7 +89,7 @@ def test_a_failed_shader_leaves_nothing_and_is_not_built_again(
     monkeypatch.setattr(GL, "glDeleteShader", delete)
     runner = ScriptShaderRunner()
     broken = PixelShader(
-        source="#version 430 core\nvoid main() { this is not glsl }", textures=(), constants=0
+        source="void main() { this is not glsl }", textures=(), constants=0
     )
     for _ in range(3):
         with pytest.raises(ShaderError):

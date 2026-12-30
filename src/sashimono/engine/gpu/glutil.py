@@ -14,6 +14,8 @@ from collections.abc import Sequence
 import numpy as np
 from OpenGL import GL
 
+from sashimono.engine.gl_format import SHADER_VERSION_LINE
+
 __all__ = [
     "IDENTITY",
     "MAPPED_VERTEX_SHADER",
@@ -31,7 +33,6 @@ IDENTITY: tuple[float, ...] = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
 #: 全画面四角形を描く頂点シェーダ フラグメント側だけ差し替えれば、どのエフェクトも
 #: 同じ形で書ける ``u_rect`` で描画先の矩形を、``u_flip`` で上下反転を指定する
 VERTEX_SHADER = """
-#version 430 core
 layout(location = 0) in vec2 a_position;
 out vec2 v_uv;
 // 描画先の矩形 クリップ空間 (-1..1) で left, bottom, right, top
@@ -61,7 +62,6 @@ void main() {
 #: 形が平行四辺形でないときに 2 つの三角形の継ぎ目で絵が折れる 本体の 砕け散る(シーンチェンジ)
 #: の破片で、並べたままの絵の中身がずれて見えた（#593）
 MAPPED_VERTEX_SHADER = """
-#version 430 core
 layout(location = 0) in vec2 a_position;
 out vec3 v_uvh;
 uniform vec4 u_rect;
@@ -105,6 +105,8 @@ FULL_RECT = (-1.0, -1.0, 1.0, 1.0)
 
 class Program:
     """コンパイル済みのシェーダ
+
+    渡す本文に ``#version`` は書かない 組むときに :data:`SHADER_VERSION_LINE` を頭へ付ける
 
     uniform の位置を初回に引いて覚える 描画のたびに ``glGetUniformLocation`` を
     呼ぶと、エフェクトを重ねたときに無視できない回数の問い合わせになる
@@ -473,6 +475,11 @@ def _set_sampling() -> None:
 
 
 def _compile(kind: int, source: str) -> int:
+    if "#version" in source:
+        # 頭に付ける行と 2 つ並ぶと、GL は 2 つ目を誤りとして断る 描き手ごとに違う文の誤りを
+        # 読ませるより、ここで何が悪いかを言う
+        raise ShaderError("シェーダの本文に #version を書かない 版は gl_format の 1 か所で決める")
+    source = f"{SHADER_VERSION_LINE}\n{source}"
     shader = int(GL.glCreateShader(kind))
     GL.glShaderSource(shader, source)
     GL.glCompileShader(shader)

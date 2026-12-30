@@ -1890,7 +1890,6 @@ def _piece_size(definition: EffectDefinition, effect: Effect, frame: int, scale:
 
 _BLIT_FRAGMENT = (
     """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_texture;

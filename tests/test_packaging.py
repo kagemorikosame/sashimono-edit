@@ -560,7 +560,7 @@ class TestPipRunsInsideTheApp:
 
 
 class TestTheSelfCheck:
-    # 描く・書き出す項目は OpenGL 4.3 が要る GPU の無い CI では飛ばす
+    # 描く・書き出す項目は OpenGL 4.1 が要る GPU の無い CI では飛ばす
     # （自己診断そのものは動くが、その 2 項目が NG になるのは正しい結果）
     @pytest.mark.usefixtures("gpu")
     def test_everything_works_here(self) -> None:
@@ -2859,7 +2859,7 @@ class TestTheSoftwareGLIsLeftOut:
     def test_qts_software_gl_is_not_shipped(self, builder: ModuleType) -> None:
         """Qt のソフトウェアの GL（opengl32sw.dll 20 MB）は積まない
 
-        取れるのは OpenGL 3.0 までで描画に要る 4.3 に届かず、描く関数は PyOpenGL が
+        取れるのは OpenGL 3.0 までで描画に要る 4.1 に届かず、描く関数は PyOpenGL が
         Windows の opengl32.dll から引くので、Qt がこちらで作ったコンテキストへ届かない
         積んでいても GPU の無い機械で描けないことは変わらない
         """

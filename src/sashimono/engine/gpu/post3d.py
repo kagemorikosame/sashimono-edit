@@ -41,7 +41,6 @@ __all__ = ["DEPTH_BLUR_SCALE", "SceneFinish", "blur_reach"]
 DEPTH_BLUR_SCALE = 3.66
 
 _VERTEX = """
-#version 430 core
 layout(location = 0) in vec2 a_position;
 out vec2 v_uv;
 void main() {
@@ -51,7 +50,6 @@ void main() {
 """
 
 _DEPTH_BLUR = """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_color;
@@ -135,7 +133,6 @@ void main() {
 """
 
 _DOWN = """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_texture;
@@ -151,7 +148,6 @@ void main() {
 """
 
 _GAUSS = """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_texture;
@@ -171,7 +167,6 @@ void main() {
 """
 
 _ADD = """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_source;

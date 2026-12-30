@@ -67,7 +67,6 @@ _BLOCK = 1024
 _BLOCKS = _MAX_ALIVE // _BLOCK + 16
 
 _VERTEX = """
-#version 430 core
 layout(location = 0) in vec2 a_position;
 out vec2 v_uv;
 out vec2 v_source;

@@ -60,12 +60,13 @@ def _pyside() -> str:
 @check("OpenGL コンテキスト (Qt + PyOpenGL)")
 def _gl() -> str:
     from OpenGL import GL
-    from PySide6.QtGui import QGuiApplication, QOffscreenSurface, QOpenGLContext, QSurfaceFormat
+    from PySide6.QtGui import QGuiApplication, QOffscreenSurface, QOpenGLContext
+
+    from sashimono.engine.gl_format import preferred_surface_format
 
     app = QGuiApplication.instance() or QGuiApplication(sys.argv)
-    fmt = QSurfaceFormat()
-    fmt.setVersion(4, 3)
-    fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+    # 版はアプリと同じ所から引く 別に書くと、求める版を変えたときにここだけ古い版を確かめる
+    fmt = preferred_surface_format()
 
     surface = QOffscreenSurface()
     surface.setFormat(fmt)
