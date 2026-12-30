@@ -8,11 +8,13 @@ from __future__ import annotations
 from dataclasses import replace
 
 import shiboken6
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QCheckBox
 
+from sashimono.core.commands import Command, SetClipProperty
 from sashimono.core.commands.fixed import FLIP_EFFECT_KIND, TRANSFORM_EFFECT_KIND
 from sashimono.core.model import GROUP_LAYERS, LayerMode
 from sashimono.ui.inspector.panel import InspectorPanel, _RowLabel, _Section
+from sashimono.ui.inspector.widgets import CheckEditor
 from sashimono.ui.timeline import TimelineView
 from tests.ui.test_track_add_menu import _find, _point, _wire, view
 
@@ -59,3 +61,29 @@ def test_the_panel_shows_the_reach_and_hides_blending(
     finally:
         panel.close()
         shiboken6.delete(panel)
+
+
+def test_the_panel_can_leave_a_clip_out_of_the_groups(
+    view: TimelineView, qt_application: QApplication
+) -> None:
+    # 欄が無いと、読み込んだ物を外したまま戻せず、自分の作品では外せない グループ制御自身にも
+    # 出ないと、入れ子の内側だけを止められない
+    del qt_application
+    _wire(view)
+    menu = view.build_context_menu(_point(view, "V2", 200))
+    _find(menu, "追加", "グループ制御").trigger()
+    group = next(c for t in view.project.timeline.tracks for c in t.clips if c.is_group)
+    panel = InspectorPanel()
+    commands: list[Command] = []
+    panel.commands_requested.connect(lambda sent, *_: commands.extend(sent))
+    try:
+        panel.set_project(view.project)
+        panel.set_selection((group.id,))
+        check = panel.findChild(CheckEditor, "clip_group_target")
+        assert check is not None
+        box = check.findChild(QCheckBox)
+        assert box is not None and box.isChecked()
+        check.value_changed.emit(False)
+        assert commands == [SetClipProperty(group.id, "group_target", False)]
+    finally:
+        panel.close()

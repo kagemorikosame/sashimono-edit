@@ -2103,6 +2103,7 @@ def _get_clip(host: EditorHost, arguments: dict[str, Any]) -> object:
         "blend_mode": clip.blend_mode,
         "clip_to_below": clip.clip_to_below,
         "native_size": clip.native_size,
+        "group_target": clip.group_target,
         "speed": round(float(clip.speed), 4),
         "source_in_seconds": round(float(clip.source_in), 3),
         "hold_at_seconds": round(float(clip.hold_at), 3) if clip.hold_at is not None else None,
@@ -6452,7 +6453,7 @@ def _set_clip_property(host: EditorHost, arguments: dict[str, Any]) -> object:
         value = _hold_at(value, name)
         if value is None:
             raise ToolError(tr_later("source_in は 0 以上の秒で渡してください"))
-    elif name in ("clip_to_below", "native_size"):
+    elif name in ("clip_to_below", "native_size", "group_target"):
         value = bool(value)
     host.apply_commands(
         [SetClipProperty(clip.id, name, value)], fill_later("クリップの{name}を変更", name=name)
@@ -14915,10 +14916,12 @@ OPERATIONS: tuple[Operation, ...] = (
         name="set_clip_property",
         description=(
             "クリップの blend_mode / speed / enabled / stream_index / hold_at / source_in /"
-            " clip_to_below / native_size を変える"
+            " clip_to_below / native_size / group_target を変える"
             " hold_at は絵を止める素材の時刻（秒） null で止めない"
             " source_in は素材のどこから再生するか（秒） clip_to_below はすぐ下のクリップの形で"
             "切り抜くか native_size は素材を画素の大きさで置くか（偽なら画面に収める）"
+            " group_target はグループ制御に動かされるか（偽なら動かされない 1 枚の絵として扱う"
+            "グループ制御とカメラ制御には偽でも入る）"
         ),
         schema=_schema(
             {

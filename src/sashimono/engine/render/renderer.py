@@ -1513,8 +1513,10 @@ class FrameRenderer:
         """
         return [
             (group_track, group)
-            for group_track, group in controlling_groups(self._picture_order, track_id, frame)
-            if group_track.id in drawn and not group_as_one(group)
+            for group_track, group in controlling_groups(
+                self._picture_order, track_id, frame, drawn=drawn
+            )
+            if not group_as_one(group)
         ]
 
     def _draw_trail(

@@ -307,3 +307,17 @@ def test_0_2_9_opens_what_does_not_use_the_additions_and_refuses_the_rest() -> N
     assert Alias.of("標準", _clip(plain)).to_dict()["clip_version"] <= reads["alias_clip"]
     assert Alias.of("互換", _clip(aviutl)).to_dict()["clip_version"] > reads["alias_clip"]
     assert Alias.of("標準", _clip(plain)).to_dict()["version"] <= reads["alias"]
+
+
+def test_only_a_clip_left_out_of_the_groups_needs_the_new_version() -> None:
+    # 0.2.9 は印を捨てて、外したはずの物をグループ制御で動かす 逆に、使わない作品まで上げると
+    # 0.2.9 で開けなくなる
+    clip = _clip(Effect(kind="glow", params={}))
+    off = replace(clip, group_target=False)
+    assert "group_target" not in json.dumps(project_to_dict(_project(clip)))
+    assert project_to_dict(_project(clip))["version"] == FORMAT_VERSION
+    assert project_to_dict(_project(off))["version"] == NEWEST_FORMAT_VERSION
+    assert Alias.of("外した", off).to_dict()["clip_version"] > _OLD["reads"]["alias_clip"]
+    # 効果の中身に同じ名前の欄があっても、クリップの印とは取り違えない
+    named = _clip(Effect(kind="glow", params={"group_target": False}))
+    assert project_to_dict(_project(named))["version"] == FORMAT_VERSION

@@ -373,3 +373,55 @@ class TestSaving:
         center_x = clip.effects[0].params["center_x"]
         assert isinstance(center_x, AnimatedValue)
         assert center_x.at(10) == pytest.approx(40.0)
+
+
+class TestAviutlEdge:
+    """AviUtl2 の ぼかし（三角の重みで畳んだ境目） 数は AviUtl2 に描かせた物（#595 の pfb）"""
+
+    def _dark(self, apply: Apply, **params: ParamInput) -> np.ndarray:
+        """範囲の濃さ 白を反転して黒くするので、黒いほど濃い"""
+        done = apply(white(), (partial(**params), invert()))
+        # 濃さは表示の値（sRGB）で見る AviUtl2 はその値のまま混ぜる
+        light = np.clip(done[..., 0].astype(np.float64), 0.0, 1.0)
+        shown = np.where(light <= 0.0031308, light * 12.92, 1.055 * light ** (1 / 2.4) - 0.055)
+        dark: np.ndarray = 1.0 - shown
+        return dark
+
+    def test_the_rectangle_falls_along_the_squared_curve(self, apply: Apply) -> None:
+        # 標準の曲線のままだと、AviUtl2 より中寄りで濃く外寄りで薄い（差は最大 0.05 ほど）
+        # 大きさ 40 を ぼかし 10 で外へ広げた 60 境目は ±20 で、外へ t=0.5 の所は 0.125
+        box = {"region_width": 60.0, "region_height": 1000.0, "feather": 20.0}
+        dark = self._dark(apply, manner="aviutl", **box)
+        row = dark[HEIGHT // 2]
+        for distance, expected in ((20, 0.5), (25, 0.125), (15, 0.875), (0, 1.0), (31, 0.0)):
+            near = (row[WIDTH // 2 + distance - 1] + row[WIDTH // 2 + distance]) / 2
+            assert near == pytest.approx(expected, abs=0.02), distance
+
+    @pytest.mark.parametrize(("size", "blur", "expected"), [(20, 10, 0.97), (20, 15, 0.70)])
+    def test_a_blur_wider_than_the_circle_thins_the_middle(
+        self, apply: Apply, size: int, blur: int, expected: float
+    ) -> None:
+        # 標準の曲線は真ん中がいつも 1 で、AviUtl2 で薄く残った下の絵が隠れる
+        whole = size + 2.0 * blur
+        dark = self._dark(
+            apply,
+            shape="ellipse",
+            region_width=whole,
+            region_height=whole,
+            feather=2.0 * blur,
+            manner="aviutl",
+        )
+        assert dark[HEIGHT // 2, WIDTH // 2] == pytest.approx(expected, abs=0.03)
+
+    def test_no_blur_draws_the_same_in_both_manners(self, apply: Apply) -> None:
+        # 読み込みは ぼかし 0 の物を標準で写す 2 つの絵が違えば、写した絵が AviUtl2 とずれる
+        for shape in ("rect", "ellipse"):
+            box = {"region_width": 41.0, "region_height": 23.0, "feather": 0.0}
+            first = self._dark(apply, shape=shape, manner="native", **box)
+            second = self._dark(apply, shape=shape, manner="aviutl", **box)
+            assert np.array_equal(first, second)
+
+    def test_the_plain_manner_is_the_default(self, apply: Apply) -> None:
+        # 既定が AviUtl2 の側になると、今までの作品の境目が開いただけで変わる
+        box = {"region_width": 60.0, "region_height": 40.0, "feather": 20.0}
+        assert np.array_equal(self._dark(apply, **box), self._dark(apply, manner="native", **box))

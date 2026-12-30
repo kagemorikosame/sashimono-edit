@@ -799,6 +799,7 @@ LEDGER: tuple[Entry, ...] = (
     same("設定パネル/クリップ自身の欄/source_in", "set_clip_property", note="再生開始位置"),
     same("設定パネル/クリップ自身の欄/clip_to_below", "set_clip_property", note="クリッピング"),
     same("設定パネル/クリップ自身の欄/native_size", "set_clip_property", note="画素で置く"),
+    same("設定パネル/クリップ自身の欄/group_target", "set_clip_property", note="グループの対象"),
     same("設定パネル/エフェクトを追加…", "add_effect"),
     # 素材の既定の入口（#556） 右クリックと同じ口を通る
     same(

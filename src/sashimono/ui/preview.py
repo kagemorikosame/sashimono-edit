@@ -1151,13 +1151,9 @@ class PreviewWidget(QOpenGLWidget):
             return clip
         timeline = self._project.timeline
         drawn = {track.id for track in timeline.active_picture_tracks()}
-        groups = [
-            (track, group)
-            for track, group in controlling_groups(
-                timeline.picture_tracks(), located[0].id, self._frame
-            )
-            if track.id in drawn
-        ]
+        groups = controlling_groups(
+            timeline.picture_tracks(), located[0].id, self._frame, drawn=drawn
+        )
         return grouped(clip, groups, self._frame)
 
     def _extent_of(

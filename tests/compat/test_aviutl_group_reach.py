@@ -978,11 +978,71 @@ class TestPictureGroup:
         assert self._reaches(items) == [1, 1]
         assert missing == ["AviUtl の数として読めない値: グループ制御の対象レイヤー数"]
 
-    def test_an_object_off_target_is_counted_without_the_line(self) -> None:
-        # 届く数を読めない物として外すと、外したはずの物が動く理由が残らない
-        bare = _picture_group(1).replace("\n対象レイヤー数=1", "")
-        _, missing = _items(parse_aup2(_text((0, FULL, (bare,)), (3, FULL, (SHAPE,)), off=(1,))))
-        assert missing == ["グループ制御の対象から外したオブジェクト（外せずに動く）"]
+    def test_an_object_off_target_is_read(self) -> None:
+        """印を捨てると、AviUtl2 で止めてあった物がグループと一緒に動く（gxt03）"""
+        items, missing = _items(
+            parse_aup2(_text((0, FULL, (_picture_group(0),)), (3, FULL, (SHAPE,)), off=(1,)))
+        )
+        assert [item.clip.group_target for item in items] == [True, False]
+        assert not missing
+
+    def test_the_mark_reaches_the_project(self) -> None:
+        # 置く側でクリップを組み直すので、印を写し忘れると読み込んだ作品では動き出す
+        document = parse_aup2(_text((0, FULL, (_picture_group(0),)), (1, FULL, (SHAPE,)), off=(1,)))
+        project = Project.create(ProjectSettings(layer_mode=LayerMode.MIXED))
+        for command in map_exo(document.root.as_exo(), project, report=CompatibilityReport()):
+            project = command.apply(project)
+        clips = [clip for track in project.timeline.tracks for clip in track.clips]
+        assert sorted(clip.group_target for clip in clips) == [False, True]
+
+    def test_what_no_group_moves_is_not_marked(self) -> None:
+        # 音やフィルタにまで印を付けると、絵も音も同じなのに 0.2.9 で開けない版になる
+        items, _ = _items(
+            parse_aup2(
+                _text(
+                    (0, FULL, ("音声ファイル\nファイル=a.wav", "音声再生")),
+                    (1, FULL, ("部分フィルタ\nサイズ=100", "単色化\n強さ=100")),
+                    off=(0, 1),
+                )
+            )
+        )
+        assert items
+        assert all(item.clip.group_target for item in items)
+
+    @pytest.mark.parametrize(("reach", "held"), [(0, True), (1, False)])
+    def test_a_group_inside_a_composite_moves_nothing(self, reach: int, held: bool) -> None:
+        """AviUtl2 の画像合成の中では、グループ制御は何も動かさなかった（gxt12〜gxt16）
+
+        画像合成が届かない物には普通に効く（gxt17） 外し過ぎると動くはずの物が止まる
+        """
+        composite = f"画像合成(オブジェクト)\n対象レイヤー数={reach}"
+        items, missing = _items(
+            parse_aup2(
+                _text(
+                    (0, FULL, (composite,)),
+                    (1, FULL, (_picture_group(1),)),
+                    (2, FULL, (SHAPE,)),
+                )
+            )
+        )
+        assert items[-1].clip.group_target is not held
+        assert not missing
+
+    def test_a_composite_for_a_moment_is_counted(self) -> None:
+        # 黙って外すと、合成の無い間も止まる 外さずに残す分は、違う理由を記録に出す
+        items, missing = _items(
+            parse_aup2(
+                _text(
+                    (0, (0, 9), ("画像合成(オブジェクト)\n対象レイヤー数=0",)),
+                    (1, FULL, (_picture_group(1),)),
+                    (2, FULL, (SHAPE,)),
+                )
+            )
+        )
+        assert items[-1].clip.group_target
+        assert missing == [
+            "画像合成(オブジェクト)の中のグループ制御（合成が時間の一部だけ 中の動きを止めない）"
+        ]
 
     def test_a_composite_without_the_line_takes_everything(self) -> None:
         # 1 と読むと、2 本目からの絵が重ねた 1 枚の外に残る（oic00）
@@ -1005,11 +1065,11 @@ class TestPictureGroup:
         assert self._reaches(items) == [1, 1]
 
     @pytest.mark.parametrize("line", ["1,1,直線移動,8|obj.frame", "1,2,直線移動,0"])
-    def test_a_moving_reach_still_counts_the_object_off_target(self, line: str) -> None:
-        # 広げないグループも先頭の値の分は動かす 並びごと外すと、外したはずの物が動く理由が残らない
+    def test_a_moving_reach_still_leaves_out_the_object(self, line: str) -> None:
+        # 広げないグループも先頭の値の分は動かす そこで印を落とすと、外したはずの物が動く
         group = _picture_group(1).replace("対象レイヤー数=1", f"対象レイヤー数={line}")
-        _, missing = _items(parse_aup2(_text((0, FULL, (group,)), (1, FULL, (SHAPE,)), off=(1,))))
-        assert "グループ制御の対象から外したオブジェクト（外せずに動く）" in missing
+        items, _ = _items(parse_aup2(_text((0, FULL, (group,)), (1, FULL, (SHAPE,)), off=(1,))))
+        assert not items[-1].clip.group_target
 
     def test_three_levels_are_followed(self) -> None:
         # 1 段しか広げないと、一番外のグループを動かしても中の絵が付いて来ない
@@ -1027,18 +1087,6 @@ class TestPictureGroup:
         assert missing == [
             "入れ子のグループ制御（内のグループが時間の一部だけ 外の動きを写さない）"
         ]
-
-    @pytest.mark.parametrize(("layers", "counted"), [(1, False), (2, True)])
-    def test_an_object_off_target_is_counted_when_reached(self, layers: int, counted: bool) -> None:
-        # 届かない物まで数えると直す所の無い記録が残り、届く物を数えないと余計に動く理由が分からない
-        text = _text(
-            (0, FULL, (_picture_group(layers),)),
-            (1, FULL, (SHAPE,)),
-            (2, FULL, (SHAPE,)),
-            off=(2,),
-        )
-        _, missing = _items(parse_aup2(text))
-        assert bool(missing) == counted
 
     def test_depth_of_a_group_is_not_counted(self) -> None:
         """Z は写っていて絵も合う（ogr05） 数えると、直っている所を直しに行く"""
@@ -1204,3 +1252,16 @@ def test_the_import_plays_the_group_in_the_old_format(mode: str, tmp_path: Path)
     (clip,) = clips
     assert _levels(clip)[15, 0] == 0.5
     assert project_version(project) == FORMAT_VERSION == 10
+
+
+@pytest.mark.parametrize(("fade", "manner"), [("0.30", "aviutl"), ("0.00", "native")])
+def test_only_a_fade_that_goes_out_takes_the_aviutl_manner(fade: str, manner: str) -> None:
+    """消えるフェードを標準で写すと最後の 1 フレームに音が残る 消さない物まで AviUtl2 の
+    効き方にすると、同じ音なのに 0.2.9 で開けない版になる"""
+    body = f"音量フェード\nイン=0.20\nアウト={fade}"
+    (item,), missing = _items(
+        parse_aup2(_text((0, FULL, ("音声ファイル\nファイル=a.wav", body, "音声再生"))))
+    )
+    assert not missing
+    (effect,) = (e for e in item.clip.effects if e.kind == "audio_fade")
+    assert effect.params["manner"] == manner

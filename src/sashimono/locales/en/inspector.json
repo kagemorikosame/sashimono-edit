@@ -89,6 +89,8 @@
     "次のキーへ再生位置を動かす": "Move the playhead to the next key",
     "無効": "Off",
     "画素で置く": "Pixel size",
+    "グループの対象": "Group target",
+    "外すと、グループ制御の位置・拡大・回転・不透明度・エフェクトを受けません（対象レイヤー数には数えます） 「1 枚の絵として扱う」グループ制御とカメラ制御には、外しても入ります": "When off, group controls no longer move, scale, rotate, fade or filter this clip (it still counts toward the target layers). Group controls set to treat their layers as one picture and camera controls still include it",
     "画素で置くのをやめ、拡大率を 100% に戻して画面に収めます（取り消しで戻せます）\n素材の細部は増えないので、拡大した分だけ甘く見えます": "Stops placing at pixel size, resets scale to 100% and fits the screen (undo reverts it)\nThe media gains no detail, so it looks softer by the amount it's enlarged",
     "画面に合わせる": "Fit to screen",
     "素材の {seconds:.3f} 秒の絵で止める": "Freeze on the frame at {seconds:.3f} s of the media",

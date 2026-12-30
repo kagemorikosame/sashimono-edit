@@ -26,12 +26,14 @@ from sashimono.compat.aviutl.encoding import decode_utf16_hex
 from sashimono.compat.aviutl.exo import ExoEntry, ExoFile, ExoObject
 from sashimono.compat.aviutl.group_reach import (
     AUDIO_BUFFER,
+    COMPOSITE,
     GROUP_CONTROL,
     REACH_KEY,
     SOUND_GROUP,
     SoundControl,
     before_levels,
     omitted_reach,
+    still_in_composites,
     widened_groups,
     with_sound_controls,
 )
@@ -81,11 +83,12 @@ from sashimono.core.model import (
     SceneId,
     Track,
     TrackKind,
+    group_as_one,
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.edges import CAMERA_DISTANCE
-from sashimono.effects.manner import AVIUTL, AVIUTL_TREMBLE, MANNER
+from sashimono.effects.manner import AVIUTL, AVIUTL_TREMBLE, MANNER, NATIVE
 from sashimono.effects.optics import MAX_PARTICLES
 from sashimono.effects.particle_output import (
     MAX_DRAWN,
@@ -287,7 +290,7 @@ _PREVIOUS_OBJECT = "直前オブジェクト"
 _GROUP_CONTROL = GROUP_CONTROL
 
 #: 手前のレイヤーを 1 枚に重ねてから置く（グループ制御の「1 枚の絵として扱う」）
-_IMAGE_COMPOSITE = "画像合成(オブジェクト)"
+_IMAGE_COMPOSITE = COMPOSITE
 
 #: 範囲を持つフィルタオブジェクト（フィルタ ``filter`` の頭に ``partial_filter`` を積む）
 _PARTIAL_FILTER_OBJECT = "部分フィルタ"
@@ -1264,6 +1267,7 @@ def map_exo(
             blend_mode=item.clip.blend_mode,
             native_size=item.clip.native_size,
             scene_id=item.clip.scene_id,
+            group_target=item.clip.group_target,
         )
         # 素材を置いたときと同じ欄を持たせる 標準描画 と 音声再生 から写した物は印が
         # 付いているので、既定のままで写さなかった欄だけが足される
@@ -1515,12 +1519,15 @@ def map_objects(
     if exo.generation < 2:
         return [item for obj in exo.objects if (item := one(obj)) is not None]
     objects = widened_groups(exo.objects, log, hidden)
+    composed = still_in_composites(objects, log, hidden)
     mapped: list[MappedObject] = []
     controls: list[SoundControl] = []
     for obj in objects:
         if obj.content is None or obj.content.name not in _SOUND_CONTROLS:
             item = one(obj)
             if item is not None:
+                if (item.layer, item.clip.timeline_start) in composed:
+                    item = replace(item, clip=_off_target(item.clip))
                 mapped.append(item)
             continue
         # 読むのは 1 度だけ :func:`map_object` にも通して 2 度読むと、焼く枠を 2 重に使い、
@@ -1533,7 +1540,7 @@ def map_objects(
         if control is not None and obj.layer not in hidden:
             controls.append(control)
     off_target = frozenset((obj.layer, obj.start) for obj in objects if not obj.group_target)
-    _note_blurred_lights(mapped, log, hidden, off_target)
+    _note_blurred_lights(mapped, log, hidden)
     return with_sound_controls(mapped, controls, log, fps=float(rate.fps), off_target=off_target)
 
 
@@ -1541,7 +1548,6 @@ def _note_blurred_lights(
     mapped: Sequence[MappedObject],
     log: CompatibilityReport,
     hidden: frozenset[int],
-    off_target: frozenset[tuple[int, int]],
 ) -> None:
     """グループ制御に積んだ モーションブラー が掛かる光を記録する
 
@@ -1549,21 +1555,26 @@ def _note_blurred_lights(
     ほかの効果は効かないが、これだけは直に積んだ時と同じだけ光を明るくした（#595 の
     ``fad_by_group_motion_*``） 光を 1 つずつ写す所からはグループが見えないので、ここで数える
     """
-    groups = [
-        item
-        for item in mapped
-        if item.clip.is_group
-        and item.layer not in hidden
-        and any(effect.enabled and effect.kind == "motion_blur" for effect in item.clip.effects)
-    ]
-    if not groups:
+    groups = sorted(
+        (item for item in mapped if item.clip.is_group and item.layer not in hidden),
+        key=lambda item: -item.layer,
+    )
+    blurring = {
+        id(item)
+        for item in groups
+        if any(effect.enabled and effect.kind == "motion_blur" for effect in item.clip.effects)
+    }
+    if not blurring:
         return
     for item in mapped:
         clip = item.clip
-        if not is_light(clip) or (item.layer, clip.timeline_start) in off_target:
+        if not is_light(clip):
             continue
         for group in groups:
             assert group.clip.source is not None
+            if not clip.group_target and not group_as_one(group.clip):
+                # 外した光も、1 枚の絵にまとめるグループには入る
+                continue
             reach = group.clip.source.params.get(GROUP_LAYERS)
             if (
                 isinstance(reach, int)
@@ -1572,8 +1583,16 @@ def _note_blurred_lights(
                 and group.clip.timeline_start < clip.timeline_end
                 and clip.timeline_start < group.clip.timeline_end
             ):
-                log.note_missing(f"{item.kind}に掛かるグループ制御のモーションブラー")
-                break
+                if id(group) in blurring:
+                    log.note_missing(f"{item.kind}に掛かるグループ制御のモーションブラー")
+                    break
+                if (
+                    not group.clip.group_target
+                    and group.clip.timeline_start <= clip.timeline_start
+                    and clip.timeline_end <= group.clip.timeline_end
+                ):
+                    # 対象から外したグループより外は、受け持つ物に効かない
+                    break
 
 
 def _bends(control: SoundControl | None) -> bool:
@@ -1695,6 +1714,16 @@ def map_object(
     """
     log = report if report is not None else global_report
     return baked_object(lambda notes: _map_object(obj, rate, notes), log)
+
+
+def _off_target(clip: Clip) -> Clip:
+    """グループ制御の対象から外したクリップ もともと動かされない物はそのまま
+
+    フィルタ・カメラ制御・場面切り替えにまで印を付けると、絵が変わらないのに新しい版で書く
+    """
+    if clip.is_filter or clip.is_camera or clip.is_transition:
+        return clip
+    return replace(clip, group_target=False)
 
 
 def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> MappedObject | None:
@@ -1954,6 +1983,9 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
         # AviUtl は画像・動画を拡大率 100 で素材の画素の大きさに置く
         native_size=bool(media_path) and source is None and kind != "音声ファイル",
     )
+    if not obj.group_target and kind != "音声ファイル":
+        # 音は受け持つグループを読み込みで解き終えている（:func:`with_sound_controls`）
+        clip = _off_target(clip)
     return MappedObject(
         clip=clip,
         layer=max(1, obj.layer),
@@ -3041,6 +3073,9 @@ def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: Compatibility
         rotation=track("回転", 0.0),
         feather=kept(feather),
         feather_aspect=kept(feather_aspect),
+        # 境目の落ち方は AviUtl2 で測った曲線にする ぼかさない範囲はどちらの効き方でも同じ絵なので、
+        # 前の版で開けるよう標準のまま AviUtl1 は測っていない
+        manner=AVIUTL if _measured(entry) and _ever_positive(blur) else NATIVE,
         invert=not _is_off(entry.params.get("マスクの反転", "0")),
     )
 
@@ -3094,6 +3129,13 @@ def _combined(
             claim.drop()
             return AnimatedValue(keys[0].value)
     return AnimatedValue(static=keys[0].value, keyframes=keys)
+
+
+def _ever_positive(value: AnimatedValue) -> bool:
+    """0 より大きくなることがあるか"""
+    if not value.is_animated:
+        return value.static > 0.0
+    return value.bounds(value.keyframes[0].frame, value.keyframes[-1].frame)[1] > 0.0
 
 
 def _never_negative(value: AnimatedValue) -> bool:
@@ -4747,6 +4789,16 @@ def _filter(
             if spec is not None:
                 params[spec.name] = spec.coerce(chosen)
 
+    fade_out = params.get("fade_out")
+    if (
+        entry.name == "音量フェード"
+        and _measured(entry)
+        and isinstance(fade_out, AnimatedValue)
+        and _ever_positive(fade_out)
+    ):
+        # アウト は最後のフレームの頭で 0 になる（:mod:`sashimono.effects.audio`）
+        # 消さないフェードはどちらの効き方でも同じ音なので、前の版で開けるよう標準のまま
+        params[MANNER] = AVIUTL
     if entry.name == "縁取り" and _border_blur(entry, params):
         handled.add("ぼかし")
     _check_images(entry, definition, params, handled, log)

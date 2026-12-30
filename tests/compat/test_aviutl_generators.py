@@ -739,6 +739,17 @@ class TestPartialFilter:
         assert _value(params, "feather") == 50.0
         assert _value(params, "feather_aspect") == 100.0
 
+    @pytest.mark.parametrize(("blur", "manner"), [("50.0", "aviutl"), ("0.0", "native")])
+    def test_only_a_soft_edge_takes_the_aviutl_manner(self, blur: str, manner: str) -> None:
+        """ぼかした境目を標準で写すと AviUtl2 と違う曲線で落ちる ぼかさない物まで変えると、
+        同じ絵なのに 0.2.9 で開けない版になる"""
+        clip, _ = _map(
+            f"部分フィルタ\nサイズ=400.0\nぼかし={blur}\nマスクの種類=円", "単色化\n強さ=100.0"
+        )
+        assert clip is not None
+        (region,) = (effect for effect in clip.effects if effect.kind == "partial_filter")
+        assert region.params["manner"] == manner
+
 
 class TestPresetVersion:
     def test_a_preset_with_a_squeezed_vertical_softness_needs_the_new_version(self) -> None:

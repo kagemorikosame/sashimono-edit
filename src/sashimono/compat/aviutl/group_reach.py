@@ -3,12 +3,13 @@
 こちらのグループ制御（:func:`~sashimono.core.model.controlling_groups`）は、描く絵だけを、
 対象レイヤー数の届くトラックだけ動かす AviUtl2 v2.1.6a に絵と音を書き出させて測ると
 （``tools/aviutl_generator_probes.py`` の ``ogr11``〜``ogr14`` と ``tools/aviutl_sound_probes.py``）
-次の 3 つが違ったので、読み込みでそろえる
+次の 4 つが違ったので、読み込みでそろえる
 
 - グループは入れ子で効く 外のグループが内のグループに届けば、内のグループの受け持つ物も、
   外の対象レイヤー数を越えていても動く（:func:`widened_groups`）
 - 見出しに ``group.control=0`` と書かれた物は、どのグループにも動かされない（レイヤーの数には入る）
-  こちらに同じ印は無いので、動かされてしまう物を数える
+  クリップの同じ印（:attr:`~sashimono.core.model.Clip.group_target`）へ写す
+- 画像合成(オブジェクト) の中では、グループ制御は何も動かさない（:func:`still_in_composites`）
 - グループ制御(音声) は受け持つ物の音の大きさと左右だけを動かす オーディオバッファは、手前の
   レイヤーまでに混ぜた音を 1 つにして鳴らし直す（クリアすると元の音は消える）
 
@@ -45,17 +46,21 @@ from sashimono.effects import registry
 
 __all__ = [
     "AUDIO_BUFFER",
+    "COMPOSITE",
     "GROUP_CONTROL",
     "REACH_KEY",
     "SOUND_GROUP",
     "SoundControl",
     "before_levels",
     "omitted_reach",
+    "still_in_composites",
     "widened_groups",
     "with_sound_controls",
 ]
 
 GROUP_CONTROL = "グループ制御"
+#: 手前のレイヤーを 1 枚に重ねてから置く
+COMPOSITE = "画像合成(オブジェクト)"
 SOUND_GROUP = "グループ制御(音声)"
 AUDIO_BUFFER = "オーディオバッファ"
 #: 受け持つレイヤーの数の項目 0 は手前のすべて
@@ -140,8 +145,7 @@ def widened_groups(
     }
     if not known:
         return tuple(objects)
-    # 動く対象レイヤー数は広げない 先頭の値の分は動かしてしまうので、対象から外した物を数える
-    # 下の並び（``known``）には残す
+    # 動く対象レイヤー数は広げない（先頭の値で止めて写す側が数える）
     places = [at for at in known if _reach_of(result[at]) is not None]
     uneven = False
     # 手前（番号の大きい側）から広げる 内のグループが先に広がっていれば、外は 1 度見れば足りる
@@ -173,25 +177,62 @@ def widened_groups(
             result[index] = replace(outer, entries=(entry, *outer.entries[1:]))
     if uneven:
         log.note_missing("入れ子のグループ制御（内のグループが時間の一部だけ 外の動きを写さない）")
-    for obj in result:
-        content = obj.content
-        if (
-            content is None
-            or obj.group_target
-            or obj.layer in hidden
-            or content.name in ("音声ファイル", SOUND_GROUP, AUDIO_BUFFER)
-        ):
-            continue
-        for index in known:
-            group = result[index]
-            if (
-                group.layer != obj.layer
-                and _reaches(known[index], obj.layer - group.layer)
-                and _overlap(group, obj)
-            ):
-                log.note_missing("グループ制御の対象から外したオブジェクト（外せずに動く）")
-                break
     return tuple(result)
+
+
+def still_in_composites(
+    objects: Sequence[ExoObject],
+    log: CompatibilityReport,
+    hidden: frozenset[int] = frozenset(),
+) -> frozenset[tuple[int, int]]:
+    """画像合成(オブジェクト) の中で、同じ中のグループ制御に動かされない物の（レイヤー, 始まり）
+
+    AviUtl2 に、画像合成・グループ制御（Y 100）・四角の順で描かせると、四角は合成した絵の中で
+    動かなかった（``gxt12``〜``gxt16`` グループを対象から外しても同じ） 画像合成が届かず、グループ
+    だけが届く四角は動く（``gxt17``） こちらの 1 枚にまとめるグループは中のグループも効くので、
+    受け持つ物を対象から外して写す 外しても 1 枚の絵には入る
+    画像合成が時間の一部にしか掛からない物は、外すと残りの時間まで止まるので、外さずに数える
+    """
+
+    def controls(name: str) -> list[tuple[ExoObject, int]]:
+        return [
+            (obj, reach)
+            for obj in objects
+            if obj.content is not None
+            and obj.content.name == name
+            and obj.layer not in hidden
+            and (reach := _first_reach(obj)) is not None
+        ]
+
+    composites, groups = controls(COMPOSITE), controls(GROUP_CONTROL)
+    if not composites or not groups:
+        return frozenset()
+    found: set[tuple[int, int]] = set()
+    uneven = False
+    for obj in objects:
+        if obj.content is None or not obj.group_target or obj.layer in hidden:
+            continue
+        for composite, reach in composites:
+            if not _reaches(reach, obj.layer - composite.layer) or not _overlap(composite, obj):
+                continue
+            low, high = max(composite.start, obj.start), min(composite.end, obj.end)
+            if not any(
+                composite.layer < group.layer < obj.layer
+                and _reaches(within, obj.layer - group.layer)
+                and group.start <= high
+                and low <= group.end
+                for group, within in groups
+            ):
+                continue
+            if composite.start <= obj.start and obj.end <= composite.end:
+                found.add((max(1, obj.layer), obj.start))
+            else:
+                uneven = True
+    if uneven:
+        log.note_missing(
+            "画像合成(オブジェクト)の中のグループ制御（合成が時間の一部だけ 中の動きを止めない）"
+        )
+    return frozenset(found)
 
 
 # --- 音のグループとオーディオバッファ ---------------------------------------------------------

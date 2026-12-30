@@ -184,3 +184,39 @@ def test_a_nearer_camera_cuts_the_reach(views: list[TimelineView]) -> None:
     first, second = sorted(_reach(view), key=lambda reach: reach.bracket_top)
     assert [area.top() for area in first.areas] == [_band(view, "レイヤー 2")[0]]
     assert [area.top() for area in second.areas] == [_band(view, "レイヤー 4")[0]]
+
+
+def test_what_is_off_target_is_left_unmarked(views: list[TimelineView]) -> None:
+    # 動かない物の上まで色が付くと、外したのに受け持っているように見える
+    view = _view(
+        views,
+        Track(TrackKind.MIXED, "レイヤー 1", (_group(1),)),
+        Track(
+            TrackKind.MIXED,
+            "レイヤー 2",
+            (
+                Clip(timeline_start=30, duration=10, source=TEXT.create(), group_target=False),
+                Clip(timeline_start=40, duration=50, source=TEXT.create()),
+            ),
+        ),
+    )
+    (reach,) = _reach(view)
+    x = view.view_layout.frame_to_x
+    assert [(a.left(), a.right() + 1) for a in reach.areas] == [
+        (int(x(20)), int(x(30))),
+        (int(x(40)), int(x(60))),
+    ]
+
+
+def test_an_inner_group_off_target_cuts_the_outer_reach(views: list[TimelineView]) -> None:
+    # 内のグループを外すと、その受け持つ物も外のグループでは動かない 色を残すと逆に読める
+    view = _view(
+        views,
+        Track(TrackKind.MIXED, "レイヤー 1", (_group(0),)),
+        Track(TrackKind.MIXED, "レイヤー 2", (replace(_group(1), group_target=False),)),
+        Track(TrackKind.MIXED, "レイヤー 3", (_text(),)),
+        Track(TrackKind.MIXED, "レイヤー 4", (_text(),)),
+    )
+    outer, inner = sorted(_reach(view), key=lambda reach: reach.bracket_top)
+    assert [area.top() for area in outer.areas] == [_band(view, "レイヤー 4")[0]]
+    assert [area.top() for area in inner.areas] == [_band(view, "レイヤー 3")[0]]

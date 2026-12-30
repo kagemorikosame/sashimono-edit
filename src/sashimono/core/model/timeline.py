@@ -273,6 +273,10 @@ class Clip:
     #: 字幕から置いたテキストなら、その字幕の行（:class:`SubtitleOrigin`） 手で置いた物と
     #: 前の版で焼き込んだ物は ``None``
     subtitle_origin: SubtitleOrigin | None = None
+    #: グループ制御に動かされるか（AviUtl2 の見出しの ``group.control``） 偽でもレイヤーの本数には
+    #: 数える 1 枚の絵にまとめるグループ制御とカメラ制御には、偽でも入る
+    #: （:func:`controlling_groups`）
+    group_target: bool = True
 
     def __post_init__(self) -> None:
         if self.duration <= 0:
@@ -664,7 +668,11 @@ def group_reaches(
 
 
 def controlling_groups(
-    tracks: Sequence[Track], track_id: TrackId, frame: int
+    tracks: Sequence[Track],
+    track_id: TrackId,
+    frame: int,
+    *,
+    drawn: Collection[TrackId] | None = None,
 ) -> list[tuple[Track, Clip]]:
     """``track_id`` のトラックの ``frame`` の絵を動かすグループ制御 近い物から
 
@@ -674,9 +682,21 @@ def controlling_groups(
     同じく呼ぶ側が外す（AviUtl は非表示のレイヤーも番号として数える）
     グループ制御がグループ制御を受け持つこともある（入れ子） 近い物から並べて返すので、
     呼ぶ側は近い物から順に当てる（内側のグループの動きを、外側のグループがさらに動かす）
+
+    対象から外したクリップ（:attr:`Clip.group_target` が偽）は何にも動かされない 外したグループ
+    制御の受け持つ物は、そのグループまでで止まり、さらに外のグループには動かされない AviUtl2 に
+    描かせると、外のグループの対象レイヤー数が手前のすべてでも、内のグループの分しか動かなかった
+    （#595 の ``gxt01``・``gxt02``・``gxt11``） 1 枚の絵にまとめるグループ制御が何を集めるかは、
+    ここではなく :func:`group_reaches` で決める 外した物も集めた絵に入った（``gxt05``〜``gxt07``）
+
+    ``drawn`` を渡すと、その中のトラックのグループ制御だけを見る（描く物 ミュートやソロで外れた
+    物を除く） 後から除くと、描かない「外したグループ制御」が外のグループの動きを止める
     """
     position = next((index for index, track in enumerate(tracks) if track.id == track_id), None)
     if position is None:
+        return []
+    own = tracks[position].clip_at(frame)
+    if own is not None and not own.group_target:
         return []
     found: list[tuple[Track, Clip]] = []
     for index in range(position - 1, -1, -1):
@@ -684,9 +704,13 @@ def controlling_groups(
         clip = track.clip_at(frame)
         if clip is None or not clip.enabled or not clip.is_group:
             continue
+        if drawn is not None and track.id not in drawn:
+            continue
         reach = group_layers(clip)
         if reach == 0 or position - index <= reach:
             found.append((track, clip))
+            if not clip.group_target:
+                break
     return found
 
 

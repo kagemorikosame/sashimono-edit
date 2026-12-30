@@ -510,7 +510,8 @@ class SetClipProperty(Command):
     #: ``hold_at`` はインスペクタの「解除」が ``None`` を書く 止める時刻の値そのものは
     #: 素材の中の時刻なので、検査はクリップ自身（負を断る）に任せる
     #: ``source_in``（再生開始位置）・``clip_to_below``（クリッピング）・``native_size``
-    #: （素材の画素で置く）は設定パネルの描画・動画・音声の組から変える
+    #: （素材の画素で置く）・``group_target``（グループ制御に動かされるか）は
+    #: 設定パネルの描画・動画・音声の組から変える
     ALLOWED = (
         "blend_mode",
         "speed",
@@ -520,6 +521,7 @@ class SetClipProperty(Command):
         "source_in",
         "clip_to_below",
         "native_size",
+        "group_target",
     )
 
     @property
@@ -537,9 +539,12 @@ class SetClipProperty(Command):
             # 小数のまま入れると保存で分数に直せず落ちる（hold_at と同じ） 負や 0 の検査は
             # クリップ自身が行う
             raise ValueError(f"{self.name} は分数: {self.value!r}")
-        if self.name in ("clip_to_below", "native_size", "enabled") and not isinstance(
-            self.value, bool
-        ):
+        if self.name in (
+            "clip_to_below",
+            "native_size",
+            "enabled",
+            "group_target",
+        ) and not isinstance(self.value, bool):
             raise ValueError(f"{self.name} は真偽: {self.value!r}")
         return _update_clip(
             project, self.clip_id, lambda clip: _replace_named(clip, **{self.name: self.value})

@@ -41,6 +41,7 @@ from sashimono.core.model import (
     Timeline,
     Track,
     TrackKind,
+    group_as_one,
     group_reaches,
 )
 from sashimono.core.reframe import (
@@ -1011,6 +1012,8 @@ def _group_commands(
         if group_reaches(pictures, track.id, group, other.id)
         for clip in other.clips
         if clip.overlaps(group.timeline_start, group.timeline_end)
+        # 対象から外した背景は動かないので断らない 1 枚の絵にまとめる物には外しても入る
+        and (clip.group_target or group_as_one(group))
     ]
     if any(clip.id in backgrounds for clip in reached):
         raise ReframeError(

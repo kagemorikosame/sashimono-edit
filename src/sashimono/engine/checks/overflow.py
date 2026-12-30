@@ -264,11 +264,7 @@ class OverflowScan:
     def _grouped(self, timeline: Timeline, track: Track, clip: Clip, frame: int) -> Clip:
         """グループ制御で動かした後のクリップ プレビューの外枠と同じ当て方"""
         drawn = {item.id for item in timeline.active_picture_tracks()}
-        groups = [
-            (group_track, group)
-            for group_track, group in controlling_groups(timeline.picture_tracks(), track.id, frame)
-            if group_track.id in drawn
-        ]
+        groups = controlling_groups(timeline.picture_tracks(), track.id, frame, drawn=drawn)
         return grouped(clip, groups, frame)
 
     def _note(

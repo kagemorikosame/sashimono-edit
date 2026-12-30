@@ -23,11 +23,14 @@ from PySide6.QtCore import QRect
 from PySide6.QtGui import QColor, QPainter, QPen
 
 from sashimono.core.model import (
+    Clip,
     ClipId,
     Timeline,
     Track,
     TrackId,
     camera_reaches,
+    controlling_groups,
+    group_as_one,
     group_reaches,
 )
 from sashimono.ui.theme import Colors, Metrics
@@ -58,6 +61,11 @@ def group_reach(
     by_track = {band.track.id: band for band in bands}
     order = timeline.picture_tracks()
     start, end = layout.visible_range(width)
+    # 対象から外した物が 1 つも見えていなければ、トラックの帯をそのまま敷く 外した物を探すのに
+    # 描くたびに全部のクリップを引き直さない
+    excluded = any(
+        not clip.group_target for track in order for clip in clips_in_range(track, start, end)
+    )
     found: list[GroupReach] = []
     for band in bands:
         for clip in clips_in_range(band.track, start, end):
@@ -80,7 +88,13 @@ def group_reach(
             if not targets:
                 continue
             areas = tuple(
-                QRect(left, target.top, right - left, target.height) for target in targets
+                QRect(low, target.top, high - low, target.height)
+                for target in targets
+                for low, high in (
+                    _moved_parts(layout, order, clip, target.track, (left, right))
+                    if excluded and clip.is_group and not group_as_one(clip)
+                    else ((left, right),)
+                )
             )
             top = min(band.top, *(target.top for target in targets))
             bottom = max(band.bottom, *(target.bottom for target in targets))
@@ -94,6 +108,36 @@ def group_reach(
                 )
             )
     return found
+
+
+def _moved_parts(
+    layout: TimelineLayout,
+    order: Sequence[Track],
+    group: Clip,
+    track: Track,
+    span: tuple[int, int],
+) -> list[tuple[int, int]]:
+    """``span``（画面の横の範囲）のうち、対象から外した物の幅を除いた所
+
+    外した物の上まで色を敷くと、動かない物が受け持ちに見える 内のグループ制御を外した時は、その
+    受け持つ物も除く（:func:`controlling_groups`） 受け持ちはクリップの頭の時刻で決める
+    """
+    left, right = span
+    parts: list[tuple[int, int]] = []
+    for clip in clips_in_range(track, group.timeline_start, group.timeline_end):
+        at = max(clip.timeline_start, group.timeline_start)
+        if any(moving.id == group.id for _, moving in controlling_groups(order, track.id, at)):
+            continue
+        low = max(int(layout.frame_to_x(clip.timeline_start)), left)
+        high = min(int(layout.frame_to_x(clip.timeline_end)), right)
+        if high <= low:
+            continue
+        if low > left:
+            parts.append((left, low))
+        left = high
+    if right > left:
+        parts.append((left, right))
+    return parts
 
 
 def _shot(order: Sequence[Track], camera_track: TrackId, frame: int, track: Track) -> bool:

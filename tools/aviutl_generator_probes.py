@@ -1366,6 +1366,110 @@ def dimming_probes(folder: Path) -> tuple[Probe, ...]:
     return tuple(found)
 
 
+def excluded_probes(folder: Path) -> tuple[Probe, ...]:
+    """グループの対象から外した物の描かれ方と、部分フィルタの ぼかし の落ち方（#595 の残り）
+
+    外した物が 1 枚にまとめる 画像合成・カメラ・入れ子のグループでどう扱われるかと、範囲の外から
+    中までの濃さの曲線（無地の板に 単色化 を掛けるので、緑の明るさがそのまま範囲の濃さになる）
+    """
+    found: list[Probe] = []
+    off = [HEADER, "group.control=0"]
+    white, red = [square(200), draw(x=-200.0)], [square(100, "ff0000"), draw(x=200.0)]
+
+    def group(**changes: str) -> list[str]:
+        return _with(DEFAULTS["グループ制御"], **changes)
+
+    def blend(**changes: str) -> list[str]:
+        return _with(DEFAULTS["画像合成(オブジェクト)"], **changes)
+
+    camera = filter_block(
+        "カメラ制御",
+        X="300.00",
+        Y="0.00",
+        Z="-1024.00",
+        Group="1",
+        目標X="0.00",
+        目標Y="0.00",
+        目標Z="0.00",
+        Group2="1",
+        目標レイヤー="0",
+        焦点レイヤー="0",
+        傾き="0.00",
+        深度ぼけ="0.00",
+        視野角="0.00",
+        対象レイヤー数="0",
+    )
+    outer = [group(X="300.00", 拡大率="50.000")]
+    placed = [blend(), draw(x=200.0, zoom=50.0)]
+    cover = [square(300, "0000ff"), draw()]
+    for name, layers in (
+        # 内のグループを外すと、その受け持つ物へ外の動きが届くか 受け持たない物はどうか
+        ("gxt01_inner_off", (outer, [off, group(Y="100.00")], white, red)),
+        (
+            "gxt02_inner_off_short",
+            (outer, [off, group(Y="100.00", 対象レイヤー数="1")], white, red),
+        ),
+        ("gxt03_item_off_inner", (outer, [group(Y="100.00")], [off, *white], red)),
+        (
+            "gxt04_filter",
+            ([group(), DEFAULTS["単色化"]], [off, *white], [*white[:1], draw(x=300.0)]),
+        ),
+        # 1 枚にまとめる物から外すと、別に描かれるか 重なりの順はどうなるか
+        ("gxt05_blend", (placed, [off, *white], red)),
+        ("gxt06_blend_front", (placed, cover, [off, *white])),
+        ("gxt07_blend_back", (placed, [off, *white], cover)),
+        ("gxt08_blend_inner_off", (placed, [off, group(Y="100.00")], white)),
+        ("gxt09_blend_in_group", (outer, [off, *placed], white)),
+        # カメラは対象から外した物も撮るか
+        ("gxt10_camera", ([camera], [off, *white], red)),
+        ("gxt11_three_deep", (outer, [off, group(Y="100.00")], [group(Y="-300.00")], white)),
+        # 画像合成 の中のグループ 外さない時・外した時・奥にもう 1 つある時
+        ("gxt12_blend_inner", (placed, [group(Y="100.00")], white)),
+        ("gxt13_blend_inner_pair", (placed, [off, group(Y="100.00")], white, red)),
+        ("gxt14_blend_two_inner", (placed, [group(X="100.00")], [off, group(Y="100.00")], white)),
+        ("gxt15_group_blend_inner", (outer, placed, [group(Y="100.00")], white)),
+        ("gxt16_group_blend_off", (outer, placed, [off, group(Y="100.00")], white)),
+        (
+            "gxt17_blend_limited",
+            (
+                [blend(対象レイヤー数="1"), draw(x=200.0, zoom=50.0)],
+                [off, group(Y="100.00")],
+                white,
+            ),
+        ),
+        ("gxt18_camera_inner_off", ([camera], [off, group(Y="100.00")], white)),
+    ):
+        found.append(Probe(name, layers, STILL))
+
+    flat = [image((folder / "flat.png").resolve()), draw()]
+    box = {"マスクの種類": "四角形"}
+    for name, changes in (
+        ("pfb01_circle_0", {}),
+        ("pfb02_circle_10", {"ぼかし": "10"}),
+        ("pfb03_circle_50", {"ぼかし": "50"}),
+        ("pfb04_circle_100", {"ぼかし": "100"}),
+        ("pfb05_circle_200", {"ぼかし": "200"}),
+        ("pfb06_circle_300", {"ぼかし": "300"}),
+        ("pfb07_circle_small", {"サイズ": "60", "ぼかし": "50"}),
+        ("pfb08_circle_wide", {"ぼかし": "100", "縦横比": "-50.00"}),
+        ("pfb09_circle_tall", {"ぼかし": "100", "縦横比": "50.00"}),
+        ("pfb10_circle_invert", {"ぼかし": "100", "マスクの反転": "1"}),
+        ("pfb11_rect_0", box),
+        ("pfb12_rect_10", {**box, "ぼかし": "10"}),
+        ("pfb13_rect_50", {**box, "ぼかし": "50"}),
+        ("pfb14_rect_100", {**box, "ぼかし": "100"}),
+        ("pfb15_rect_200", {**box, "ぼかし": "200"}),
+        ("pfb16_rect_300", {**box, "ぼかし": "300"}),
+        ("pfb17_rect_tall", {**box, "ぼかし": "100", "縦横比": "50.00"}),
+        ("pfb18_rect_turned", {**box, "ぼかし": "100", "縦横比": "-50.00", "回転": "30.00"}),
+        ("pfb19_rect_invert", {**box, "ぼかし": "100", "マスクの反転": "1"}),
+        ("pfb20_circle_big", {"サイズ": "800", "ぼかし": "60"}),
+    ):
+        region = _with(DEFAULTS["部分フィルタ"], **{"サイズ": "400", **changes})
+        found.append(Probe(name, (flat, [region, DEFAULTS["単色化"]]), STILL))
+    return tuple(found)
+
+
 def chosen(found: tuple[Probe, ...], only: str, *, crashing: bool) -> tuple[Probe, ...]:
     if not crashing:
         found = tuple(probe for probe in found if not probe.name.startswith(CRASHING))
@@ -1390,6 +1494,7 @@ def command_build(work: Path, only: str, *, crashing: bool) -> int:
         + spin_probes()
         + bokeh_probes(folder)
         + dimming_probes(folder)
+        + excluded_probes(folder)
     )
     picked = chosen(every, only, crashing=crashing)
     if not picked:

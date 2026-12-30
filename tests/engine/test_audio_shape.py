@@ -62,3 +62,12 @@ def test_values_that_do_not_move_draw_as_before() -> None:
     assert high[165] == np.float32(1.0)
     assert high[180] == np.float32(0.5)
     assert high[160] == 0.0
+
+
+def test_an_aviutl_fade_ends_a_frame_early() -> None:
+    # 鳴らす側だけ直すと、波形には残っているのに聞こえない 1 フレームができる
+    peaks = np.ones_like(_click())
+    _, plain = _shape("audio_fade", peaks, fade_out=AnimatedValue(1.0))
+    _, early = _shape("audio_fade", peaks, fade_out=AnimatedValue(1.0), manner="aviutl")
+    assert early[..., -1].max() < plain[..., -1].max()
+    assert early[..., 0].max() == plain[..., 0].max()

@@ -279,8 +279,8 @@ class _Walk:
         """描く側と同じく、1 本ずつに掛けるグループ制御だけ（まとめる物は自分で描く）"""
         return [
             (group_track, group)
-            for group_track, group in controlling_groups(self._order, track.id, frame)
-            if group_track.id in drawn and not group_as_one(group)
+            for group_track, group in controlling_groups(self._order, track.id, frame, drawn=drawn)
+            if not group_as_one(group)
         ]
 
     def frame(
@@ -689,6 +689,7 @@ class _Shapes:
             source.kind if source is not None else None,
             params.get(GROUP_LAYERS) if clip.is_group else None,
             params.get(GROUP_AS_ONE) if clip.is_group else None,
+            clip.group_target,
         )
 
     def shape(self, place: tuple[SceneId | None, ClipId]) -> _Shape:
@@ -732,6 +733,7 @@ class _Shapes:
             for group_track, group in self._groups[key]:
                 if (
                     group is not clip
+                    and (clip.group_target or group_as_one(group))
                     and group.overlaps(clip.timeline_start, clip.timeline_end)
                     and group_reaches(order, group_track.id, group, track.id)
                 ):

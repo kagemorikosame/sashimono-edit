@@ -1454,3 +1454,25 @@ def test_a_scene_placement_s_own_field_lua_at_the_depth_limit_is_not_counted(
     placed = _place_top(host, scenes)
     _slide(host, placed, 1)
     assert not field_lua_records()
+
+
+def test_ai_cannot_put_a_clip_back_under_a_group_with_a_field_lua(host: FakeHost) -> None:
+    """グループ制御の対象から外したクリップを、AI が対象へ戻すのは断る
+
+    戻すとグループに積んだ人の Lua が、そのクリップの上で新しく走る
+    """
+    group = Track(kind=TrackKind.VIDEO, name="G", clips=(_group(as_one=False, effects=(_lua(),)),))
+    off = replace(_text_clip(), group_target=False)
+    host.document.execute(AddTrack(group))
+    host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="A", clips=(off,))))
+    with pytest.raises(ToolError, match="lua_script"):
+        run(host, "set_clip_property", clip_id=str(off.id), name="group_target", value=True)
+    assert host.document.project.timeline.tracks[-1].clips[0].group_target is False
+
+
+def test_ai_can_leave_a_clip_out_of_a_plain_group(host: FakeHost) -> None:
+    # 画面にある設定が AI の道具に無いと、読み込んだ作品の外した印を AI だけが直せない
+    clip = _text_clip()
+    host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="A", clips=(clip,))))
+    run(host, "set_clip_property", clip_id=str(clip.id), name="group_target", value=False)
+    assert host.document.project.timeline.tracks[-1].clips[0].group_target is False

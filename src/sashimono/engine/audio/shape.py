@@ -23,6 +23,7 @@ from sashimono.core.model import AnimatedValue, Clip, Effect
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.audio import MAX_HISTORY_SECONDS
 from sashimono.effects.definition import EffectDefinition
+from sashimono.effects.manner import MANNER
 from sashimono.engine.audio.mixer import audio_stack, effect_values
 
 __all__ = ["shape_envelope", "shape_history_frames", "shape_key"]
@@ -109,7 +110,10 @@ def shape_envelope(
             fade_out = np.maximum(_animated(definition, effect, "fade_out", frames), 0.0)
             with np.errstate(divide="ignore", invalid="ignore"):
                 gain = np.where(fade_in > 0, np.minimum(gain, seconds / fade_in), gain)
-                gain = np.where(fade_out > 0, np.minimum(gain, (length - seconds) / fade_out), gain)
+                # AviUtl2 の効き方は最後のフレームの頭で消え切る（鳴らす側と同じ）
+                manner = effect_values(definition, effect, 0).get(MANNER, 0.0)
+                ended = length - (1.0 / fps if manner > 0.0 else 0.0)
+                gain = np.where(fade_out > 0, np.minimum(gain, (ended - seconds) / fade_out), gain)
             gain = np.clip(gain, 0.0, 1.0)
             low, high = low * gain, high * gain
         elif kind == "audio_delay":

@@ -399,3 +399,33 @@ def test_the_outline_of_a_moving_group_is_the_frozen_one(
         assert [c for point in first.corners for c in point] == pytest.approx(
             [c for point in second.corners for c in point]
         )
+
+
+def test_an_object_off_target_stays_where_it_is(
+    gl_context: OffscreenGLContext, picture: MediaItem
+) -> None:
+    # 外しても動くと、AviUtl2 で止めてあった字幕や枠がグループと一緒に流れる
+    off = replace(_object(picture), group_target=False)
+    grouped = _render(gl_context, picture, _group(pos_x=60.0, rotation=90.0), off)
+    _same(grouped, _render(gl_context, picture, _object(picture)))
+
+
+def test_the_outer_group_does_not_pass_an_inner_one_off_target(
+    gl_context: OffscreenGLContext, picture: MediaItem
+) -> None:
+    # AviUtl2 は内のグループの分だけ動かした（gxt01） 外の分も足すと、中身だけが右へずれる
+    inner = replace(_group(pos_y=30.0), group_target=False)
+    grouped = _render(gl_context, picture, _group(0, pos_x=60.0), inner, _object(picture))
+    _same(grouped, _render(gl_context, picture, _object(picture, pos_y=30.0)))
+
+
+def test_one_picture_still_takes_what_is_off_target(
+    gl_context: OffscreenGLContext, picture: MediaItem
+) -> None:
+    # AviUtl2 の画像合成は外した物も重ねた（gxt05〜gxt07） 抜くと絵の一部が元の所に残る
+    group = _group(pos_x=60.0)
+    assert group.source is not None
+    source = replace(group.source, params={**group.source.params, GROUP_AS_ONE: True})
+    off = replace(_object(picture), group_target=False)
+    grouped = _render(gl_context, picture, replace(group, source=source), off)
+    _same(grouped, _render(gl_context, picture, _object(picture, pos_x=60.0)))
