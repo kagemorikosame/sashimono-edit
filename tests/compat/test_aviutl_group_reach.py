@@ -1008,6 +1008,17 @@ class TestPictureGroup:
         )
         assert items
         assert all(item.clip.group_target for item in items)
+        # 画像合成の中のグループの後ろにある音も同じ
+        items, _ = _items(
+            parse_aup2(
+                _text(
+                    (0, FULL, ("画像合成(オブジェクト)\n対象レイヤー数=0",)),
+                    (1, FULL, (_picture_group(0),)),
+                    (2, FULL, ("音声ファイル\nファイル=a.wav", "音声再生")),
+                )
+            )
+        )
+        assert items[-1].clip.group_target
 
     @pytest.mark.parametrize(("reach", "held"), [(0, True), (1, False)])
     def test_a_group_inside_a_composite_moves_nothing(self, reach: int, held: bool) -> None:

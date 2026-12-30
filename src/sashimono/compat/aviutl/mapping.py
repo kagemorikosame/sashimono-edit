@@ -1527,7 +1527,7 @@ def map_objects(
             item = one(obj)
             if item is not None:
                 if (item.layer, item.clip.timeline_start) in composed:
-                    item = replace(item, clip=_off_target(item.clip))
+                    item = replace(item, clip=_off_target(item.clip, item.kind))
                 mapped.append(item)
             continue
         # 読むのは 1 度だけ :func:`map_object` にも通して 2 度読むと、焼く枠を 2 重に使い、
@@ -1716,12 +1716,13 @@ def map_object(
     return baked_object(lambda notes: _map_object(obj, rate, notes), log)
 
 
-def _off_target(clip: Clip) -> Clip:
+def _off_target(clip: Clip, kind: str) -> Clip:
     """グループ制御の対象から外したクリップ もともと動かされない物はそのまま
 
     フィルタ・カメラ制御・場面切り替えにまで印を付けると、絵が変わらないのに新しい版で書く
+    音声ファイルも同じ 受け持つ音のグループは読み込みで解き終えている（:func:`with_sound_controls`）
     """
-    if clip.is_filter or clip.is_camera or clip.is_transition:
+    if kind == "音声ファイル" or clip.is_filter or clip.is_camera or clip.is_transition:
         return clip
     return replace(clip, group_target=False)
 
@@ -1983,9 +1984,8 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
         # AviUtl は画像・動画を拡大率 100 で素材の画素の大きさに置く
         native_size=bool(media_path) and source is None and kind != "音声ファイル",
     )
-    if not obj.group_target and kind != "音声ファイル":
-        # 音は受け持つグループを読み込みで解き終えている（:func:`with_sound_controls`）
-        clip = _off_target(clip)
+    if not obj.group_target:
+        clip = _off_target(clip, kind)
     return MappedObject(
         clip=clip,
         layer=max(1, obj.layer),
