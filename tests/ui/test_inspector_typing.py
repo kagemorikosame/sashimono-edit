@@ -192,8 +192,13 @@ class TestTyping:
 
 
 class TestUndoSteps:
-    def test_a_burst_of_typing_is_one_undo_step(self, window: MainWindow) -> None:
+    def test_a_burst_of_typing_is_one_undo_step(
+        self, window: MainWindow, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         # 1 文字ごとに段が積まれると、打った言葉を戻すのに文字の数だけ取り消すことになる
+        # 1 文字ごとにプレビューを描くので、GPU の無い機械では 5 文字が区切りの 3 秒を越える
+        # 区切る長さは別の試験が見る ここでは続けて打った文字が 1 段になる事だけを見る
+        monkeypatch.setattr(widgets_module, "TYPING_MERGE_SECONDS", 600.0)
         before = len(window.document.history_labels)
         area = _editor(window, "text").findChild(QPlainTextEdit)
         assert area is not None

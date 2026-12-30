@@ -38,6 +38,7 @@ from sashimono.effects.scenery import (
 from sashimono.effects.sources import SourceDefinition
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
+from tests.platform_skips import APPLE_SINE, require_not_apple_software
 
 WIDTH, HEIGHT, FPS = 320, 180, 60
 SETTINGS = ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(FPS))
@@ -155,6 +156,7 @@ def _assert_falls(
 def test_snow_falls_evenly_for_hours(gl_context: OffscreenGLContext) -> None:
     """時刻の桁が落ちると、動く幅がフレームごとに変わって震える 乱数の周期と違う所で動きを
     巡らせると、折り返しの 1 フレームで粒が全部入れ替わる"""
+    require_not_apple_software(APPLE_SINE)
     speed = 2.0 * FPS / 112.5
     values = {"count": 480.0, "speed": speed, "depth": 0.0, "sway_width": 0.0}
     cell = math.sqrt(WIDTH * HEIGHT / (values["count"] / 12.0))
@@ -165,6 +167,7 @@ def test_snow_falls_evenly_for_hours(gl_context: OffscreenGLContext) -> None:
 @pytest.mark.parametrize("angle", [0.0, 45.0, 90.0, -90.0])
 def test_turned_rain_falls_evenly_for_hours(gl_context: OffscreenGLContext, angle: float) -> None:
     """筋を回した雨は升目の横へも動く 横を巡らせないと、長く描いた所で行がまとまって帯になる"""
+    require_not_apple_software(APPLE_SINE)
     values = {
         "count": 200.0,
         "speed": 4.0 / 28.0,
@@ -220,6 +223,7 @@ def test_the_noise_does_not_jump_where_it_folds(
 
 def test_snow_sways_the_same_after_hours(gl_context: OffscreenGLContext) -> None:
     """ゆらぎの位相の桁が落ちると、大きく揺れる粒がフレームごとに数十画素ずれて震える"""
+    require_not_apple_software(APPLE_SINE)
     # 60 フレームでちょうど 1 往復する速さ
     swaying = SNOW.create(speed=0.0, sway_width=100.0, sway_speed=math.tau / 1.5)
     first, later = _render(swaying, gl_context, 7, 10 * HOUR + 7)
@@ -229,6 +233,7 @@ def test_snow_sways_the_same_after_hours(gl_context: OffscreenGLContext) -> None
 
 def test_rays_turn_evenly_for_hours(gl_context: OffscreenGLContext) -> None:
     """光芒の角の桁が落ちると、筋が進んだり止まったりして見える"""
+    require_not_apple_software(APPLE_SINE)
     flare = FLARE.create(
         size=100.0,
         ray_count=1.0,

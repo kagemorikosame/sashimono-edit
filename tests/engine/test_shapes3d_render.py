@@ -41,6 +41,7 @@ from tests.engine.test_camera_render import (
     _render,
     _screen_copier,
 )
+from tests.platform_skips import APPLE_HUGE_SHAPES, require_not_apple_software
 
 BACKGROUND = 10
 
@@ -725,6 +726,7 @@ def test_a_shape_at_the_aviutl2_near_limit_matches_a_picture(
     # 壊れると、AviUtl2 と同じ効き方の手前の限りちょうどの面が、板では写るのに立体だけ単精度の
     # 丸めで消える（高さ 360 視野角 90 の限りは 9 カメラ Z -37.7 で起きた PR #670 の CodeRabbit）
     # 丸めは座標が原点から遠いほど大きいので、±100000 まで離した所と斜めの向きでも見る
+    require_not_apple_software(APPLE_HUGE_SHAPES)
     import math
 
     from sashimono.core.commands import AddClip, AddMedia, AddTrack
