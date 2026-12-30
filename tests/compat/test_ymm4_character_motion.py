@@ -24,6 +24,7 @@ from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import object_pivot, turned_object
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
+from tests.platform_skips import APPLE_COORDINATES, require_not_apple_software
 
 WIDTH, HEIGHT = 1920, 1080
 
@@ -132,6 +133,7 @@ class TestJumpIn:
     def test_it_rests_at_the_first_frame_stretches_in_the_air_and_squashes_after_landing(
         self,
     ) -> None:
+        require_not_apple_software(APPLE_COORDINATES)
         # 前は周期の頭（地面にいる間）で潰し、宙では伸ばさず、着いてからは潰さなかった
         item = _box([_jump_in(40.0, 1.0, 0.3, 1.5, 0.3)])
         rest, flying, landed, done = (_geometry(p) for p in _frames(item, [0, 4, 13, 18]))
@@ -156,6 +158,7 @@ class TestJumpIn:
 @pytest.mark.usefixtures("gpu")
 def test_the_repeated_jump_rests_at_every_cycle_start() -> None:
     """跳ねる（JumpEffect）も周期の頭は元の形 前は周期の頭から伸ばしていた"""
+    require_not_apple_software(APPLE_COORDINATES)
     jump = _effect(
         "JumpEffect",
         JumpHeight=_still(40.0),

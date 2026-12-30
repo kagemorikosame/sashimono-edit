@@ -318,6 +318,26 @@ class TestGeometryEffects:
         assert (int(rows.min()), int(rows.max())) == (80, 139)
         assert (int(columns.min()), int(columns.max())) == (70, 109)
 
+    @pytest.mark.parametrize("amount", [3.5, 10.5, 40.5])
+    def test_a_crop_on_the_middle_of_a_pixel_is_the_same_on_every_side(
+        self, draw: Callable[..., np.ndarray], amount: float
+    ) -> None:
+        """切る境がちょうど画素の真ん中に乗る量でも、どの辺も同じ列まで切れる
+
+        画質を半分に落としたプレビューでは、奇数の量がいつもこの形になる 丸めに任せると
+        右と上だけ薄い線が残り、macOS ではその列が丸ごと残った（#678）
+        """
+        square = white_square(100)
+        sides = dict.fromkeys(("top", "bottom", "left", "right"), amount)
+        cropped = draw(square, (registry.require("crop").create(**sides),))[:, :, 0]
+        cut = int(amount + 0.5)
+        assert set(np.unique(cropped).tolist()) == {0, 255}
+        rows = (cropped > 0).any(axis=1).nonzero()[0]
+        columns = (cropped > 0).any(axis=0).nonzero()[0]
+        # 100 の四角は 50〜149 に置かれる
+        assert (int(rows.min()), int(rows.max())) == (50 + cut, 149 - cut)
+        assert (int(columns.min()), int(columns.max())) == (50 + cut, 149 - cut)
+
     def test_mask_hides_the_outside(self, draw: Callable[..., np.ndarray]) -> None:
         # マスクの外が残ると、丸く切り抜いたつもりの絵の外側が下のトラックを隠したままになる
         square = white_square(180)

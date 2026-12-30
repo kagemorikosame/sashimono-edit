@@ -42,6 +42,7 @@ from sashimono.ui import system_clipboard
 from tests.fake_clipboard import FakeClipboard
 from tests.media_fixtures import SampleMedia, ffmpeg_available, make_sample
 from tests.offscreen_windows import hide_windows
+from tests.parts import PART_VARIABLE, in_part, read_part
 from tests.way_back import EVERYWHERE, block_putting_back
 
 if TYPE_CHECKING:
@@ -74,6 +75,25 @@ def touches_real_aviutl2(path: Path) -> bool:
     """守る置き場（本人の AviUtl2 の ``Plugin``）の中を指しているか"""
     target = path.resolve()
     return any(target.is_relative_to(root.resolve()) for root in PROTECTED_PLUGIN_ROOTS)
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """環境変数で組を指していれば、その組の試験だけを残す（:mod:`tests.parts`）
+
+    同じワーカーにまとめる印（``xdist_group``）のある試験は、印の名前で組を決める ばらすと、
+    前の試験の後片付けを見る試験が、前の試験の居ない組で走る
+    """
+    part = read_part(os.environ.get(PART_VARIABLE, ""))
+    if part is None:
+        return
+    kept: list[pytest.Item] = []
+    dropped: list[pytest.Item] = []
+    for item in items:
+        group = item.get_closest_marker("xdist_group")
+        name = str(group.args[0]) if group is not None and group.args else item.nodeid
+        (kept if in_part(name, part) else dropped).append(item)
+    items[:] = kept
+    config.hook.pytest_deselected(items=dropped)
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -46,6 +46,7 @@ from sashimono.effects.sources import SHAPE, source_registry
 from sashimono.effects.spec import SelectSpec
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer, RenderQuality
+from tests.platform_skips import APPLE_SINE, require_not_apple_software
 
 WIDTH, HEIGHT = 400, 400
 CENTRE = 200
@@ -296,6 +297,7 @@ class TestDrawing:
         return float((centred * np.roll(centred, lag, axis=1)).mean() / centred.var())
 
     def test_the_noise_clouds_match_aviutl2(self, draw: Callable[..., np.ndarray]) -> None:
+        require_not_apple_software(APPLE_SINE)
         # 既定のノイズは平均 0.48〜0.51・散らばり 0.115 の雲で、32 画素離れると 0.48 似ていた
         # 前は画素ごとの細かい粒を白に足し、平均の明るさが 2 倍近くあった（10.4 と 5.29）
         effect, _ = _mapped("ノイズ", NOISE)
@@ -674,6 +676,8 @@ class TestKeepingNativeLooks:
     def test_a_huge_number_in_an_unused_field_does_not_stop_drawing(
         self, draw: Callable[..., np.ndarray], kind: str, name: str
     ) -> None:
+        if kind == "noise":
+            require_not_apple_software(APPLE_SINE)
         # float に収まらない整数が互換用の欄に入っていると、標準の効き方でも uniform へ渡す
         # 所で例外になり、描画が止まった 欄の既定として扱い、標準の絵のまま描く
         broken = Effect(kind, params={name: 10**400})

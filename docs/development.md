@@ -85,12 +85,17 @@ CI（`.github/workflows/ci.yml`）は同じ `tools/verify.py` を 3 つの OS �
 |---|---|---|
 | Windows | PR・main への push・夜・手動 | `verify (3.12)`・`verify (3.14)`（main の必須の検査） |
 | Linux（ubuntu） | PR・main への push・夜・手動 | `verify-ubuntu (3.12)`・`verify-ubuntu (3.14)` |
-| macOS | main への push・夜・手動（PR では走らせない 実行機が重いため） | `verify-macos (3.12)`・`verify-macos (3.14)` |
+| macOS | main への push・夜・手動（PR では走らせない 実行機が重いため） | `verify-macos (3.12 1/2)`・`(3.12 2/2)`・`verify-macos (3.14 1/2)`・`(3.14 2/2)` |
 
 - 必須の検査の名前は Windows の 2 本のまま変えない ブランチ保護が名前で見ているので、変えると main へマージできなくなる
 - OS は matrix の 1 か所にまとめてある 全部の OS に効かせたい段（Rust の拡張を組む #607 など）は 1 か所に書けばよい
 - PR で macOS を確かめたいときは、そのブランチで手動で回す（`gh workflow run ci.yml --ref <ブランチ>`）
 - Linux は xvfb の仮の画面の上で走らせ、PySide6 の X の部品と PortAudio を apt で入れる GL は Mesa のソフトウェアの描き手（llvmpipe）
+- 描く試験は Linux と macOS で走る macOS の GL は Apple Software Renderer（4.1 まで #678）で、CPU で描くので長い
+  試験を 2 組に分けて 2 台で走らせる 組は `SASHIMONO_TEST_PART`（`1/2`・`2/2`）で選び、試験の名前から決まる
+  （`tests/parts.py`） Windows の実行機には求める版の OpenGL が無く、描く試験は飛ぶ
+- macOS の実行機は 15 に留める 26 の Apple silicon では、GPU の無い機械の OpenGL を Qt 6.12 が壊れていると見て、
+  窓の GL（`QOpenGLWidget`）を断る
 - Linux と macOS の ffmpeg は配布元の物（apt と Homebrew）で、版は決めていない 版を決めた静的ビルドは Windows の物だけ
 - 3.14 の列は main と夜に `tools/bench_history.py run --repeat 1 --no-compare --fail-on-broken` も走らせ、速さの測りが落ちずに記録を書けるかを見る 速さは比べない 落ちた回か測れなかった回があれば 3 で終わる 数分かかるので `tools/verify.py` には入れない
 
@@ -99,6 +104,11 @@ CI（`.github/workflows/ci.yml`）は同じ `tools/verify.py` を 3 つの OS �
 - Windows の書体（Yu Gothic UI）が無い（`require_font`）
 - GL がソフトウェアの描き手（`require_hardware_gl`） 描くのが遅く待つ上限を越える 画素の値の違いは飛ばす理由にしない
   （下の「シェーダで画素を読む」 #635）
+- macOS の実行機の描き手が、正しい書き方でも違う絵を描く所（`require_not_apple_software` #678）
+  - 1 色で塗るだけのシェーダでも `sin` の値が描く途中で変わり、乱数で置く物が別の所へ移る
+  - 画面よりずっと大きい四角は、大きさによって丸ごと消える
+  - 頂点の間を補う座標が粗く、置き直すたびに縁が 0.1 画素ずつずれる
+  - どれもシェーダと座標の書き方を変えても同じだったので、描き手の側の誤りと見ている 本物の GPU の Mac では走る
 - macOS の Qt の決まり（選択の欄のホイール・メニューのショートカットの描き方・知らせの窓）
 - Windows でしか作らない物（配る zip・Visual C++ の部品・AviUtl のプラグイン）と、作り替える予定の守り（#610 #612）
 
@@ -2366,6 +2376,8 @@ GPU と数十段違う絵になる
   `texelFetch(u_texture, ivec2(gl_FragCoord.xy), 0)` で読む
 - 透明かどうかを 0 ちょうどで比べない 8 ビットで 0 に丸まる半段（`0.5 / 255.0`）までは透明と見る
   （変形の `FAINT`）
+- 自分の画素の場所は `gl_FragCoord.xy` で取る `v_uv * u_size` で掛け戻すと丸めで少しずれ、境がちょうど
+  画素の真ん中に乗ると GPU によってその列が残ったり消えたりする（クリッピングで macOS だけ残った #678）
 - 補った値をしきい値で切るときは、ちょうどしきい値に乗る所を、どちらへ倒すと決めて遊びを持たせる
   （縁の反射の `in_shape` は 0.5 ちょうどを形の中と見る）
 
