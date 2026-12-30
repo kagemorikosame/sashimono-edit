@@ -1352,7 +1352,7 @@ export interface paths {
         put?: never;
         /**
          * set_clip_property
-         * @description クリップの blend_mode / speed / enabled / stream_index / hold_at / source_in / clip_to_below / native_size を変える hold_at は絵を止める素材の時刻（秒） null で止めない source_in は素材のどこから再生するか（秒） clip_to_below はすぐ下のクリップの形で切り抜くか native_size は素材を画素の大きさで置くか（偽なら画面に収める）
+         * @description クリップの blend_mode / speed / enabled / stream_index / hold_at / source_in / clip_to_below / native_size / group_target を変える hold_at は絵を止める素材の時刻（秒） null で止めない source_in は素材のどこから再生するか（秒） clip_to_below はすぐ下のクリップの形で切り抜くか native_size は素材を画素の大きさで置くか（偽なら画面に収める） group_target はグループ制御に動かされるか（偽なら動かされない 1 枚の絵として扱うグループ制御とカメラ制御には偽でも入る）
          */
         post: operations["set_clip_property"];
         delete?: never;
