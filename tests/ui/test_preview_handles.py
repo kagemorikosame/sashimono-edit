@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import pytest
 from PySide6.QtCore import QEvent, QPointF, Qt
@@ -27,17 +28,22 @@ from sashimono.core.commands import (
     AddTrack,
     Command,
     Document,
+    RemoveClip,
     SetKeyframe,
     SetParam,
 )
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND, with_fixed_items
 from sashimono.core.model import (
+    GROUP_KIND,
+    GROUP_LAYERS,
     AnimatedValue,
     Clip,
     ClipId,
+    GeneratedSource,
     Keyframe,
     MediaId,
     MediaItem,
+    PictureWalk,
     Project,
     ProjectSettings,
     Track,
@@ -46,6 +52,8 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.engine.render import RenderQuality
+from sashimono.engine.render.placement import walk_of
+from sashimono.ui import preview
 from sashimono.ui.main_window import MainWindow
 from sashimono.ui.preview import PreviewWidget
 from sashimono.ui.preview_handles import (
@@ -638,6 +646,53 @@ class TestPicking:
         _send(widget, QEvent.Type.MouseButtonPress, (90, 90))
         _send(widget, QEvent.Type.MouseButtonRelease, (90, 90))
         assert seen.picked == [str(back.id)]
+
+    def test_outlines_at_one_moment_share_the_grouping(
+        self, make_widget: MakeWidget, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """物ごとに分け直すと、入れ子の合成と数百の物がある作品で、押すたびに画面が秒単位で止まる
+        作品・コマ・カメラの表示が替わっても前の答えを使うと、枠が動く前の所に残る"""
+        made: list[int] = []
+
+        def counted(*args: Any, **more: Any) -> PictureWalk:
+            made.append(args[2])
+            return walk_of(*args, **more)
+
+        monkeypatch.setattr(preview, "walk_of", counted)
+        source = GeneratedSource(kind=GROUP_KIND, params={GROUP_LAYERS: 0})
+        # 頭の 30 コマだけ右へ 40 動かす
+        group = with_fixed_items(Clip(timeline_start=0, duration=30, source=source), picture=True)
+        group = replace(
+            group,
+            effects=tuple(
+                e.with_param("pos_x", AnimatedValue(40.0)) if e.kind == TRANSFORM_EFFECT_KIND else e
+                for e in group.effects
+            ),
+        )
+        clips = [_clip(_media(f"{name}.png")) for name in "奥中前"]
+        project, _ = _project(group, *clips)
+        widget = make_widget(project)
+
+        def left() -> float:
+            (found,) = {
+                outline.corners[0][0]
+                for clip in clips
+                if (outline := widget.outline_of(clip)) is not None
+            }
+            return found
+
+        assert left() == pytest.approx(120.0)
+        assert made == [0]
+        widget.set_frame(40)
+        assert left() == pytest.approx(80.0)
+        widget.set_frame(0)
+        assert left() == pytest.approx(120.0)
+        widget.set_project(RemoveClip(group.id).apply(project))
+        assert left() == pytest.approx(80.0)
+        shown = len(made)
+        widget.set_camera_view(False)
+        left()
+        assert len(made) == shown + 1
 
     def test_empty_space_keeps_the_selection(self, make_widget: MakeWidget) -> None:
         # 何も無い所を押しただけで選択が外れると、設定パネルが空になって戸惑う

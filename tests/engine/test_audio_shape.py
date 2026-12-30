@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from sashimono.core.model import AnimatedValue, Clip, Keyframe, ParamValue
 from sashimono.core.timebase import FrameRate
@@ -62,3 +63,17 @@ def test_values_that_do_not_move_draw_as_before() -> None:
     assert high[165] == np.float32(1.0)
     assert high[180] == np.float32(0.5)
     assert high[160] == 0.0
+
+
+def test_an_aviutl_fade_ends_a_frame_early() -> None:
+    # 鳴らす側だけ直すと、波形には残っているのに聞こえない 1 フレームができる
+    peaks = np.ones_like(_click())
+    _, plain = _shape("audio_fade", peaks, fade_out=AnimatedValue(1.0))
+    _, early = _shape("audio_fade", peaks, fade_out=AnimatedValue(1.0), manner="aviutl")
+    # 列の真ん中の時刻で測るので、標準は最後の列が半フレーム分（1/60）残る ちょうど 1 フレーム
+    # 早ければ最後の列は 0、1 つ前がその 1/60 大小だけを比べると、0.1 フレームだけ早い物も、
+    # 2 フレーム早い物も通る
+    assert plain[-1] == pytest.approx(1 / 60, abs=1e-6)
+    assert early[-1] == 0.0
+    assert early[-2] == pytest.approx(1 / 60, abs=1e-6)
+    assert early[0] == plain[0] == 1.0

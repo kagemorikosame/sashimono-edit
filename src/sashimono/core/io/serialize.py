@@ -192,7 +192,8 @@ FORMAT_VERSION = 10
 #: 0.2.10 の AviUtl2 互換で足した物（:data:`NEWER_KINDS`・:data:`NEWER_PARAMS`）を使う作品の版
 #: 足したのは効果の効き方（``manner``）とその効き方で使う欄・新しい効果と生成物（粒子化・
 #: モーションブラー・ライト・風景・周辺ボケ光量・カメラ制御と 3D）・変形の奥行きと傾ける順・
-#: 四隅の変形の AviUtl2 の読み方・反転の 透明度を反転・部分フィルタの縦の境目のぼかしなど
+#: 四隅の変形の AviUtl2 の読み方・反転の 透明度を反転・部分フィルタの縦の境目のぼかし・
+#: グループ制御の対象から外す設定（``Clip.group_target``）など
 #: 10 までの本体は欄を知らずに捨て、知らない種類を黙って描かないので、AviUtl2 から読んだ作品が
 #: 違う見た目で開き、そのまま書き出せてしまう 3 と同じく「更新してください」で止める
 #: 11 は 0.2.10 の作りかけの間に書いた番号で、公開版は書いていない 段を 1 つにまとめた後も
@@ -257,6 +258,7 @@ NEWER_KINDS: frozenset[str] = frozenset(
 #: 変形の奥行きと傾ける順は欄の組み合わせで決まるので、表とは別に見る（:func:`_uses_depth`）
 #: 縦の境目のぼかしは境目のぼかしが効く時だけ数える（:data:`NEWER_PARAM_NEEDS`）
 NEWER_PARAMS: dict[str, dict[str, object]] = {
+    "audio_fade": {"manner": ("native", "aviutl")},
     "blur": {"aspect": 0.0},
     "color_key": {"manner": ("native", "aviutl"), "luma_range": 400.0, "chroma_range": 400.0},
     "color_shift": {
@@ -299,7 +301,7 @@ NEWER_PARAMS: dict[str, dict[str, object]] = {
         "period_y": 1.0,
         "threshold": 0.0,
     },
-    "partial_filter": {"feather_aspect": 100.0},
+    "partial_filter": {"feather_aspect": 100.0, "manner": ("native", "aviutl")},
     "polar": {"manner": ("native", "aviutl"), "zoom": 100.0, "rotation": 0.0},
     "random_move": {
         "manner": ("native", "aviutl", "aviutl_tremble"),
@@ -308,7 +310,7 @@ NEWER_PARAMS: dict[str, dict[str, object]] = {
         "random_strength": True,
     },
     "reel_spin": {"manner": ("native", "aviutl"), "blur": 0.0, "sideways": False},
-    "region_blur": {"feather_aspect": 100.0},
+    "region_blur": {"feather_aspect": 100.0, "manner": ("native", "aviutl")},
     "repeat_opacity": {
         "manner": ("native", "aviutl"),
         "rate": 1.0,
@@ -1003,6 +1005,10 @@ def clip_to_json(clip: Clip) -> dict[str, Any]:
         # 版は上げない 前の本体は知らない項目を捨てて開き、画面に収めて描く（見た目は
         # 変わるが開ける） 版を上げると、前の本体では開くことさえできなくなる
         written["native_size"] = True
+    if not clip.group_target:
+        # 外したときだけ書く 前の本体は項目を捨てて動かしてしまうので、書いた作品は新しい版に
+        # する（:func:`_leaves_groups`） 使わない作品の版は変わらない
+        written["group_target"] = False
     if clip.subtitle_origin is not None:
         # あるときだけ書く 版は上げない 前の本体は知らない項目を捨てて開き、ただの
         # テキストとして扱う（字幕の誤植の直しで一緒に直らないだけ）
@@ -1097,6 +1103,7 @@ def clip_from_json(raw: object, *, on_audio_track: bool = False) -> Clip:
         # 項目が無ければ画面に収める（:func:`clip_to_json`）
         native_size=_get_bool(data, "native_size", False),
         subtitle_origin=_subtitle_origin_from_json(data.get("subtitle_origin")),
+        group_target=_get_bool(data, "group_target", True),
     )
 
 
@@ -1589,6 +1596,15 @@ def _checked(value: object) -> bool:
     return False
 
 
+def _leaves_groups(entry: dict[str, Any]) -> bool:
+    """書いた辞書 1 つが、グループ制御の対象から外したクリップか（#595）
+
+    0.2.9 は項目を知らずに捨て、外したはずの物をグループ制御で動かして描く クリップの形
+    （始まりと長さを持つ）だけを見る 中身や効果の同じ名前の欄とは取り違えない
+    """
+    return entry.get("group_target") is False and "timeline_start" in entry and "duration" in entry
+
+
 def uses_newer(written: object) -> bool:
     """書いた中身（JSON にする辞書）が 0.2.10 で足した物（:data:`NEWER_KINDS`・
     :data:`NEWER_PARAMS`）を 1 つでも使うか
@@ -1602,7 +1618,7 @@ def uses_newer(written: object) -> bool:
     while stack:
         value = stack.pop()
         if isinstance(value, dict):
-            if _uses_newer(value):
+            if _uses_newer(value) or _leaves_groups(value):
                 return True
             # 効果と生成物の欄（``params``）の中はたどらない 欄の値（ParamValue）は効果を持たない
             # たどると、台本の欄 ``{"kind": "snow"}`` を風景の種類と取り違え、新しい物を使って

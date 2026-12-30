@@ -13,9 +13,11 @@ import numpy as np
 import pytest
 
 from sashimono.core.model import (
+    AnimatedValue,
     Clip,
     Effect,
     Interpolation,
+    Keyframe,
     Project,
     ProjectSettings,
     Track,
@@ -24,7 +26,7 @@ from sashimono.core.model import (
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.audio import AudioContext
-from sashimono.effects.spec import TrackSpec
+from sashimono.effects.spec import SelectSpec, TrackSpec
 
 RATE = 48000
 
@@ -37,19 +39,34 @@ def _stereo(count: int, left: float = 1.0, right: float = 1.0) -> np.ndarray:
 
 
 def _run(
-    kind: str, samples: np.ndarray, *, offset: int = 0, duration: int = 0, **values: float
+    kind: str,
+    samples: np.ndarray,
+    *,
+    offset: int = 0,
+    duration: int = 0,
+    frame_samples: float = 0.0,
+    **values: float,
 ) -> np.ndarray:
     """音のエフェクトを 1 つ掛ける 値は既定値に ``values`` を重ねる"""
     definition = registry.require(kind)
     assert definition.audio_process is not None, f"{kind}: 音の処理が無い"
     resolved: dict[str, float] = {}
     for spec in definition.parameters:
+        if isinstance(spec, SelectSpec):
+            # ミキサと同じく、選択は並びの番号で渡す
+            resolved[spec.name] = float(values.get(spec.name, spec.index_of(spec.default)))
+            continue
         assert isinstance(spec, TrackSpec)
         resolved[spec.name] = float(values.get(spec.name, spec.default))
     out: np.ndarray = definition.audio_process(
         samples,
         resolved,
-        AudioContext(offset=offset, sample_rate=RATE, duration=duration or len(samples)),
+        AudioContext(
+            offset=offset,
+            sample_rate=RATE,
+            duration=duration or len(samples),
+            frame_samples=frame_samples,
+        ),
     )
     return out
 
@@ -337,14 +354,44 @@ class TestTheMixerAppliesThem:
         assert np.allclose(_apply_effects(clip, samples, 0, RATE, 4, FrameRate(30)), samples)
 
 
-def test_the_audio_effects_only_take_numbers() -> None:
-    """音のエフェクトの項目は :class:`TrackSpec` だけ
+class TestAviutlFade:
+    def test_the_last_frame_is_silent(self) -> None:
+        """AviUtl2 は最後のフレームの頭で消え切る 標準のままだと、読み込んだ音の終わりに
+        1 フレームだけ音が残る（9 フレームのフェードで振幅 0.111）"""
+        out = _run("audio_fade", _stereo(48_000), fade_out=0.3, manner=1.0, frame_samples=1600.0)
+        assert out[48_000 - 1600 :, 0].max() == 0.0
+        assert out[48_000 - 1600 * 4, 0] == pytest.approx(3 / 9, abs=1e-3)
 
-    ミキサは数にならない仕様を values へ入れない（0 を渡すと既定値と違う値で
-    走るため） 数以外の項目を足すなら、先にミキサの読み方を決める
+    @pytest.mark.parametrize("moving", [False, True])
+    def test_the_mixer_passes_the_manner_and_the_frame(self, moving: bool) -> None:
+        # ミキサが選択の番号か 1 フレームの長さを渡し忘れると、読み込んだ音だけ前の消え方に戻る
+        from sashimono.engine.audio.mixer import _apply_effects
+
+        fade = AnimatedValue(0.3)
+        if moving:
+            fade = AnimatedValue(keyframes=(Keyframe(0, 0.3), Keyframe(29, 0.3)))
+        effect = registry.require("audio_fade").create()
+        effect = replace(effect, params={**effect.params, "fade_out": fade, "manner": "aviutl"})
+        clip = Clip(timeline_start=0, duration=30, effects=(effect,))
+        out = _apply_effects(clip, _stereo(48_000), 0, RATE, 48_000, FrameRate(30))
+        assert out[29 * 1600, 0] == pytest.approx(0.0, abs=1e-6)
+        assert out[26 * 1600, 0] == pytest.approx(3 / 9, abs=1e-3)
+        # 効き方を選んでいない今までの作品は、終わりまで残る前の消え方のまま
+        plain = replace(clip, effects=(effect.with_param("manner", "native"),))
+        before = _apply_effects(plain, _stereo(48_000), 0, RATE, 48_000, FrameRate(30))
+        assert before[29 * 1600, 0] == pytest.approx(1 / 9, abs=1e-3)
+
+
+def test_the_audio_effects_only_take_numbers() -> None:
+    """音のエフェクトの項目は :class:`TrackSpec` か、番号で渡す :class:`SelectSpec` だけ
+
+    ミキサはほかの仕様を values へ入れない（0 を渡すと既定値と違う値で
+    走るため） ほかの項目を足すなら、先にミキサの読み方を決める
     """
     for definition in registry.all():
         if definition.audio_process is None:
             continue
         for spec in definition.parameters:
-            assert isinstance(spec, TrackSpec), f"{definition.kind}: {spec.name} が数でない"
+            assert isinstance(spec, (TrackSpec, SelectSpec)), (
+                f"{definition.kind}: {spec.name} が数でない"
+            )

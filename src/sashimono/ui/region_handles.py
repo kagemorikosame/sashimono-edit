@@ -20,9 +20,7 @@ from collections.abc import Sequence
 from sashimono.engine.render.outline import Point
 from sashimono.engine.render.region_outline import (
     RegionFrame,
-    apply,
     from_local,
-    invert,
     to_local,
 )
 from sashimono.ui.preview_handles import ROTATION_STEP, Grip, Hit, inside, rotation_knob
@@ -79,8 +77,7 @@ def region_hit_test(
 
 def to_region(frame: RegionFrame, point: Point) -> Point | None:
     """合成の画素 → 範囲の値の座標 写しが潰れていれば ``None``"""
-    back = invert(frame.to_canvas)
-    return None if back is None else apply(back, point)
+    return frame.to_canvas.back(point)
 
 
 def region_turn(frame: RegionFrame, before: Point, after: Point) -> float:

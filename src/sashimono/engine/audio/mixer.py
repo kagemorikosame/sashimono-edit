@@ -30,7 +30,7 @@ from sashimono.core.relink import moved_media
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.audio import MAX_HISTORY_SECONDS, AudioContext
 from sashimono.effects.definition import EffectDefinition, registry
-from sashimono.effects.spec import TrackSpec
+from sashimono.effects.spec import SelectSpec, TrackSpec
 from sashimono.engine.decode import AudioDecoder, ProbeError
 
 __all__ = ["AudioMixer", "history_seconds"]
@@ -770,6 +770,11 @@ def effect_values(definition: EffectDefinition, effect: Effect, frame: int) -> d
         spec.name: _as_number(spec, effect.params.get(spec.name), frame)
         for spec in definition.parameters
         if isinstance(spec, TrackSpec)
+    } | {
+        # 選択の欄はシェーダと同じく並びの番号で渡す
+        spec.name: float(spec.index_of(spec.coerce(effect.params.get(spec.name, spec.default))))
+        for spec in definition.parameters
+        if isinstance(spec, SelectSpec)
     }
 
 
@@ -844,6 +849,7 @@ def _apply_effects(
                 sample_rate=sample_rate,
                 duration=duration,
                 keep_from=needs[number] - start,
+                frame_samples=float(sample_rate / rate.fps),
                 # 同じ音へ 2 度掛けるときだけ、値に依らない途中の結果を使い回させる
                 shared={} if tail is not None else None,
             )
@@ -907,7 +913,12 @@ def _apply_spans(
         whole: np.ndarray = definition.audio_process(
             samples,
             effect_values(definition, effect, frame),
-            AudioContext(offset=offset, sample_rate=sample_rate, duration=duration),
+            AudioContext(
+                offset=offset,
+                sample_rate=sample_rate,
+                duration=duration,
+                frame_samples=float(sample_rate / rate.fps),
+            ),
         )
         return whole
     out = np.empty_like(samples)
@@ -917,7 +928,12 @@ def _apply_spans(
         out[begin:end] = definition.audio_process(
             samples[begin:end],
             effect_values(definition, effect, frame),
-            AudioContext(offset=offset + begin, sample_rate=sample_rate, duration=duration),
+            AudioContext(
+                offset=offset + begin,
+                sample_rate=sample_rate,
+                duration=duration,
+                frame_samples=float(sample_rate / rate.fps),
+            ),
         )
     return out
 

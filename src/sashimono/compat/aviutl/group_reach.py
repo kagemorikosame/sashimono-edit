@@ -3,12 +3,13 @@
 こちらのグループ制御（:func:`~sashimono.core.model.controlling_groups`）は、描く絵だけを、
 対象レイヤー数の届くトラックだけ動かす AviUtl2 v2.1.6a に絵と音を書き出させて測ると
 （``tools/aviutl_generator_probes.py`` の ``ogr11``〜``ogr14`` と ``tools/aviutl_sound_probes.py``）
-次の 3 つが違ったので、読み込みでそろえる
+次の 4 つが違ったので、読み込みでそろえる
 
 - グループは入れ子で効く 外のグループが内のグループに届けば、内のグループの受け持つ物も、
   外の対象レイヤー数を越えていても動く（:func:`widened_groups`）
 - 見出しに ``group.control=0`` と書かれた物は、どのグループにも動かされない（レイヤーの数には入る）
-  こちらに同じ印は無いので、動かされてしまう物を数える
+  クリップの同じ印（:attr:`~sashimono.core.model.Clip.group_target`）へ写す
+- 画像合成(オブジェクト) の中では、グループ制御は何も動かさない（:func:`still_in_composites`）
 - グループ制御(音声) は受け持つ物の音の大きさと左右だけを動かす オーディオバッファは、手前の
   レイヤーまでに混ぜた音を 1 つにして鳴らし直す（クリアすると元の音は消える）
 
@@ -23,8 +24,10 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
+from heapq import heappop, heappush
+from itertools import accumulate
 
 from sashimono.compat.aviutl.exo import ExoEntry, ExoObject
 from sashimono.compat.aviutl.motion import (
@@ -45,17 +48,24 @@ from sashimono.effects import registry
 
 __all__ = [
     "AUDIO_BUFFER",
+    "COMPOSITE",
     "GROUP_CONTROL",
     "REACH_KEY",
     "SOUND_GROUP",
     "SoundControl",
     "before_levels",
+    "nested_composites",
     "omitted_reach",
+    "still_in_composites",
     "widened_groups",
     "with_sound_controls",
 ]
 
 GROUP_CONTROL = "グループ制御"
+#: 手前のレイヤーを 1 枚に重ねてから置く
+COMPOSITE = "画像合成(オブジェクト)"
+#: 手前の物を 3D に置いて撮る
+CAMERA_CONTROL = "カメラ制御"
 SOUND_GROUP = "グループ制御(音声)"
 AUDIO_BUFFER = "オーディオバッファ"
 #: 受け持つレイヤーの数の項目 0 は手前のすべて
@@ -116,6 +126,90 @@ def _overlap(one: ExoObject, other: ExoObject) -> bool:
     return one.start <= other.end and other.start <= one.end
 
 
+class _InTime:
+    """始まりの順に並べた物から、ある時間に重なる物だけを引く
+
+    1 つずつ全部と比べると、画像合成と図形とグループ制御が数百個ずつある作品で、比べる組が
+    3 乗で増えて読み込みが数秒止まる（#679 の審査）
+    """
+
+    def __init__(self, objects: Iterable[ExoObject]) -> None:
+        self._objects = sorted(objects, key=lambda obj: obj.start)
+        self._starts = [obj.start for obj in self._objects]
+        # そこまでで一番遅い終わり レイヤーをまたいで並べるので、終わりは始まりの順に並ばない
+        self._latest = list(accumulate((obj.end for obj in self._objects), max))
+
+    def touching(self, start: int, end: int) -> list[ExoObject]:
+        """``[start, end]``（終わりも含む）に重なる物"""
+        low, high = bisect_left(self._latest, start), bisect_right(self._starts, end)
+        return [obj for obj in self._objects[low:high] if obj.end >= start]
+
+
+class _NearestLayer:
+    """ある時間に重なる物のうち、一番手前（番号の大きい側）のレイヤーを引く
+
+    画像合成より手前に、時間の重なるグループ制御があるかは、これと合成のレイヤーを比べれば済む
+    合成ごとにグループを並べ直すと、入れ子の深い作品でかえって遅くなる
+    """
+
+    def __init__(self, objects: Iterable[ExoObject]) -> None:
+        waiting = sorted(objects, key=lambda obj: obj.start, reverse=True)
+        #: 掛かる物の替わる時刻 ``_table[0][n]`` は ``_marks[n]`` から次の時刻までの答え
+        self._marks = sorted({mark for obj in waiting for mark in (obj.start, obj.end + 1)})
+        nearest: list[float] = []
+        open_now: list[tuple[int, int]] = []
+        for mark in self._marks:
+            while waiting and waiting[-1].start <= mark:
+                obj = waiting.pop()
+                heappush(open_now, (-obj.layer, obj.end))
+            while open_now and open_now[0][1] < mark:
+                heappop(open_now)
+            nearest.append(-open_now[0][0] if open_now else -math.inf)
+        # 2 の累乗の長さごとの一番大きい値 どの長さの区間も、重ねた 2 つで答えられる
+        self._table = [nearest]
+        width = 1
+        while width * 2 <= len(nearest):
+            last = self._table[-1]
+            self._table.append([max(a, b) for a, b in zip(last, last[width:], strict=False)])
+            width *= 2
+
+    def between(self, start: int, end: int) -> float:
+        """``[start, end]``（終わりも含む）に重なる物の一番手前のレイヤー 無ければ負の無限大"""
+        low = max(bisect_right(self._marks, start) - 1, 0)
+        high = bisect_right(self._marks, end)
+        if low >= high:
+            return -math.inf
+        level = (high - low).bit_length() - 1
+        row = self._table[level]
+        return max(row[low], row[high - (1 << level)])
+
+
+def _by_layer[T](
+    controls: Sequence[tuple[ExoObject, int]], make: Callable[[Iterable[ExoObject]], T]
+) -> Callable[[int], T]:
+    """レイヤーの番号から、そこへ届く ``controls`` をまとめた物を返す関数
+
+    届くかはレイヤーだけで決まるので、レイヤーごとに 1 度だけ絞る 届く物の顔ぶれが同じレイヤーは
+    同じ物を使い回す（0＝手前のすべて が多いので、ほとんどのレイヤーで同じになる）
+    """
+    layers: dict[int, T] = {}
+    made: dict[tuple[int, ...], T] = {}
+
+    def of(layer: int) -> T:
+        if layer not in layers:
+            key = tuple(
+                at
+                for at, (control, reach) in enumerate(controls)
+                if _reaches(reach, layer - control.layer)
+            )
+            if key not in made:
+                made[key] = make([controls[at][0] for at in key])
+            layers[layer] = made[key]
+        return layers[layer]
+
+    return of
+
+
 def widened_groups(
     objects: Sequence[ExoObject],
     log: CompatibilityReport,
@@ -140,8 +234,7 @@ def widened_groups(
     }
     if not known:
         return tuple(objects)
-    # 動く対象レイヤー数は広げない 先頭の値の分は動かしてしまうので、対象から外した物を数える
-    # 下の並び（``known``）には残す
+    # 動く対象レイヤー数は広げない（先頭の値で止めて写す側が数える）
     places = [at for at in known if _reach_of(result[at]) is not None]
     uneven = False
     # 手前（番号の大きい側）から広げる 内のグループが先に広がっていれば、外は 1 度見れば足りる
@@ -173,25 +266,161 @@ def widened_groups(
             result[index] = replace(outer, entries=(entry, *outer.entries[1:]))
     if uneven:
         log.note_missing("入れ子のグループ制御（内のグループが時間の一部だけ 外の動きを写さない）")
-    for obj in result:
-        content = obj.content
-        if (
-            content is None
-            or obj.group_target
-            or obj.layer in hidden
-            or content.name in ("音声ファイル", SOUND_GROUP, AUDIO_BUFFER)
-        ):
-            continue
-        for index in known:
-            group = result[index]
-            if (
-                group.layer != obj.layer
-                and _reaches(known[index], obj.layer - group.layer)
-                and _overlap(group, obj)
-            ):
-                log.note_missing("グループ制御の対象から外したオブジェクト（外せずに動く）")
-                break
     return tuple(result)
+
+
+def nested_composites(
+    objects: Sequence[ExoObject],
+    log: CompatibilityReport,
+    hidden: frozenset[int] = frozenset(),
+) -> tuple[ExoObject, ...]:
+    """入れ子の 画像合成(オブジェクト) の対象レイヤー数を、内の合成の届く先にそろえた並び
+
+    AviUtl2 では、外の合成が内の合成に届けば、集めるのは内の合成が集める物まで 外の対象レイヤー数が
+    足りなくても内の分は入り（``gxu18``・``gxu25``）、手前のすべてでも内の合成より先は入らなかった
+    （``gxu15``・``gxu22``・``gxu24`` 合成した絵の外にそのまま描かれた）
+    内の合成が外の時間の一部にしか無いか、時刻で届く先が違うときは、1 つの数では合わせられない
+    書かれた数のまま残して記録に数える 決められなかった合成に届く外の合成も、何段外でも同じに扱う
+    内の書かれた数を届く先と見て外を縮めると、内が遠くへ届く時間の物が外の絵から落ちる
+    （#679 の審査） 動く対象レイヤー数の合成も、届く先が時刻で変わるので決められない物に入る
+    """
+    result = list(objects)
+    by_layer: dict[int, list[int]] = {}
+    for index, obj in enumerate(result):
+        if (
+            obj.content is not None
+            and obj.content.name == COMPOSITE
+            and obj.layer not in hidden
+            and _first_reach(obj) is not None
+        ):
+            by_layer.setdefault(obj.layer, []).append(index)
+    if len(by_layer) < 2:
+        return tuple(objects)
+    layers = sorted(by_layer)
+    for places in by_layer.values():
+        places.sort(key=lambda at: result[at].start)
+    known = {at: _first_reach(result[at]) or 0 for places in by_layer.values() for at in places}
+    #: 届く先を 1 つの数に決められない合成 動く数は写す側が先頭の値で止めて数える
+    unsettled = {at for at in known if _reach_of(result[at]) is None}
+    uneven = 0
+    # 手前から決める 内の合成の届く先が先に決まっていれば、外はすぐ内の合成だけを見れば足りる
+    for number in range(len(layers) - 2, -1, -1):
+        for index in by_layer[layers[number]]:
+            if index in unsettled:
+                # 動く数は書き換えると、動きを止めた記録が消える
+                continue
+            outer = result[index]
+            # 時刻ごとに、すぐ内の合成の届く先を集める 同じレイヤーに並ぶ物も、すぐ内のレイヤーの
+            # 切れ目から見えるさらに手前の物も数える 1 つ目だけで決めると、残りの時間の違いを
+            # 黙って捨てる（#679 の審査）
+            wanted: set[int] = set()
+            settled = True
+            open_spans = [(outer.start, outer.end)]
+            for layer in layers[number + 1 :]:
+                distance = layer - outer.layer
+                if not open_spans or not _reaches(known[index], distance):
+                    break
+                left: list[tuple[int, int]] = []
+                near = by_layer[layer]
+                for start, end in open_spans:
+                    # 同じレイヤーの物は重ならないので、終わりも始まりと同じ順に並ぶ
+                    at = bisect_left(near, start, key=lambda place: result[place].end)
+                    while at < len(near) and result[near[at]].start <= end:
+                        inner = result[near[at]]
+                        reach = known[near[at]]
+                        settled = settled and near[at] not in unsettled
+                        wanted.add(0 if reach == 0 else distance + reach)
+                        if inner.start > start:
+                            left.append((start, inner.start - 1))
+                        start = inner.end + 1
+                        at += 1
+                    if start <= end:
+                        left.append((start, end))
+                open_spans = left
+            if open_spans:
+                # 内の合成の無い時間は、書かれたとおりに集める
+                wanted.add(known[index])
+            if not settled or len(wanted) > 1:
+                # 1 つの数では全部の時間を合わせられない
+                unsettled.add(index)
+                uneven += 1
+                continue
+            if wanted == {known[index]}:
+                continue
+            (reach,) = wanted
+            known[index] = reach
+            head = outer.entries[0]
+            entry = replace(head, params={**head.params, REACH_KEY: str(reach)})
+            result[index] = replace(outer, entries=(entry, *outer.entries[1:]))
+    if uneven:
+        log.note_missing("入れ子の画像合成(オブジェクト)（内の合成の届く先が時刻で違う）", uneven)
+    return tuple(result)
+
+
+def still_in_composites(
+    objects: Sequence[ExoObject],
+    log: CompatibilityReport,
+    hidden: frozenset[int] = frozenset(),
+) -> frozenset[tuple[int, int]]:
+    """画像合成(オブジェクト) の中で、同じ中のグループ制御に動かされない物の（レイヤー, 始まり）
+
+    AviUtl2 に、画像合成・グループ制御（Y 100）・四角の順で描かせると、四角は合成した絵の中で
+    動かなかった（``gxt12``〜``gxt16`` グループを対象から外しても同じ） 画像合成が届かず、グループ
+    だけが届く四角は動く（``gxt17``） こちらの 1 枚にまとめるグループは中のグループも効くので、
+    受け持つ物を対象から外して写す 外しても 1 枚の絵には入る
+    画像合成が時間の一部にしか掛からない物は、外すと残りの時間まで止まるので、外さずに数える
+    """
+
+    def controls(name: str) -> list[tuple[ExoObject, int]]:
+        return [
+            (obj, reach)
+            for obj in objects
+            if obj.content is not None
+            and obj.content.name == name
+            and obj.layer not in hidden
+            and (reach := _first_reach(obj)) is not None
+        ]
+
+    composites, groups = controls(COMPOSITE), controls(GROUP_CONTROL)
+    if not composites:
+        return frozenset()
+    holding, moving = _by_layer(composites, _InTime), _by_layer(groups, _NearestLayer)
+    found: set[tuple[int, int]] = set()
+    uneven = False
+    for obj in objects:
+        if obj.content is None or not obj.group_target or obj.layer in hidden:
+            continue
+        if obj.content.name == GROUP_CONTROL:
+            # 中のグループ制御そのものは外さない 画像合成の外の物へ届く時は、奥のグループの動きも
+            # このグループを伝って届く（``gxu02``・``gxu10`` 外すとそこで止まる）
+            continue
+        near = moving(obj.layer)
+        nearest = near.between(obj.start, obj.end)
+        if nearest == -math.inf:
+            # どのグループにも動かされない物は、合成を 1 つも見ずに済む
+            continue
+        for composite in holding(obj.layer).touching(obj.start, obj.end):
+            if composite.start <= obj.start and obj.end <= composite.end:
+                if composite.layer < nearest:
+                    found.add((max(1, obj.layer), obj.start))
+            elif not uneven:
+                low, high = max(composite.start, obj.start), min(composite.end, obj.end)
+                uneven = composite.layer < near.between(low, high)
+    # こちらの 1 枚の絵の中のカメラは、中の物を撮り、外の物は撮らない AviUtl2 は逆だった
+    # （``gxu20``・``gxu26``・``gxu27``・``gxu30``） 印では写せないので数える
+    if any(
+        holding(obj.layer).touching(obj.start, obj.end)
+        for obj in objects
+        if obj.content is not None
+        and obj.content.name == CAMERA_CONTROL
+        and obj.layer not in hidden
+    ):
+        log.note_missing("画像合成(オブジェクト)の中のカメラ制御（中の物を撮り、外の物は撮らない）")
+    if uneven:
+        log.note_missing(
+            "画像合成(オブジェクト)の中のグループ制御（合成が時間の一部だけ 中の動きを止めない）"
+        )
+    return frozenset(found)
 
 
 # --- 音のグループとオーディオバッファ ---------------------------------------------------------

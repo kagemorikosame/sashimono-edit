@@ -27,6 +27,7 @@ import io
 import itertools
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -1366,6 +1367,165 @@ def dimming_probes(folder: Path) -> tuple[Probe, ...]:
     return tuple(found)
 
 
+def crossing_probes(
+    placed: list[list[str]],
+    blend: Callable[..., list[str]],
+    group: Callable[..., list[str]],
+    white: list[list[str]],
+    red: list[list[str]],
+    off: list[str],
+    camera: list[str],
+) -> tuple[tuple[str, tuple[list[Any], ...]], ...]:
+    """画像合成の受け持つ範囲の端がグループ制御をまたぐ並びと、合成とグループとカメラの入れ子"""
+
+    def reach(layers: int) -> list[list[str]]:
+        return [blend(対象レイヤー数=str(layers)), *placed[1:]]
+
+    right, up = group(X="100.00"), group(Y="100.00")
+    near = group(X="100.00", 対象レイヤー数="1")
+    green = [square(100, "00ff00"), draw(y=-200.0)]
+    return (
+        ("gxu01_blend1_a_b", (reach(1), [right], [up], white)),
+        ("gxu02_blend2_a_b", (reach(2), [right], [up], white)),
+        ("gxu03_blend3_a_b", (reach(3), [right], [up], white)),
+        ("gxu04_blend1_b_a", (reach(1), [up], [right], white)),
+        ("gxu05_blend2_b_a", (reach(2), [up], [right], white)),
+        ("gxu06_blend3_b_a", (reach(3), [up], [right], white)),
+        # 外のグループが内のグループにしか届かない時 範囲の外の物へ外の動きが伝わるか
+        ("gxu07_blend2_near_b", (reach(2), [near], [up], white)),
+        ("gxu08_blend2_a_off_b", (reach(2), [right], [off, up], white)),
+        ("gxu09_blend2_off_a_b", (reach(2), [off, right], [up], white)),
+        # 範囲の中と外に 1 つずつ
+        ("gxu10_blend3_two", (reach(3), [right], [up], white, red)),
+        ("gxu11_a_blend1_b", ([right], reach(1), [up], white)),
+        ("gxu12_a_blend1", ([right], reach(1), white, red)),
+        ("gxu13_a_off_blend", ([right], [off, *reach(0)], white, red)),
+        ("gxu14_blend_blend", (reach(0), [right], reach(0), white)),
+        ("gxu15_blend_blend1", (reach(0), reach(1), white, red)),
+        ("gxu16_blend_off_blend", (reach(0), [right], [off, *reach(0)], white)),
+        ("gxu17_blend1_blend", (reach(1), [right], reach(0), white)),
+        ("gxu18_blend2_blend", (reach(2), [right], reach(0), white)),
+        ("gxu19_camera_blend", ([camera], reach(0), [up], white)),
+        ("gxu20_blend_camera", (reach(0), [camera], [up], white)),
+        ("gxu21_group_camera", ([right], [camera], [up], white)),
+        # 入れ子の合成 外の合成の届く先は、内の合成の届く先で決まるか
+        ("gxu22_blend_off_blend1", (reach(0), [off, *reach(1)], white, red)),
+        ("gxu23_blend_red_blend1", (reach(0), red, reach(1), white, green)),
+        ("gxu24_blend_three", (reach(0), reach(1), reach(1), white, red)),
+        ("gxu25_blend1_blend1", (reach(1), reach(1), white, red)),
+        ("gxu26_blend2_camera", (reach(2), [camera], [up], white)),
+        ("gxu27_blend1_camera", (reach(1), [camera], white)),
+        ("gxu28_near_blend", ([near], reach(0), white, red)),
+        ("gxu29_near_blend1", ([near], reach(1), white, red)),
+        ("gxu30_blend_camera_only", (reach(0), [camera], white, red)),
+    )
+
+
+def excluded_probes(folder: Path) -> tuple[Probe, ...]:
+    """グループの対象から外した物の描かれ方と、部分フィルタの ぼかし の落ち方（#595 の残り）
+
+    外した物が 1 枚にまとめる 画像合成・カメラ・入れ子のグループでどう扱われるかと、範囲の外から
+    中までの濃さの曲線（無地の板に 単色化 を掛けるので、緑の明るさがそのまま範囲の濃さになる）
+    """
+    found: list[Probe] = []
+    off = [HEADER, "group.control=0"]
+    white, red = [square(200), draw(x=-200.0)], [square(100, "ff0000"), draw(x=200.0)]
+
+    def group(**changes: str) -> list[str]:
+        return _with(DEFAULTS["グループ制御"], **changes)
+
+    def blend(**changes: str) -> list[str]:
+        return _with(DEFAULTS["画像合成(オブジェクト)"], **changes)
+
+    camera = filter_block(
+        "カメラ制御",
+        X="300.00",
+        Y="0.00",
+        Z="-1024.00",
+        Group="1",
+        目標X="0.00",
+        目標Y="0.00",
+        目標Z="0.00",
+        Group2="1",
+        目標レイヤー="0",
+        焦点レイヤー="0",
+        傾き="0.00",
+        深度ぼけ="0.00",
+        視野角="0.00",
+        対象レイヤー数="0",
+    )
+    outer = [group(X="300.00", 拡大率="50.000")]
+    placed = [blend(), draw(x=200.0, zoom=50.0)]
+    cover = [square(300, "0000ff"), draw()]
+    for name, layers in (
+        # 内のグループを外すと、その受け持つ物へ外の動きが届くか 受け持たない物はどうか
+        ("gxt01_inner_off", (outer, [off, group(Y="100.00")], white, red)),
+        (
+            "gxt02_inner_off_short",
+            (outer, [off, group(Y="100.00", 対象レイヤー数="1")], white, red),
+        ),
+        ("gxt03_item_off_inner", (outer, [group(Y="100.00")], [off, *white], red)),
+        (
+            "gxt04_filter",
+            ([group(), DEFAULTS["単色化"]], [off, *white], [*white[:1], draw(x=300.0)]),
+        ),
+        # 1 枚にまとめる物から外すと、別に描かれるか 重なりの順はどうなるか
+        ("gxt05_blend", (placed, [off, *white], red)),
+        ("gxt06_blend_front", (placed, cover, [off, *white])),
+        ("gxt07_blend_back", (placed, [off, *white], cover)),
+        ("gxt08_blend_inner_off", (placed, [off, group(Y="100.00")], white)),
+        ("gxt09_blend_in_group", (outer, [off, *placed], white)),
+        # カメラは対象から外した物も撮るか
+        ("gxt10_camera", ([camera], [off, *white], red)),
+        ("gxt11_three_deep", (outer, [off, group(Y="100.00")], [group(Y="-300.00")], white)),
+        # 画像合成 の中のグループ 外さない時・外した時・奥にもう 1 つある時
+        ("gxt12_blend_inner", (placed, [group(Y="100.00")], white)),
+        ("gxt13_blend_inner_pair", (placed, [off, group(Y="100.00")], white, red)),
+        ("gxt14_blend_two_inner", (placed, [group(X="100.00")], [off, group(Y="100.00")], white)),
+        ("gxt15_group_blend_inner", (outer, placed, [group(Y="100.00")], white)),
+        ("gxt16_group_blend_off", (outer, placed, [off, group(Y="100.00")], white)),
+        (
+            "gxt17_blend_limited",
+            (
+                [blend(対象レイヤー数="1"), draw(x=200.0, zoom=50.0)],
+                [off, group(Y="100.00")],
+                white,
+            ),
+        ),
+        ("gxt18_camera_inner_off", ([camera], [off, group(Y="100.00")], white)),
+        *crossing_probes(placed, blend, group, white, red, off, camera),
+    ):
+        found.append(Probe(name, layers, STILL))
+
+    flat = [image((folder / "flat.png").resolve()), draw()]
+    box = {"マスクの種類": "四角形"}
+    for name, changes in (
+        ("pfb01_circle_0", {}),
+        ("pfb02_circle_10", {"ぼかし": "10"}),
+        ("pfb03_circle_50", {"ぼかし": "50"}),
+        ("pfb04_circle_100", {"ぼかし": "100"}),
+        ("pfb05_circle_200", {"ぼかし": "200"}),
+        ("pfb06_circle_300", {"ぼかし": "300"}),
+        ("pfb07_circle_small", {"サイズ": "60", "ぼかし": "50"}),
+        ("pfb08_circle_wide", {"ぼかし": "100", "縦横比": "-50.00"}),
+        ("pfb09_circle_tall", {"ぼかし": "100", "縦横比": "50.00"}),
+        ("pfb10_circle_invert", {"ぼかし": "100", "マスクの反転": "1"}),
+        ("pfb11_rect_0", box),
+        ("pfb12_rect_10", {**box, "ぼかし": "10"}),
+        ("pfb13_rect_50", {**box, "ぼかし": "50"}),
+        ("pfb14_rect_100", {**box, "ぼかし": "100"}),
+        ("pfb15_rect_200", {**box, "ぼかし": "200"}),
+        ("pfb16_rect_300", {**box, "ぼかし": "300"}),
+        ("pfb17_rect_tall", {**box, "ぼかし": "100", "縦横比": "50.00"}),
+        ("pfb18_rect_turned", {**box, "ぼかし": "100", "縦横比": "-50.00", "回転": "30.00"}),
+        ("pfb19_rect_invert", {**box, "ぼかし": "100", "マスクの反転": "1"}),
+        ("pfb20_circle_big", {"サイズ": "800", "ぼかし": "60"}),
+    ):
+        region = _with(DEFAULTS["部分フィルタ"], **{"サイズ": "400", **changes})
+        found.append(Probe(name, (flat, [region, DEFAULTS["単色化"]]), STILL))
+    return tuple(found)
+
+
 def chosen(found: tuple[Probe, ...], only: str, *, crashing: bool) -> tuple[Probe, ...]:
     if not crashing:
         found = tuple(probe for probe in found if not probe.name.startswith(CRASHING))
@@ -1390,6 +1550,7 @@ def command_build(work: Path, only: str, *, crashing: bool) -> int:
         + spin_probes()
         + bokeh_probes(folder)
         + dimming_probes(folder)
+        + excluded_probes(folder)
     )
     picked = chosen(every, only, crashing=crashing)
     if not picked:

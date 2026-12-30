@@ -61,7 +61,8 @@ from sashimono.core.model import (
     Timeline,
     Track,
     TrackId,
-    controlling_groups,
+    applied_groups,
+    composites,
     group_as_one,
     group_reaches,
 )
@@ -69,6 +70,7 @@ from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.core.timebase import FrameRate, seconds_to_frame
 from sashimono.core.userdirs import config_root
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
+from sashimono.engine.shapes3d import stands_in_3d
 
 __all__ = [
     "FIELD_LUA_RECORD_FILE",
@@ -277,11 +279,7 @@ class _Walk:
 
     def _groups(self, track: Track, frame: int, drawn: set[TrackId]) -> list[tuple[Track, Clip]]:
         """描く側と同じく、1 本ずつに掛けるグループ制御だけ（まとめる物は自分で描く）"""
-        return [
-            (group_track, group)
-            for group_track, group in controlling_groups(self._order, track.id, frame)
-            if group_track.id in drawn and not group_as_one(group)
-        ]
+        return applied_groups(self._order, track.id, frame, drawn)
 
     def frame(
         self,
@@ -300,20 +298,20 @@ class _Walk:
             if (clip := track.clip_at(frame)) is not None and self._project.draws_clip(track, clip)
         ]
         drawn = {track.id for track in tracks}
+        together = composites(self._order, tracks, visible, frame, stands=stands_in_3d)
         bundled: set[TrackId] = set()
         painted: set[ClipId] = set()
         for track, clip in visible:
             if track.id in bundled:
                 continue
-            if clip.is_group:
+            # 立体の効果を積んだまとめる物は、カメラ制御が撮らなければ中を集めず、自分だけを
+            # 立体のクリップとして描く 中の物は外の重ねで描かれる（:func:`composites`）
+            alone = group_as_one(clip) and track.id not in together.members
+            if clip.is_group and not alone:
                 if group_as_one(clip):
                     # 1 枚にまとめるグループ制御は、受け持つトラックを 1 段深く描いてから
                     # 自分の列を掛ける 描く側は深さの上限で中も自分の列も描かずに返す
-                    targets = [
-                        other
-                        for other in tracks
-                        if group_reaches(self._order, track.id, clip, other.id)
-                    ]
+                    targets = list(together.members[track.id])
                     bundled.update(other.id for other in targets)
                     limit = MAX_SCENE_DEPTH - extra - 1
                     if targets and limit >= 0:
@@ -689,6 +687,7 @@ class _Shapes:
             source.kind if source is not None else None,
             params.get(GROUP_LAYERS) if clip.is_group else None,
             params.get(GROUP_AS_ONE) if clip.is_group else None,
+            clip.group_target,
         )
 
     def shape(self, place: tuple[SceneId | None, ClipId]) -> _Shape:
@@ -721,7 +720,11 @@ class _Shapes:
         return tuple(segments), self._controllers(place)
 
     def _controllers(self, place: tuple[SceneId | None, ClipId]) -> frozenset[tuple[ClipId, bool]]:
-        """片のどれかに掛かるグループ制御（割った元の ID と、1 枚にまとめるか）"""
+        """片のどれかに掛かり得るグループ制御（割った元の ID と、1 枚にまとめるか）
+
+        対象から外した物（``group_target``）も届くだけで数える 1 枚の絵に入っていれば、直に
+        掛からないグループ制御もまとめた絵ごと掛かる 多めに数えて困るのは断る側だけ
+        """
         key = place[0]
         order = self._orders.get(key)
         found: set[tuple[ClipId, bool]] = set()
