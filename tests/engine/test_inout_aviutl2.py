@@ -27,6 +27,7 @@ from sashimono.effects.sources import SHAPE
 from sashimono.effects.spec import ParamInput
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
+from tests.platform_skips import APPLE_SINE, require_not_apple_software
 
 WIDTH, HEIGHT = 640, 360
 #: AviUtl2 で測ったときと同じ 60fps 時間 0.6 秒は 36 フレーム
@@ -168,6 +169,7 @@ class TestFromNowhere:
     def test_strips_flicker_where_the_object_is(
         self, draw: Callable[[Effect, int], np.ndarray]
     ) -> None:
+        require_not_apple_software(APPLE_SINE)
         # AviUtl2 は 36 フレームのうち 28〜33 で帯が出て、横と縦がほぼ半々だった
         counted = _count(draw, _scatter(0.0))
         assert 24 <= counted["shown"] <= 35
@@ -175,6 +177,7 @@ class TestFromNowhere:
         assert counted["x"] < 1.0 and counted["y"] < 1.0
 
     def test_position_scatters_the_strips(self, draw: Callable[[Effect, int], np.ndarray]) -> None:
+        require_not_apple_software(APPLE_SINE)
         # 位置 1.5 のずれの散らばりは AviUtl2 で横 79・縦 43 画素 0 にするとその場で出る
         counted = _count(draw, _scatter(1.5))
         assert counted["x"] == pytest.approx(79.0, rel=0.35)

@@ -42,6 +42,7 @@ from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.gpu.effects import EffectProcessor
 from sashimono.engine.gpu.glutil import VERTEX_SHADER, Framebuffer, Program, ScreenQuad
 from sashimono.engine.render import FrameRenderer, RenderQuality
+from tests.platform_skips import APPLE_SINE, SLOW, require_not_apple_software
 
 WIDTH, HEIGHT, FPS = 320, 180, 60
 SETTINGS = ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(FPS))
@@ -56,6 +57,9 @@ Values = dict[str, int | float | str | bool]
 
 @pytest.fixture(scope="module")
 def gl_context() -> Iterator[OffscreenGLContext]:
+    # macOS の CPU の描き手では、描く試験 1 つに 1 分半〜3 分以上かかる（続けて描くコマが多い）
+    # 乱数の番号ごとの値を画素で比べる物は、値そのものも合わない llvmpipe（Linux の CI）は通しで見る
+    require_not_apple_software(f"{SLOW} {APPLE_SINE}")
     try:
         context = OffscreenGLContext()
     except GLContextError as exc:
