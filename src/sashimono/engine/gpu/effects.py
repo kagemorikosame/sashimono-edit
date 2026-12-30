@@ -13,7 +13,7 @@ import bisect
 import itertools
 import logging
 import math
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from OpenGL import GL
@@ -21,7 +21,7 @@ from OpenGL import GL
 from sashimono.core.commands.fixed import PICTURE_FIXED
 from sashimono.core.model import AnimatedValue, Effect, Interpolation, Keyframe, ParamValue
 from sashimono.effects import EffectDefinition, registry
-from sashimono.effects.definition import QuadMoment, object_pivot, turned_object
+from sashimono.effects.definition import ClockMoment, QuadMoment, object_pivot, turned_object
 from sashimono.effects.edges import (
     IDENTITY,
     MASK_PIECES,
@@ -560,6 +560,7 @@ class EffectProcessor:
         if not keep_source:
             self._copy(self._buffers[self._front], self._source)
 
+        clocks = self._clocks(definition, effect, frame, fps)
         for index in range(definition.passes_for(effect.params, frame)):
             source_buffer = self._buffers[self._front]
             target = self._buffers[1 - self._front]
@@ -588,6 +589,8 @@ class EffectProcessor:
             program.bind_texture("u_texture", source_buffer.color, unit=0)
             program.bind_texture("u_source", self._source.color, unit=1)
             self._set_parameters(program, definition, effect, frame)
+            for name, numbers in clocks.items():
+                program.set_vec4_array(name, numbers)
 
             if definition.pieces is not None:
                 self._draw_pieces(program, definition, effect, frame, target)
@@ -1168,6 +1171,31 @@ class EffectProcessor:
             self._exact[1] - bottom,
             self._exact[2] + right,
             self._exact[3] + top,
+        )
+
+    def _clocks(
+        self, definition: EffectDefinition, effect: Effect, frame: int, fps: float
+    ) -> Mapping[str, Sequence[tuple[float, ...]]]:
+        """時刻から倍精度で出しておく数（:attr:`EffectDefinition.clock`） 無いエフェクトは空"""
+        if definition.clock is None:
+            return {}
+        numbers = {
+            spec.name: spec.scaled_at(
+                spec.coerce(effect.params.get(spec.name)), frame, self.pixel_scale
+            )
+            for spec in definition.parameters
+            if isinstance(spec, TrackSpec)
+        }
+        # シェーダが画面の画素へ戻すとき（scenery_half）と同じ下限で割る
+        scale = max(self.pixel_scale, 1e-4)
+        return definition.clock(
+            numbers,
+            ClockMoment(
+                frame=frame,
+                time=frame / fps if fps else 0.0,
+                width=self.width / scale,
+                height=self.height / scale,
+            ),
         )
 
     def _set_parameters(

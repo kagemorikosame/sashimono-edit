@@ -18,8 +18,8 @@ from __future__ import annotations
 import functools
 import logging
 import math
-from collections.abc import Mapping
-from dataclasses import replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 
 from sashimono.core.i18n import tr_later
 from sashimono.core.model import (
@@ -30,7 +30,7 @@ from sashimono.core.model import (
     ParamValue,
 )
 from sashimono.effects.builtin import PRELUDE
-from sashimono.effects.definition import EffectDefinition, registry
+from sashimono.effects.definition import ClockMoment, EffectDefinition, registry
 from sashimono.effects.sources import SourceDefinition, source_registry
 from sashimono.effects.spec import (
     GPU_FLOAT_LIMIT,
@@ -83,30 +83,46 @@ vec3 scenery_to_linear(vec3 c) {
     c = clamp(c, 0.0, 1.0);
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
 }
-float scenery_value_noise(vec3 p) {
+// 時間で変わる向き（z）の番号 大きいまま乱数へ渡すと sin の桁が落ち、1000 で 12 通り、30000 では
+// どこも 0 になって雲が消える 512 ごとに巻き戻し、巻き戻すたびに別の所の乱数を読む
+// もっと短く巻き戻すと乱数は良くなるが、前からの雲の形が早く（256 なら 25 秒で）変わる
+vec3 scenery_depth_key(vec3 cell) {
+    float z = mod(cell.z, 4096.0);
+    float block = floor(z / 512.0);
+    return vec3(cell.xy + block * vec2(61.0, 97.0), z - block * 512.0);
+}
+// cell は動いて過ぎた升目の数（整数） 動いた分を p に足すと、長く描くほど p の桁が落ちる
+float scenery_value_noise(vec3 p, vec3 cell) {
     vec3 i = floor(p);
     vec3 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
-    float n000 = scenery_rand(i.xy, i.z);
-    float n100 = scenery_rand(i.xy + vec2(1.0, 0.0), i.z);
-    float n010 = scenery_rand(i.xy + vec2(0.0, 1.0), i.z);
-    float n110 = scenery_rand(i.xy + vec2(1.0, 1.0), i.z);
-    float n001 = scenery_rand(i.xy, i.z + 1.0);
-    float n101 = scenery_rand(i.xy + vec2(1.0, 0.0), i.z + 1.0);
-    float n011 = scenery_rand(i.xy + vec2(0.0, 1.0), i.z + 1.0);
-    float n111 = scenery_rand(i.xy + vec2(1.0, 1.0), i.z + 1.0);
+    i += cell;
+    vec3 near = scenery_depth_key(i);
+    vec3 far = scenery_depth_key(i + vec3(0.0, 0.0, 1.0));
+    float n000 = scenery_rand(near.xy, near.z);
+    float n100 = scenery_rand(near.xy + vec2(1.0, 0.0), near.z);
+    float n010 = scenery_rand(near.xy + vec2(0.0, 1.0), near.z);
+    float n110 = scenery_rand(near.xy + vec2(1.0, 1.0), near.z);
+    float n001 = scenery_rand(far.xy, far.z);
+    float n101 = scenery_rand(far.xy + vec2(1.0, 0.0), far.z);
+    float n011 = scenery_rand(far.xy + vec2(0.0, 1.0), far.z);
+    float n111 = scenery_rand(far.xy + vec2(1.0, 1.0), far.z);
     float a = mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y);
     float b = mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y);
     return mix(a, b, f.z);
 }
 // 細かさを重ねた揺らぎ 0..1 重ねる数が多いほど縁が細かく割れる
-float scenery_fbm(vec3 p, int octaves) {
+// 動きは段ごとに、過ぎた升目（drift_cell）と升目の中の位置（drift_part）で受け取る（_drift）
+uniform vec4 drift_cell[8];
+uniform vec4 drift_part[8];
+float scenery_fbm(vec2 at, int octaves) {
+    vec3 p = vec3(at, 0.0);
     float sum = 0.0;
     float weight = 0.5;
     float total = 0.0;
     for (int i = 0; i < 8; ++i) {
         if (i >= octaves) break;
-        sum += scenery_value_noise(p) * weight;
+        sum += scenery_value_noise(p + drift_part[i].xyz, drift_cell[i].xyz) * weight;
         total += weight;
         p = p * 2.03 + vec3(17.0, 31.0, 0.0);
         weight *= 0.5;
@@ -115,9 +131,59 @@ float scenery_fbm(vec3 p, int octaves) {
 }
 // 毎フレーム変わる明るさの揺れ 点滅の強さが 0 なら 1
 float scenery_blink(float amount) {
-    return 1.0 - clamp(amount, 0.0, 1.0) * hash(vec2(floor(u_frame) * 0.618, 7.0));
+    // 乱数の元は丸めが 1 つ違うだけで別の値になる 頭の 1 分は前からの式のまま残し、点滅を変えない
+    if (u_frame < 4096.0) {
+        return 1.0 - clamp(amount, 0.0, 1.0) * hash(vec2(floor(u_frame) * 0.618, 7.0));
+    }
+    // 巡らせないと、長いクリップの後ろで乱数の元が粗くなる（10 時間でどのフレームも同じ明るさ）
+    // 4096 フレームごとに別の列へ移るので、同じ並びは続けて繰り返さない
+    float frame = mod(floor(u_frame), 262144.0);
+    float block = floor(frame / 4096.0);
+    return 1.0 - clamp(amount, 0.0, 1.0)
+        * hash(vec2((frame - block * 4096.0) * 0.618, 7.0 + block));
 }
 """
+
+
+#: 升目の乱数（``scenery_rand``）が一巡りする升目の数 動きをここで巡らせれば、絵は跳ばない
+_KEY_PERIOD = 4096
+
+#: 波の細かさを 1 段上げる倍率（``scenery_fbm`` と同じ数）
+_OCTAVE_STEP = 2.03
+
+
+def _cells(moved: float, period: int = _KEY_PERIOD) -> tuple[float, float]:
+    """``moved``（升目の数で測った動き）を、巡らせた整数の升目と、升目の中の位置へ分ける
+
+    画素の座標へ動きを足すと、時間とともに単精度の桁が落ちて、隣り合う行が同じ値になる
+    整数の升目は乱数の番号にだけ足し、座標には 1 升に満たない残りだけを足す
+    """
+    if not math.isfinite(moved):
+        return 0.0, 0.0
+    turned = math.fmod(moved, period)
+    whole = math.floor(turned)
+    return float(whole % period), turned - whole
+
+
+def _drift(
+    x: float, y: float, z: float, octaves: int = 8
+) -> dict[str, Sequence[tuple[float, ...]]]:
+    """``scenery_fbm`` の段ごとの動き 段ごとに升目が違うので、段ごとに乱数の周期で巡らせる
+
+    1 段目だけを巡らせて 2.03 倍していくと、2 段目からは周期が合わず、折り返しで模様が跳ぶ
+    """
+    cells = []
+    parts = []
+    for octave in range(octaves):
+        split = [_cells(value * _OCTAVE_STEP**octave) for value in (x, y, z)]
+        cells.append((*(cell for cell, _ in split), 0.0))
+        parts.append((*(part for _, part in split), 0.0))
+    return {"drift_cell": cells, "drift_part": parts}
+
+
+def _phase(angle: float) -> float:
+    """角（ラジアン）を 1 周の中へ巡らせる"""
+    return math.fmod(angle, math.tau) if math.isfinite(angle) else 0.0
 
 
 def _shader(body: str) -> str:
@@ -199,16 +265,16 @@ _SNOW = _shader(
     + _SHAPE_EDGE
     + """
 uniform float count;
-uniform float speed;
-uniform float direction;
 uniform float sway_width;
-uniform float sway_speed;
 uniform float depth;
 uniform float size;
 uniform int shape;
 uniform float each_scale;
 uniform float each_angle;
 uniform vec4 color;
+// 層ごとの動き（過ぎた升目 xy と升目の中の位置 zw）と、ゆらぎの位相（:func:`_snow_clock`）
+uniform vec4 fallen[LAYERS];
+uniform vec4 swayed;
 
 // 形ごとの、粒の濃さの上限 三角と星は細い分だけ真ん中も薄い
 // 三角がここに届くのは真ん中の狭い所だけ 星は真ん中まで縁のぼけが掛かり、どこも届かない（0.75）
@@ -234,9 +300,6 @@ void main() {
     if (per_layer < 0.01 || size <= 0.0) { frag_color = vec4(0.0); return; }
     // 1 層の粒を画面へ均して置く升目の一辺 升目 1 つに粒 1 つなので、画面の粒の数が個数になる
     float cell = sqrt(4.0 * half_size.x * half_size.y / per_layer);
-    // AviUtl2 の方向 30 は縦から 23 度ほどの傾きで落ちた（gsn04） 角度そのままより浅い
-    float lean = atan(tan(radians(clamp(direction, -89.0, 89.0))) * 0.73);
-    vec2 heading = vec2(sin(lean), -cos(lean));
     float alpha = 0.0;
     for (int layer = 0; layer < LAYERS; ++layer) {
         float z = (float(layer) + 0.5) / float(LAYERS);
@@ -250,10 +313,8 @@ void main() {
         // 下の r と peak をここへ移して使い回すと、GPU の丸めが変わって絵が 1/255 ずれる
         float thin = min(radius / 0.75, 1.0);
         if (alpha >= thin * thin * flake_most()) break;
-        // 速度 8 で手前の粒が 1 秒に 900 画素落ちた（60fps で 1 フレーム 15 画素 gsn05）
-        vec2 travel = heading * speed * 112.5 * scale * u_time;
         float sway = sway_width * 10.0 * scale;
-        vec2 q = p - travel + vec2(float(layer) * 131.7, float(layer) * 71.3);
+        vec2 q = p + fallen[layer].zw * cell + vec2(float(layer) * 131.7, float(layer) * 71.3);
         vec2 base = floor(q / cell);
         // 粒の中心は自分の升目の中にあり、そこから左右へ sway、どの向きへも半径だけ広がる
         // 隣の升目より遠くは、その分の升目の数だけ調べる
@@ -269,10 +330,11 @@ void main() {
                 int dx = ix - reach_x;
                 vec2 c = base + vec2(float(dx), float(dy));
                 float salt = float(layer) * 7.0;
-                vec2 centre = (c + vec2(scenery_rand(c, salt + 1.0), scenery_rand(c, salt + 2.0)))
-                    * cell;
-                float phase = scenery_rand(c, salt + 3.0) * 6.2831853;
-                centre.x += sin(u_time * sway_speed * 1.5 + phase) * sway;
+                vec2 key = c + fallen[layer].xy;
+                vec2 centre = (c + vec2(scenery_rand(key, salt + 1.0),
+                    scenery_rand(key, salt + 2.0))) * cell;
+                float phase = scenery_rand(key, salt + 3.0) * 6.2831853;
+                centre.x += sin(swayed.x + phase) * sway;
                 // 1 画素より小さい粒は面積の分だけ薄く描く 縮めて消すと奥の粒が見えなくなる
                 float r = max(radius, 0.75);
                 float peak = radius >= 0.75 ? 1.0 : (radius / 0.75) * (radius / 0.75);
@@ -284,6 +346,28 @@ void main() {
 }
 """
 )
+
+
+def _snow_clock(
+    numbers: Mapping[str, float], moment: ClockMoment
+) -> dict[str, Sequence[tuple[float, ...]]]:
+    """雪の層ごとの動きと、ゆらぎの位相 升目の大きさと層の倍率はシェーダと同じ式"""
+    fallen = [(0.0, 0.0, 0.0, 0.0)] * _SNOW_LAYERS
+    per_layer = max(numbers["count"], 0.0) / _SNOW_LAYERS
+    if per_layer >= 0.01:
+        cell = math.sqrt(moment.width * moment.height / per_layer)
+        # AviUtl2 の方向 30 は縦から 23 度ほどの傾きで落ちた（gsn04） 角度そのままより浅い
+        lean = math.atan(math.tan(math.radians(min(max(numbers["direction"], -89.0), 89.0))) * 0.73)
+        for layer in range(_SNOW_LAYERS):
+            scale = 1.0 / (1.0 + max(numbers["depth"], 0.0) * (layer + 0.5) / _SNOW_LAYERS)
+            # 速度 8 で手前の粒が 1 秒に 900 画素落ちた（60fps で 1 フレーム 15 画素 gsn05）
+            moved = numbers["speed"] * 112.5 * scale * moment.time / cell
+            x, across = _cells(-math.sin(lean) * moved)
+            y, down = _cells(math.cos(lean) * moved)
+            fallen[layer] = (x, y, across, down)
+    swayed = _phase(moment.time * numbers["sway_speed"] * 1.5)
+    return {"fallen": fallen, "swayed": [(swayed, 0.0, 0.0, 0.0)]}
+
 
 _RAIN_LAYERS = 10
 
@@ -352,7 +436,6 @@ _CELL_SCALE_SPEC = TrackSpec(CELL_SCALE, tr_later("升目"), 1, 1e12, 1, pixels=
 
 _RAIN = _shader(
     f"const int LAYERS = {_RAIN_LAYERS};\n"
-    f"const int BUCKET_LIMIT = {_RAIN_BUCKETS};\n"
     f"const float DEV_CAP = {_RAIN_DEV_CAP!r};\n"
     f"const int COLUMNS = {_RAIN_COLUMNS};\n"
     f"const float COUNT_MAX = {_RAIN_COUNT_MAX!r};\n"
@@ -368,12 +451,15 @@ uniform float direction;
 uniform float spread;
 uniform float depth;
 uniform float streak_length;
-uniform float spread_peak;
 uniform float spread_limit;
-uniform float cell_scale;
 uniform float each_scale;
 uniform float each_angle;
 uniform vec4 color;
+// 層ごとの升目（幅・高さ・組の数・縦に巡る升目の数）と、動き（過ぎた升目 xy と升目の中の
+// 位置 zw） どちらも CPU で決める（:func:`_rain_clock`） 動きは升目の数で測るので、両方で
+// 別々に升目を決めると、丸めで組の数が食い違ったときに落ちる速さが変わる
+uniform vec4 rain_cells[LAYERS];
+uniform vec4 rain_moved[LAYERS];
 
 // 項目の範囲へ収めた値（:func:`_tidy` と同じ） 描く回数の見積もりは範囲の中の値で数えるので、
 // 範囲の外の値をそのまま使うと、見積もりより多い列を調べることになり筋が欠ける
@@ -390,10 +476,9 @@ vec2 rain_turn(vec2 v, float a) {
     return vec2(v.x * c + v.y * s, -v.x * s + v.y * c);
 }
 
-// 1 層の形 組の数・升目・1 画素が横に調べる升目の数（:func:`rain_passes` と同じ式）
+// 1 層の形 升目と、1 画素が横に調べる升目の数（:func:`rain_passes` と同じ式）
 struct RainLayer {
     float scale;
-    float velocity;
     float reach;
     float width;
     int buckets;
@@ -401,33 +486,17 @@ struct RainLayer {
     int need;
 };
 
-RainLayer rain_layer(int layer, float area, float dev, float dev_peak) {
+RainLayer rain_layer(int layer, float dev) {
     RainLayer l;
     float z = (float(layer) + 0.5) / float(LAYERS);
     l.scale = 1.0 / (1.0 + rain_depth * z);
     // 速度 4 で奥行き 0 の筋が 1 フレーム 112 画素動いた（60fps grn05）
-    l.velocity = rain_speed * 1680.0 * l.scale;
+    float velocity = rain_speed * 1680.0 * l.scale;
     // 長さ 4 の筋は 1 フレームに動く距離の 2.2 倍（grn05 の縦の筋の長さ 246 画素）
-    l.reach = max(rain_length * 0.55 * l.velocity / 60.0, 2.0 * l.scale + 1.0) * rain_each;
+    l.reach = max(rain_length * 0.55 * velocity / 60.0, 2.0 * l.scale + 1.0) * rain_each;
     l.width = (0.8 + 1.2 * l.scale) * rain_each;
-    // 組の数はクリップの中で一番大きい拡散で決める（拡散を動かしても升目と乱数が変わらない）
-    // 調べる升目の数（組の数 x 横の升目の数）が一番少ない物を 2 の累乗から選ぶ
-    float best = 1e30;
-    l.buckets = 1;
-    for (int k = 1; k <= BUCKET_LIMIT; k *= 2) {
-        float group_area = area * float(k);
-        float h = max(sqrt(group_area), l.reach + 4.0);
-        float w = group_area / h;
-        float across = l.reach * sin(dev_peak / float(k)) + l.width + 1.0;
-        float cost = float(k) * (2.0 * (floor(across / w) + 1.0) + 1.0);
-        if (cost < best) {
-            best = cost;
-            l.buckets = k;
-        }
-    }
-    float group_area = area * float(l.buckets);
-    float cell_h = max(sqrt(group_area), l.reach + 4.0);
-    l.cell = vec2(group_area / cell_h, cell_h);
+    l.cell = rain_cells[layer].xy;
+    l.buckets = int(rain_cells[layer].z + 0.5);
     float across = l.reach * sin(dev / float(l.buckets)) + l.width + 1.0;
     l.need = int(floor(across / l.cell.x)) + 1;
     return l;
@@ -443,10 +512,7 @@ void main() {
     rain_length = clamp(streak_length, 0.0, LENGTH_MAX);
     rain_depth = clamp(depth, 0.0, DEPTH_MAX);
     rain_each = clamp(each_scale, EACH_MIN, EACH_MAX) * 0.01;
-    // 筋だけをその場で回す 升目も筋の向きへ回し、落ちる向きだけを元のまま残す 回さない
-    // ときは落ちる向きが升目の縦とぴったり重なり、前と同じ絵になる
     float turn = radians(each_angle);
-    vec2 fall = vec2(-sin(turn), cos(turn));
     float per_layer = rain_count / float(LAYERS);
     if (per_layer < 0.01) { frag_color = vec4(color.rgb, alpha); return; }
     // AviUtl2 の方向 40 は縦から 16 度ほどの傾きの筋になった（grn01）
@@ -455,19 +521,14 @@ void main() {
     // プレビューで軽く描くときは、拡散を spread_limit で止める（書き出しは 180 で止めない）
     float limit = min(abs(spread_limit), 180.0);
     float wanted = min(min(abs(spread), 180.0), limit);
-    float peak = min(max(min(abs(spread_peak), 180.0), wanted), limit);
-    float dev_peak = min(radians(peak) * 0.175, DEV_CAP);
-    float dev = min(radians(wanted) * 0.175, dev_peak);
-    // 描く回数が上限を越える雨は升目を広げて描く（:func:`rain_cell_scale`）
-    float area = 4.0 * half_size.x * half_size.y / per_layer * max(cell_scale, 1.0);
-    float diagonal = length(half_size) * 2.0;
+    float dev = min(radians(wanted) * 0.175, DEV_CAP);
     // この描画が受け持つ升目の列（層・組・横の位置を通しで数えた番号）
     int first = u_pass * COLUMNS;
     int last = first + COLUMNS;
     int start = 0;
     float found = 0.0;
     for (int layer = 0; layer < LAYERS; ++layer) {
-        RainLayer l = rain_layer(layer, area, dev, dev_peak);
+        RainLayer l = rain_layer(layer, dev);
         int span = 2 * l.need + 1;
         int columns = l.buckets * span;
         int lo = max(first, start);
@@ -475,11 +536,9 @@ void main() {
         start += columns;
         if (lo >= hi) continue;
         float band = 2.0 * dev / float(l.buckets);
-        // 縦は升目を絵の外へ出るまでの長さで巡らせる 動いた分を巡らせないと、時間とともに
-        // 座標が大きくなり、拡散を動かして組を回したときに筋が大きく跳ぶ
-        float rows = ceil((diagonal + l.reach) / l.cell.y) + 2.0;
-        float gone = l.velocity * u_time;
-        vec2 travel = vec2(gone * fall.x, mod(gone * fall.y, rows * l.cell.y));
+        float rows = rain_cells[layer].w;
+        vec2 passed = rain_moved[layer].xy;
+        vec2 travel = rain_moved[layer].zw * l.cell;
         float bright = 0.35 * mix(0.55, 1.0, l.scale);
         float salt = float(layer) * 5.0 + 40.0;
         for (int i = 0; i < COLUMNS; ++i) {
@@ -495,7 +554,7 @@ void main() {
             float bucket_salt = salt + float(b) * 0.37;
             for (int dy = -1; dy <= 1; ++dy) {
                 vec2 c = base + vec2(float(dx), float(dy));
-                vec2 key = vec2(c.x, mod(c.y, rows));
+                vec2 key = vec2(c.x + passed.x, mod(c.y + passed.y, rows));
                 vec2 head = (c + vec2(scenery_rand(key, bucket_salt + 1.0),
                     scenery_rand(key, bucket_salt + 2.0))) * l.cell;
                 float tilt = (scenery_rand(key, bucket_salt + 3.0) - 0.5) * band;
@@ -519,7 +578,7 @@ void main() {
 
 
 #: 描く回数を決める数の並び（:func:`_rain_columns_of` の引数）
-_RainNumbers = tuple[int, int, float, float, float, float, float, float, float, float]
+_RainNumbers = tuple[float, float, float, float, float, float, float, float, float, float]
 
 
 def _tidy(number: float, spec: TrackSpec, *, sign_free: bool = False) -> float:
@@ -580,7 +639,7 @@ def _rain_spec(name: str) -> TrackSpec:
 
 
 def _read(
-    params: Mapping[str, ParamValue],
+    params: Mapping[str, ParamValue | float],
     name: str,
     *,
     lowest: bool = False,
@@ -604,7 +663,7 @@ def _read(
     return _tidy(spec.default, spec, sign_free=sign_free)
 
 
-def _screen(params: Mapping[str, ParamValue], name: str, default: int) -> int:
+def _screen(params: Mapping[str, ParamValue | float], name: str, default: int) -> int:
     value = params.get(name)
     if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
         return value
@@ -613,8 +672,8 @@ def _screen(params: Mapping[str, ParamValue], name: str, default: int) -> int:
 
 @functools.lru_cache(maxsize=1024)
 def _rain_columns_of(
-    width: int,
-    height: int,
+    width: float,
+    height: float,
     count: float,
     speed: float,
     length: float,
@@ -631,34 +690,108 @@ def _rain_columns_of(
     per_layer = count / _RAIN_LAYERS
     if per_layer < 0.01:
         return 0
+    total = 0
+    for layer in _rain_layers(
+        width, height, count, speed, length, depth, spread, peak, each, cell_scale
+    ):
+        # シェーダは +1 で数える 1 つ多く取るのは、float の丸めで境目の列が
+        # 1 つ増えたときに受け持ちの無い列を作らないため
+        need = math.floor(layer.across / layer.cell_w) + 2
+        total += layer.buckets * (2 * need + 1)
+    return total
+
+
+@dataclass(frozen=True, slots=True)
+class _RainLayer:
+    """雨の 1 層 升目の形と、今の拡散で筋が横へはみ出す幅"""
+
+    velocity: float
+    reach: float
+    buckets: int
+    cell_w: float
+    cell_h: float
+    across: float
+
+
+@functools.lru_cache(maxsize=1024)
+def _rain_layers(
+    width: float,
+    height: float,
+    count: float,
+    speed: float,
+    length: float,
+    depth: float,
+    spread: float,
+    peak: float,
+    each: float,
+    cell_scale: float,
+) -> tuple[_RainLayer, ...]:
+    """雨の層ごとの組の数と升目 描く回数の見積もりと、シェーダへ渡す升目の両方がこれを使う"""
+    per_layer = count / _RAIN_LAYERS
+    if per_layer < 0.01:
+        return ()
     dev = min(math.radians(spread) * 0.175, _RAIN_DEV_CAP)
     dev_peak = min(math.radians(max(peak, spread)) * 0.175, _RAIN_DEV_CAP)
+    # 描く回数が上限を越える雨は升目を広げて描く（:func:`rain_cell_scale`）
     area = width * height / per_layer * max(cell_scale, 1.0)
-    total = 0
+    layers = []
     for layer in range(_RAIN_LAYERS):
         scale = 1.0 / (1.0 + depth * (layer + 0.5) / _RAIN_LAYERS)
         velocity = speed * 1680.0 * scale
         reach = max(length * 0.55 * velocity / 60.0, 2.0 * scale + 1.0) * each * 0.01
         line = (0.8 + 1.2 * scale) * each * 0.01
+        # 組の数はクリップの中で一番大きい拡散で決める（拡散を動かしても升目と乱数が変わらない）
+        # 調べる升目の数（組の数 x 横の升目の数）が一番少ない物を 2 の累乗から選ぶ
         best = math.inf
-        columns = 0
+        buckets = 1
         k = 1
         while k <= _RAIN_BUCKETS:
-            group_area = area * k
-            cell_w = group_area / max(math.sqrt(group_area), reach + 4.0)
+            cell_w = area * k / max(math.sqrt(area * k), reach + 4.0)
             cost = k * (
                 2.0 * (math.floor((reach * math.sin(dev_peak / k) + line + 1.0) / cell_w) + 1.0)
                 + 1.0
             )
             if cost < best:
                 best = cost
-                # シェーダは +1 で数える 1 つ多く取るのは、float の丸めで境目の列が
-                # 1 つ増えたときに受け持ちの無い列を作らないため
-                need = math.floor((reach * math.sin(dev / k) + line + 1.0) / cell_w) + 2
-                columns = k * (2 * need + 1)
+                buckets = k
             k *= 2
-        total += columns
-    return total
+        cell_h = max(math.sqrt(area * buckets), reach + 4.0)
+        layers.append(
+            _RainLayer(
+                velocity=velocity,
+                reach=reach,
+                buckets=buckets,
+                cell_w=area * buckets / cell_h,
+                cell_h=cell_h,
+                across=reach * math.sin(dev / buckets) + line + 1.0,
+            )
+        )
+    return tuple(layers)
+
+
+def _rain_clock(
+    numbers: Mapping[str, float], moment: ClockMoment
+) -> dict[str, Sequence[tuple[float, ...]]]:
+    """雨の層ごとの升目と動き
+
+    縦は絵の外へ出るまでの升目の数（``rows``）で、横は乱数の周期で巡らせる 縦だけを短く
+    巡らせるのは、筋を回さないときの前からの絵を変えないため
+    """
+    # 筋だけをその場で回す 升目も筋の向きへ回し、落ちる向きだけを元のまま残す 回さない
+    # ときは落ちる向きが升目の縦とぴったり重なり、前と同じ絵になる
+    turn = math.radians(numbers["each_angle"])
+    diagonal = math.hypot(moment.width, moment.height)
+    cells = []
+    moved = []
+    shape = (moment.width, moment.height, *_rain_numbers(numbers)[2:])
+    for layer in _rain_layers(*shape):
+        rows = math.ceil((diagonal + layer.reach) / layer.cell_h) + 2
+        gone = layer.velocity * moment.time
+        x, across = _cells(-math.sin(turn) * gone / layer.cell_w)
+        y, down = _cells(math.cos(turn) * gone / layer.cell_h, rows)
+        cells.append((layer.cell_w, layer.cell_h, float(layer.buckets), float(rows)))
+        moved.append((x, y, across, down))
+    return {"rain_cells": cells, "rain_moved": moved}
 
 
 def _passes_of_columns(columns: int) -> int:
@@ -666,7 +799,7 @@ def _passes_of_columns(columns: int) -> int:
 
 
 def _rain_numbers(
-    params: Mapping[str, ParamValue], span: tuple[int, int] | None = None
+    params: Mapping[str, ParamValue | float], span: tuple[int, int] | None = None
 ) -> _RainNumbers:
     """描く回数を決める数 :func:`_rain_columns_of` の引数の並び
 
@@ -803,13 +936,10 @@ vec2 plane_point(vec2 p, float horizon, float distance_px, float scale) {
 _CLOUDS = _shader(
     _PLANE
     + """
-uniform float speed;
-uniform float direction;
 uniform float density;
 uniform float tilt;
 uniform float aerial;
 uniform float detail;
-uniform float change_speed;
 uniform float resolution;
 uniform float position;
 uniform vec4 color;
@@ -827,10 +957,8 @@ void main() {
     float above = horizon - from_top;
     if (above <= 0.0) { frag_color = vec4(0.0); return; }
     vec2 ground = plane_point(p / unit, horizon / unit, above / unit, resolution);
-    float heading = radians(direction);
-    vec2 wind = vec2(sin(heading), cos(heading)) * speed * 0.3 * u_time;
     int octaves = int(clamp(detail, 1.0, 8.0));
-    float n = scenery_fbm(vec3(ground * 0.12 + wind, u_time * change_speed * 0.3), octaves);
+    float n = scenery_fbm(ground * 0.12, octaves);
     // 濃さ 50 で行の平均の不透明度が 0.2、100 で 0.86 ほど（gcl02 gcl03）
     float cut = 0.56 - clamp(density, 0.0, 100.0) * 0.0042;
     float alpha = smoothstep(cut, cut + 0.4, n) * clamp(density * 0.012, 0.0, 1.0);
@@ -844,17 +972,16 @@ void main() {
 _WATER = _shader(
     _PLANE
     + """
-uniform float speed;
-uniform float direction;
 uniform float ripple;
 uniform float tilt;
 uniform float ripple_width;
 uniform float ripple_position;
-uniform float ripple_speed;
 uniform float horizon_blur;
 uniform float resolution;
 uniform float position;
 uniform vec4 color;
+// 波紋の広がりの位相（:func:`_water_clock`）
+uniform vec4 ripple_turned;
 
 void main() {
     vec2 p = scenery_point();
@@ -871,13 +998,11 @@ void main() {
                             0.5 * max(horizon_blur, 0.0) * unit + 0.5, below);
     if (edge <= 0.0) { frag_color = vec4(0.0); return; }
     vec2 ground = plane_point(p / unit, horizon / unit, max(below, 0.5) / unit, resolution);
-    float heading = radians(direction);
-    vec2 flow = vec2(sin(heading), cos(heading)) * speed * 0.3 * u_time;
-    float n = scenery_fbm(vec3(ground * vec2(0.08, 0.3) + flow, u_time * 0.2), 4);
+    float n = scenery_fbm(ground * vec2(0.08, 0.3), 4);
     // 波紋は手前の 1 点から広がる輪 波紋位置は手前からの距離、波紋幅は輪の間隔
     vec2 centre = vec2(0.0, 600.0 * 600.0 / max(ripple_position, 1.0)) / max(resolution, 1.0);
     float rings = sin(length(ground - centre) * 6.2831853 / max(ripple_width, 0.5)
-                      - u_time * ripple_speed * 0.3);
+                      - ripple_turned.x);
     n += rings * clamp(ripple, 0.0, 100.0) * 0.0015;
     // 水の色の 0.41 倍に明るさ 0.267 を足した色（sRGB）になった 白でも青でも同じ式で
     // 平均が合う（gwt02 は R 68 G 105 B 142、gwt05 は 173）
@@ -886,6 +1011,56 @@ void main() {
 }
 """
 )
+
+
+def _clouds_clock(
+    numbers: Mapping[str, float], moment: ClockMoment
+) -> dict[str, Sequence[tuple[float, ...]]]:
+    heading = math.radians(numbers["direction"])
+    blown = numbers["speed"] * 0.3 * moment.time
+    changed = numbers["change_speed"] * 0.3 * moment.time
+    return _drift(math.sin(heading) * blown, math.cos(heading) * blown, changed)
+
+
+def _water_clock(
+    numbers: Mapping[str, float], moment: ClockMoment
+) -> dict[str, Sequence[tuple[float, ...]]]:
+    heading = math.radians(numbers["direction"])
+    flown = numbers["speed"] * 0.3 * moment.time
+    clocks = _drift(math.sin(heading) * flown, math.cos(heading) * flown, moment.time * 0.2)
+    turned = _phase(moment.time * numbers["ripple_speed"] * 0.3)
+    clocks["ripple_turned"] = [(turned, 0.0, 0.0, 0.0)]
+    return clocks
+
+
+def _ray_clock(
+    numbers: Mapping[str, float], moment: ClockMoment
+) -> dict[str, Sequence[tuple[float, ...]]]:
+    """光芒の回り（周の数）を、12 ビットずつの整数 2 つと残りに分ける
+
+    回る速さは筋ごとの乱数でシェーダの中にしか無いので、ここでは 1 周の余りにできない 分けて
+    渡せば、筋ごとの掛け算が単精度でも丸まらず、シェーダの中で正しい余りを取れる
+    乱数は 2 の -24 乗の刻みなので、2 の 24 乗で巡らせても跳ばない
+    """
+    turns = numbers["ray_change"] * moment.time / math.tau
+    turns = math.fmod(turns, 2.0**24) if math.isfinite(turns) else 0.0
+    whole = math.floor(turns)
+    high, low = divmod(whole, 4096)
+    return {"ray_clock": [(float(high), float(low), turns - whole, 0.0)]}
+
+
+#: 光芒の 1 本が回った角（:func:`_ray_clock` で分けた数から） rate は筋ごとの速さ -0.5..0.5
+_RAY_TURN = """
+uniform vec4 ray_clock;
+float ray_turned(float rate) {
+    // rate を 12 ビットずつに分ける どの掛け算も 24 ビットに収まるので丸まらない
+    float coarse = floor(rate * 4096.0) / 4096.0;
+    float fine = rate - coarse;
+    float turns = fract(ray_clock.x * fract(fine * 4096.0)) + fract(ray_clock.y * coarse)
+        + ray_clock.y * fine + ray_clock.z * rate;
+    return fract(turns) * 6.2831853;
+}
+"""
 
 #: フレアとレンズフレアの光の芯と、そのまわりのにじみの形
 #: 芯（ガウス）と、半径の 2 乗で落ちるにじみを足した物 AviUtl2 のサイズ 300 と 600 の
@@ -898,7 +1073,7 @@ float scenery_glow(float r, float size, float core) {
     return (core * inner + (1.0 - core) * outer) * (1.0 - smoothstep(1.6 * s, 2.7 * s, r));
 }
 // 中心から放つ細い光の筋 角度は筋ごとの乱数で、ゆっくり回る
-float scenery_rays(vec2 d, float count, float reach, float change) {
+float scenery_rays(vec2 d, float count, float reach) {
     float r = length(d);
     if (r < 0.5 || reach <= 0.0) return 0.0;
     float angle = atan(d.y, d.x);
@@ -907,7 +1082,7 @@ float scenery_rays(vec2 d, float count, float reach, float change) {
     for (int i = 0; i < 128; ++i) {
         if (i >= n) break;
         float a = scenery_rand(vec2(float(i), 3.0), 11.0) * 6.2831853
-            + u_time * change * (scenery_rand(vec2(float(i), 5.0), 13.0) - 0.5);
+            + ray_turned(scenery_rand(vec2(float(i), 5.0), 13.0) - 0.5);
         float len = reach * mix(0.4, 1.0, scenery_rand(vec2(float(i), 7.0), 17.0));
         float across = r * abs(sin(angle - a));
         if (cos(angle - a) <= 0.0) continue;
@@ -928,7 +1103,7 @@ float core_amount(float x) {
 float light_core(float r, float size) { return min(core_amount(r / size), 1.0); }
 
 // 細い光芒 芯の近くでは見えず、長さの 4 割あたりがいちばん明るい（xlf_rays_scale の筋の形）
-float light_rays(vec2 p, float reach, float count, float change) {
+float light_rays(vec2 p, float reach, float count) {
     float r = length(p);
     if (r < 0.5 || r >= reach) return 0.0;
     float t = r / reach;
@@ -939,7 +1114,7 @@ float light_rays(vec2 p, float reach, float count, float change) {
     for (int i = 0; i < 128; ++i) {
         if (i >= n) break;
         float a = scenery_rand(vec2(float(i), 3.0), 11.0) * 6.2831853
-            + u_time * change * (scenery_rand(vec2(float(i), 5.0), 13.0) - 0.5);
+            + ray_turned(scenery_rand(vec2(float(i), 5.0), 13.0) - 0.5);
         if (cos(angle - a) <= 0.0) continue;
         float across = r * sin(angle - a);
         float bright = mix(0.3, 1.0, scenery_rand(vec2(float(i), 7.0), 17.0));
@@ -989,14 +1164,14 @@ float streak_left() {
 """
 
 _FLARE = _shader(
-    _GLOW
+    _RAY_TURN
+    + _GLOW
     + _LIGHT
     + """
 uniform float size;
 uniform float ray_length;
 uniform float ray_count;
 uniform float ray_strength;
-uniform float ray_change;
 uniform float streak_length;
 uniform float streak_height;
 uniform float streak_count;
@@ -1011,7 +1186,7 @@ vec4 flare_light(vec2 p) {
     vec3 hue = scenery_to_srgb(color.rgb);
     float away = 1.0 - 1.0 / (1.0 + pow(r / (0.18 * s), 2.2));
     float core = light_core(r, s / 1.13);
-    float rays = light_rays(p, s * ray_length * 0.007, ray_count, ray_change)
+    float rays = light_rays(p, s * ray_length * 0.007, ray_count)
         * clamp(ray_strength, 0.0, 1.0) * 0.06;
     float left = core_left(core_amount(r * 1.13 / s) + rays, core + rays);
     vec3 light = (mix(vec3(1.0), hue, away) * core + hue * rays) * left;
@@ -1043,7 +1218,7 @@ void main() {
     float tint = clamp(r / max(0.5 * size, 1.0), 0.0, 1.0);
     vec3 srgb = mix(vec3(1.0), scenery_to_srgb(color.rgb), tint);
     vec4 result = vec4(scenery_to_linear(srgb), glow);
-    float rays = scenery_rays(p, ray_count, size * ray_length * 0.01, ray_change)
+    float rays = scenery_rays(p, ray_count, size * ray_length * 0.01)
         * clamp(ray_strength, 0.0, 1.0) * 0.6;
     result = over(vec4(color.rgb, rays), result);
     // 水平の光芒 長さの所で消え、高さ 0.1 で縦の広がりが 5 画素ほど（gfl04）
@@ -1067,7 +1242,8 @@ void main() {
 )
 
 _LENS_FLARE = _shader(
-    _GLOW
+    _RAY_TURN
+    + _GLOW
     + _LIGHT
     + _SHAPE_EDGE
     + """
@@ -1077,7 +1253,6 @@ uniform float size;
 uniform float ray_strength;
 uniform float ray_length;
 uniform float ray_count;
-uniform float ray_change;
 uniform float ring_strength;
 uniform float ring_scale;
 uniform float halo_strength;
@@ -1199,7 +1374,7 @@ vec4 lens_light(vec2 p) {
         // 光芒拡大率 は芯と光芒をまとめて伸ばす 既定の 1.1 が測りの元の大きさ
         float grown = s * ray_scale / 1.1;
         float r = length(p);
-        float rays = light_rays(p, grown * ray_length * 0.8, ray_count, ray_change)
+        float rays = light_rays(p, grown * ray_length * 0.8, ray_count)
             * clamp(ray_strength, 0.0, 1.0) * 0.122 * ray_scale;
         float core = light_core(r, grown) + rays;
         light = core * core_left(core_amount(r / grown) + rays, core) * scenery_to_srgb(color.rgb);
@@ -1219,7 +1394,7 @@ void main() {
     float s = max(size, 1.0);
     float r = length(p);
     vec4 result = vec4(color.rgb, scenery_glow(r, s, 0.4));
-    float rays = scenery_rays(p, ray_count, s * ray_length * 0.8, ray_change)
+    float rays = scenery_rays(p, ray_count, s * ray_length * 0.8)
         * clamp(ray_strength, 0.0, 1.0) * 0.5;
     result = over(vec4(color.rgb, rays), result);
     vec2 toward = vec2(direction_x, direction_y);
@@ -1654,6 +1829,16 @@ _DRAWN: tuple[tuple[SourceDefinition, str], ...] = (
     (SCANLINES, _SCANLINES),
 )
 
+#: 時刻に比例して大きくなる量を、倍精度で巡らせる物（走査線は動かない）
+_CLOCKS = {
+    SNOW.kind: _snow_clock,
+    RAIN.kind: _rain_clock,
+    CLOUDS.kind: _clouds_clock,
+    WATER.kind: _water_clock,
+    FLARE.kind: _ray_clock,
+    LENS_FLARE.kind: _ray_clock,
+}
+
 #: 風景の生成物（追加のメニューに出す順）
 SCENERY: tuple[SourceDefinition, ...] = tuple(source for source, _ in _DRAWN)
 
@@ -1741,6 +1926,7 @@ def register_scenery() -> None:
                 # 雨は調べる升目が多いときに描画を分けて重ねる（:func:`rain_passes`）
                 passes=_RAIN_PASS_CEILING if source is RAIN else 1,
                 pass_count=rain_passes if source is RAIN else None,
+                clock=_CLOCKS.get(source.kind),
                 # 生成物の中から呼ぶ物 エフェクトの一覧に出すと、ふつうのクリップに掛けて
                 # 絵が消える（描く物は自分の絵を読まずに上書きする）
                 listed=False,

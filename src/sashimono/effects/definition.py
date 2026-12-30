@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -102,6 +102,19 @@ class Quads:
     table: Callable[[Mapping[str, ParamValue], QuadMoment], np.ndarray]
     #: 返す色が sRGB で符号化した値か 真なら、重ね終えてからエンジンがリニアへ戻す
     encoded: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ClockMoment:
+    """時計（:attr:`EffectDefinition.clock`）を作るときの時刻と、絵の大きさ"""
+
+    #: クリップの頭からのフレーム
+    frame: int
+    #: クリップの頭からの秒（倍精度 シェーダの ``u_time`` は単精度）
+    time: float
+    #: 絵の大きさ（画面の画素 合成の大きさを画質の倍率で割った物）
+    width: float
+    height: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,6 +245,16 @@ class EffectDefinition:
     exceeds_unit: Callable[[Mapping[str, ParamValue]], bool] | None = field(
         default=None, compare=False, kw_only=True
     )
+
+    #: 時刻に比例して大きくなる量を、倍精度で余りにしてからシェーダへ渡す（名前 → ``vec4`` の並び）
+    #:
+    #: ``u_time`` は単精度で、10 時間では 1/256 秒刻みになる 掛け算でさらに大きくすると桁が
+    #: 落ち、長いクリップの後ろで絵が帯に崩れたり、震えて動いたりする
+    #: 受け取るのは、そのフレームで項目の uniform へ渡す数（:meth:`TrackSpec.scaled_at`）
+    clock: (
+        Callable[[Mapping[str, float], ClockMoment], Mapping[str, Sequence[tuple[float, ...]]]]
+        | None
+    ) = field(default=None, compare=False, kw_only=True)
 
     def exceeds_unit_with(self, params: Mapping[str, ParamValue]) -> bool:
         """``params`` のときに 1 を越える色を出すか :attr:`exceeds_unit` が無ければ偽
