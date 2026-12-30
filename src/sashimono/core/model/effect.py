@@ -127,17 +127,13 @@ class AnimatedValue:
             return left.value
 
         span = right.frame - left.frame
-        try:
-            progress = (frame - left.frame) / span
-        except OverflowError:
-            # 保存形式はキーの時刻に大きな整数を許す 端数の時刻（モーションブラーが読む）と
-            # 引くと整数が浮動小数点へ直され、両端は有限でも差が範囲を超えて溢れる
-            # 分数で引けば溢れない 溢れない区間の値は上の式のまま変えない
-            progress = float((Fraction(frame) - left.frame) / span)
+        progress = _progress(frame, left.frame, span)
         eased = _ease(progress, left.interpolation, left.control_points, left.curve)
         return left.value + (right.value - left.value) * eased
 
-    def bounds(self, start: int, end: int, *, between: bool = False) -> tuple[float, float]:
+    def bounds(
+        self, start: float, end: float, *, between: bool = False, drift: float = 0.0
+    ) -> tuple[float, float]:
         """``start`` から ``end`` まで（両端を含む整数のフレーム）で取る値の一番小さい物と大きい物
 
         補間の行き過ぎ（back の曲線や、制御点が 0..1 の外のベジェ）でキーの外へ出た値も囲む
@@ -148,7 +144,12 @@ class AnimatedValue:
         わずかに広いことがある（連続した曲線の幅で囲むため）
         ``between`` なら、フレームの間（小数）で :meth:`at` が取る値も必ず囲む 既定の幅は、
         右のキーとその 1 つ手前のフレームの間の山を含まない
+        ``drift`` は 1 フレームごとに足す量で、``at(frame) + drift * frame`` の幅を返す 粒の
+        消える時刻（生まれた時刻 + 寿命）のように、値と時刻が打ち消し合う和は、別々に幅を出して
+        足すと広くなり過ぎる ``between`` と一緒に使う（端は小数でもよい）
         """
+        if drift != 0.0:
+            return self._drifting_bounds(start, end, drift)
         if not self.keyframes:
             return self.static, self.static
         first, last = self.keyframes[0], self.keyframes[-1]
@@ -187,12 +188,36 @@ class AnimatedValue:
                 left.interpolation,
                 left.control_points,
                 left.curve,
-                (low_frame - left.frame) / span,
-                (high_frame - left.frame) / span,
+                _progress(low_frame, left.frame, span),
+                _progress(high_frame, left.frame, span),
             )
             found.extend(
                 (_blend(left.value, right.value, low), _blend(left.value, right.value, high))
             )
+        return min(found), max(found)
+
+    def _drifting_bounds(self, start: float, end: float, drift: float) -> tuple[float, float]:
+        """``at(frame) + drift * frame`` の幅（:meth:`bounds` の ``drift``）
+
+        見るのは幅に掛かる区間だけ 粒の側は幅を半分ずつにして何度も呼ぶので、毎回すべての
+        キーを回ると、中間点の多い作品でキーの数だけ遅くなる
+        """
+        keys = self.keyframes
+        found: list[float] = []
+        # キーの外は端のキーの値のまま
+        if not keys or start < keys[0].frame:
+            level = keys[0].value if keys else self.static
+            until = min(end, keys[0].frame) if keys else end
+            found += [level + drift * start, level + drift * until]
+        if keys and end >= keys[-1].frame:
+            found += [keys[-1].value + drift * f for f in (max(start, keys[-1].frame), end)]
+        nearest = max(bisect.bisect_left(keys, start, key=_frame_of) - 1, 0)
+        beyond = min(bisect.bisect_right(keys, end, key=_frame_of), len(keys) - 1)
+        for index in range(nearest, beyond):
+            left, right = keys[index], keys[index + 1]
+            low, high = max(start, left.frame), min(end, right.frame)
+            if low <= high:
+                found += _drifting_segment(left, right, low, high, drift)
         return min(found), max(found)
 
     def with_keyframe_at(self, frame: int) -> AnimatedValue:
@@ -275,6 +300,17 @@ class AnimatedValue:
 
 def _frame_of(key: Keyframe) -> int:
     return key.frame
+
+
+def _progress(frame: float, origin: int, span: int) -> float:
+    """``origin`` から ``span`` フレームの区間の、``frame`` での進み具合"""
+    try:
+        return (frame - origin) / span
+    except OverflowError:
+        # 保存形式はキーの時刻に大きな整数を許す 端数の時刻（モーションブラーが読む）と
+        # 引くと整数が浮動小数点へ直され、両端は有限でも差が範囲を超えて溢れる
+        # 分数で引けば溢れない 溢れない区間の値は上の式のまま変えない
+        return float((Fraction(frame) - origin) / span)
 
 
 #: イージング 3 種と、名前付きの曲線の向き
@@ -413,6 +449,9 @@ def _blend(start: float, end: float, eased: float) -> float:
 #: 1e-7 の誤差で解くので、端のフレームが山の向こう側をわずかに読むことがある
 _RANGE_SLACK = 1e-6
 
+#: この先のキーは、値と時刻の和を式で囲まず広めに見る float の端数がフレームの 1e-5 に届く所
+_FAR_FRAME = 1 << 36
+
 
 @functools.lru_cache(maxsize=1024)
 def _eased_range(
@@ -457,6 +496,50 @@ def _eased_range(
     return min(values) - _RANGE_SLACK, max(values) + _RANGE_SLACK
 
 
+def _drifting_segment(
+    left: Keyframe, right: Keyframe, low_frame: float, high_frame: float, drift: float
+) -> tuple[float, float]:
+    """``left`` から ``right`` の間で、値 + ``drift`` * フレーム が取る幅
+
+    直線とベジェは和の山と谷を式から出す 名前の付いた曲線・x が t について増えないベジェ・
+    桁外れに遠いキーは、値の幅と時刻の幅を足した広めの幅（狭くは見積もらない）
+    """
+    ends = (drift * low_frame, drift * high_frame)
+    if left.interpolation is Interpolation.HOLD:
+        return left.value + min(ends), left.value + max(ends)
+    span = right.frame - left.frame
+    low, high = (_progress(frame, left.frame, span) for frame in (low_frame, high_frame))
+    change = right.value - left.value
+    if left.interpolation is Interpolation.LINEAR or left.curve == "linear":
+        values = [left.value + change * p + end for p, end in zip((low, high), ends, strict=True)]
+        return min(values), max(values)
+    points = left.control_points
+    if left.interpolation is not Interpolation.BEZIER:
+        points = None if left.curve else _EASING_CONTROL_POINTS[left.interpolation]
+    # 桁外れに遠いキーでは、下の式の足し引きで時刻の桁が落ちる
+    far = max(abs(left.frame), abs(right.frame)) > _FAR_FRAME
+    if points is None or far or not (0.0 <= points[0] <= 1.0 and 0.0 <= points[2] <= 1.0):
+        eased = _eased_range(left.interpolation, left.control_points, left.curve, low, high)
+        around = [_blend(left.value, right.value, e) for e in eased]
+        return min(around) + min(ends), max(around) + max(ends)
+    x1, y1, x2, y2 = points
+    values = [
+        left.value + change * _cubic_bezier(p, x1, y1, x2, y2) + end
+        for p, end in zip((low, high), ends, strict=True)
+    ]
+    # 値も時刻も同じ t の 3 次ベジェなので、和も 3 次ベジェ その傾きが 0 の所だけが山と谷
+    passed = drift * span
+    origin = left.value + drift * left.frame
+    for t in _bezier_turns(
+        change * y1 + passed * x1, change * y2 + passed * x2, last=change + passed
+    ):
+        x = _bezier_axis(t, x1, x2)
+        if low <= x <= high:
+            values.append(origin + change * _bezier_axis(t, y1, y2) + passed * x)
+    slack = _RANGE_SLACK * (abs(change) + abs(passed))
+    return min(values) - slack, max(values) + slack
+
+
 def _loose_bezier_range(x1: float, y1: float, x2: float, y2: float) -> tuple[float, float]:
     """x が t について増えないベジェが、どの進み具合でも取りうる値を必ず含む幅
 
@@ -494,16 +577,20 @@ def _bezier_reach(p1: float, p2: float) -> float:
     return math.inf
 
 
-def _bezier_turns(p1: float, p2: float, low: float = 0.0, high: float = 1.0) -> list[float]:
-    """(0, p1, p2, 1) の 3 次ベジェの傾きが 0 になる ``low``..``high`` の t
+def _bezier_turns(
+    p1: float, p2: float, low: float = 0.0, high: float = 1.0, *, last: float = 1.0
+) -> list[float]:
+    """(0, p1, p2, ``last``) の 3 次ベジェの傾きが 0 になる ``low``..``high`` の t
 
-    傾きは 3 (a t^2 + b t + c) の形 a = 3 p1 - 3 p2 + 1、b = 2 (p2 - 2 p1)、c = p1
+    傾きは 3 (a t^2 + b t + c) の形 a = 3 p1 - 3 p2 + ``last``、b = 2 (p2 - 2 p1)、c = p1
     係数は制御点の桁で割ってから作る（根の場所は変わらない） 割らずに作ると、1e308 の制御点で
     a と b が溢れて NaN と無限大になり、山を捨てる
     """
-    scale = max(1.0, abs(p1), abs(p2))
+    scale = max(abs(last), abs(p1), abs(p2))
+    if scale == 0.0:
+        return []
     s1, s2 = p1 / scale, p2 / scale
-    a = 3.0 * s1 - 3.0 * s2 + 1.0 / scale
+    a = 3.0 * s1 - 3.0 * s2 + last / scale
     b = 2.0 * (s2 - 2.0 * s1)
     c = s1
     # 制御点はファイルから来るので桁が極端になりうる 一番大きい係数で割ってから解く

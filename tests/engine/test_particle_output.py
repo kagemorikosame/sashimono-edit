@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import random
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -213,6 +214,140 @@ class TestTable:
         """粒の番号が 64 ビットに収まらないと、1 枚も描けずに書き出しが止まる"""
         for rate in (1e7, 1e29, _keys((0, 0.0), (599, 1e29))):
             assert len(_table(300, rate=rate)) == 4096
+
+    def test_the_ranges_are_read_as_they_are_drawn(self) -> None:
+        """見積もりの読み方が描く側と違うと、切られた粒の記録が漏れるか、余計な記録が出る"""
+        for spec in registry.require(PARTICLE_OUTPUT).parameters:
+            if not isinstance(spec, TrackSpec):
+                continue
+            for level in (0.0, -3.0, 9e8, 1e9, 1e12, -1e12, 1e30, 1.1e30, math.inf, math.nan):
+                value = AnimatedValue(level)
+                params = registry.require(PARTICLE_OUTPUT).create().params | {spec.name: value}
+                births = particle_output._Births(params, _moment(0))
+                if spec.name in ("rate", "stop_before", "seed"):
+                    drawn = spec.scaled_at(value, 0, 1.0)
+                else:
+                    births._place(np.zeros(1, dtype=np.int64))
+                    drawn = float(births.at_birth(spec.name)[0])
+                assert particle_output.drawn_range(spec.name, value) == (drawn, drawn), spec.name
+
+    def test_a_very_long_clip_keeps_its_numbers_small(self) -> None:
+        """頻度だけで止めると、時刻との積が 64 ビットを越えて、長い作品の後ろが描けない"""
+        length = 1_000_000_000
+        for frame in (0, 900_000_000, length - 1):
+            moment = dataclasses.replace(_moment(frame, duration=length), fps=1.0)
+            # 動く項目は番号の区間の終わりまで引く
+            table = _table(frame, moment, rate=1e30, emitter_x=_keys((0, 0.0), (length, 9.0)))
+            assert len(table) == (4096 if frame else 1)
+            newest = particle_output.highest_rate(length, 1.0) * frame
+            assert newest + particle_output._BLOCK < 2**53
+
+    def test_dying_together_costs_the_same_in_a_long_clip(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """寿命が時刻と同じ速さで減ると全部が同時に消える 1 粒ずつ調べると、1 時間の作品で
+        1 フレームが 10 秒を越え、飛んだ先の表示と書き出しが待たされる"""
+        asked = [0]
+        original = AnimatedValue.at
+
+        def counting(self: AnimatedValue, frame: float) -> float:
+            asked[0] += 1
+            return original(self, frame)
+
+        monkeypatch.setattr(AnimatedValue, "at", counting)
+        for start in (
+            Keyframe(0, 0.0),
+            Keyframe(0, 0.0, Interpolation.BEZIER, (1 / 3, 1 / 3, 2 / 3, 2 / 3)),
+            Keyframe(0, 0.0, Interpolation.EASE_IN, curve="linear"),
+            Keyframe(0, 0.0, Interpolation.EASE_IN_OUT),
+            Keyframe(0, 0.0, Interpolation.EASE_OUT, curve="sine"),
+        ):
+            for seconds in (120, 3600, 36000):
+                length = seconds * 60
+                life = AnimatedValue(
+                    keyframes=(
+                        dataclasses.replace(start, value=seconds - 0.1),
+                        Keyframe(length - 60, 0.9),
+                    ),
+                )
+                for frame in (length // 3, length - 7, length - 1):
+                    particle_output._walked.cache_clear()
+                    asked[0] = 0
+                    _table(
+                        frame,
+                        _moment(frame, duration=length),
+                        rate=2000.0,
+                        lifetime=life,
+                        stop_before=1.0,
+                    )
+                    # 残る粒は 65536 個までなら 1 つずつ見る 2 分の作品でも放つ粒は 23 万個ある
+                    assert asked[0] < 100_000, (life, frame)
+
+    def test_a_curve_without_bounds_stops_somewhere(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """x が戻るベジェは寿命の幅を式で絞れない 打ち切らないと、長い作品の全部の粒を調べる"""
+        monkeypatch.setattr(particle_output, "_MAX_EXAMINED", 4096)
+        seen: list[int] = []
+        original = particle_output._Births.at_birth
+
+        def counting(self: particle_output._Births, name: str, **given: Any) -> np.ndarray:
+            seen.append(len(self.index) if name == "lifetime" else 0)
+            return original(self, name, **given)
+
+        monkeypatch.setattr(particle_output._Births, "at_birth", counting)
+        wild = Keyframe(0, 599.0, Interpolation.BEZIER, (-0.5, 0.3, 0.6, 0.7))
+        life = AnimatedValue(keyframes=(wild, Keyframe(35_940, 0.5)))
+        _table(35_999, _moment(35_999, duration=36_000), rate=2000.0, lifetime=life)
+        assert 0 < sum(seen) <= 4096 + particle_output._BLOCK
+
+    def test_the_living_are_the_same_as_by_counting_all(self) -> None:
+        """幅で飛ばす所を間違えると、寿命の残る粒が消えるか、消えた粒が残る"""
+
+        class Counted(particle_output._Births):
+            """飛ばさずに、放った粒の全部を 1 つずつ見る"""
+
+            def _alive(self, newest: int) -> np.ndarray:
+                self._place(np.arange(newest, -1, -1, dtype=np.int64))
+                lives = self.at_birth("lifetime")
+                kept: np.ndarray = self.index[(lives <= 0.0) | (self.age <= lives + 1e-6)]
+                return kept[: particle_output._MAX_ALIVE]
+
+        chooser = random.Random(675)
+        shapes: list[dict[str, Any]] = [
+            {"interpolation": Interpolation.LINEAR},
+            {"interpolation": Interpolation.HOLD},
+            {"interpolation": Interpolation.EASE_IN_OUT},
+            {"interpolation": Interpolation.EASE_IN, "curve": "back"},
+            {"interpolation": Interpolation.EASE_OUT, "curve": "elastic"},
+            {"interpolation": Interpolation.EASE_IN_OUT, "curve": "jump"},
+        ]
+        partly = 0
+        for number in range(250):
+            length = chooser.choice((60, 600, 1800))
+            frames = sorted(chooser.sample(range(-20, length + 20), chooser.randint(1, 4)))
+            # 同じ時刻に消える寿命と、消えない粒（0 と壊れた数）の混ざる寿命
+            ending = chooser.uniform(0.3, 1.2) * length / 60.0
+            keys = []
+            for frame in frames:
+                shape = chooser.choice(shapes)
+                if chooser.random() < 0.3:
+                    points = tuple(chooser.uniform(*reach) for reach in ((0, 1), (-1, 2)) * 2)
+                    shape = {"interpolation": Interpolation.BEZIER, "control_points": points}
+                together = max(ending - frame / 60.0, 0.05)
+                mixed = chooser.choice((0.0, -1.0, 0.05, 0.3, 2.0, 8.0, 1e10))
+                keys.append(Keyframe(frame, together if number % 2 else mixed, **shape))
+            effect = registry.require(PARTICLE_OUTPUT).create(
+                rate=chooser.choice((7.3, 60.0, 700.0, 2000.0)),
+                lifetime=AnimatedValue(keyframes=tuple(keys)),
+                stop_before=chooser.choice((0.0, 0.0, 0.5, 1e40)),
+            )
+            for frame in (length - 1, chooser.randrange(length)):
+                moment = _moment(frame, duration=length)
+                found = particle_output._Births(effect.params, moment).index
+                expected = Counted(effect.params, moment).index
+                assert np.array_equal(found, expected), (number, frame)
+                partly += 0 < len(expected) < expected[0] + 1 if len(expected) else 0
+        # 一部だけが残る組が無ければ、この試験は何も見ていない
+        assert partly > 100
 
     def test_only_the_living_particles_are_worked_out(
         self, monkeypatch: pytest.MonkeyPatch

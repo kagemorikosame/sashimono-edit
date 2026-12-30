@@ -198,7 +198,16 @@ def test_too_many_particles_are_still_reported() -> None:
 
     GL の無い機械でも読み込みが止まらない事を見るので、描かない
     """
-    for rate in (HUGE, LARGE, f"0,{HUGE},3,補間移動,0"):
+    for rate in (LARGE, f"0,{HUGE},3,補間移動,0"):
         body = f"出力頻度={rate}\n出力速度=0.0"
         _, report = _read(_document("パーティクル出力", body))
         assert any("同時に居る粒の数" in line for line in report.missing)
+
+
+@pytest.mark.parametrize("item", ["出力頻度", "生存時間", "出力終了調整"])
+def test_a_number_replaced_by_the_default_is_reported(item: str) -> None:
+    """描く側が黙って既定へ戻すと、書いた数と違う動きになった訳が分からない"""
+    for value, noted in ((HUGE, True), ("20.0", False)):
+        body = f"出力速度=0.0\n生存時間=1.0\n{item}={value}"
+        _, report = _read(_document("パーティクル出力", body))
+        assert any(f"{item}（桁外れ" in line for line in report.missing) is noted

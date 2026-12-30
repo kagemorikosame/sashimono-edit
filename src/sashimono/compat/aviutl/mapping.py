@@ -87,7 +87,13 @@ from sashimono.effects.definition import EffectDefinition, registry
 from sashimono.effects.edges import CAMERA_DISTANCE
 from sashimono.effects.manner import AVIUTL, AVIUTL_TREMBLE, MANNER
 from sashimono.effects.optics import MAX_PARTICLES
-from sashimono.effects.particle_output import MAX_DRAWN, PARTICLE_OUTPUT
+from sashimono.effects.particle_output import (
+    MAX_DRAWN,
+    PARTICLE_OUTPUT,
+    drawn_at_head,
+    drawn_range,
+    highest_rate,
+)
 from sashimono.effects.region import FEATHER_ASPECT_LIMIT, PARTIAL_FILTER
 from sashimono.effects.scenery import (
     CLOUDS,
@@ -3362,6 +3368,10 @@ def _measured_particles(
     )
     for key, name in _PARTICLE_CHECKS.items():
         values[name] = not _is_off(entry.params.get(key, "0"))
+    for key, (name, _) in _PARTICLE_TRACKS.items():
+        # 1e100 のような数は描く側が既定へ戻す 黙って戻すと、書いた数と違う絵の訳が分からない
+        if _as_drawn(values, name) != _range(values[name]):
+            log.note_missing(f"{entry.name}の{key}（桁外れに大きい数は既定の値で描く）")
     # 描く側は上限を越えた古い粒を描かないので、黙って消さずに記録する
     if _most_particles(values, duration, fps, reach) > MAX_DRAWN:
         log.note_missing(
@@ -3388,16 +3398,15 @@ def _most_particles(
     戻らないと言える時だけ（:func:`_gone_after`） 速さから見積もると、止まる粒や打ち消し合う
     粒が上限を越えても、記録も無く古い方から消える
     """
-    stop, rate = values["stop_before"], values["rate"]
+    stop = values["stop_before"]
     assert isinstance(stop, AnimatedValue)
-    assert isinstance(rate, AnimatedValue)
-    # 終わりの 出力終了調整 秒は放たない 描く側と同じく、クリップの頭の値で見る
-    emitting = min((duration - 1) / fps, duration / fps - stop.at(0))
-    shortest, longest = _range(values["lifetime"])
+    # 終わりの 出力終了調整 秒は放たない
+    emitting = min((duration - 1) / fps, duration / fps - drawn_at_head("stop_before", stop))
+    shortest, longest = _as_drawn(values, "lifetime")
     stay = _gone_after(values, reach)
     if shortest > 0.0:
         stay = min(stay, longest)
-    most = max(_range(rate)[1], 0.0)
+    most = min(max(_as_drawn(values, "rate")[1], 0.0), highest_rate(duration, fps))
     if emitting < 0.0 or most <= 0.0:
         return 0.0
     # 描く側の端数の幅（1e-6）より広く取る
@@ -3407,14 +3416,24 @@ def _most_particles(
     return math.floor(found) + 1 if math.isfinite(found) else math.inf
 
 
+def _as_drawn(values: Mapping[str, ParamInput], name: str) -> tuple[float, float]:
+    """描く側が使う値の幅 見積もりはどの項目もここから読む
+
+    生の値で見ると、描く側が既定へ戻す桁外れの数で、描く数と見積もりが食い違う
+    """
+    value = values[name]
+    assert isinstance(value, AnimatedValue)
+    return drawn_range(name, value)
+
+
 def _gone_after(values: Mapping[str, ParamInput], reach: float | None) -> float:
     """生まれてからこの秒数を過ぎた粒は画面に掛からない、と言える秒数 言えなければ無限大
 
     ``reach`` は粒の絵の、中心から一番遠い所までの長さ 分からなければ ``None`` で、いつも無限大
     速さ・加速度・重力は生まれた時の値のまま動くので、その幅の一番遅い組で見る
     """
-    names = ("speed", "acceleration", "gravity", "size", "growth")
-    spans = {name: _range(values[name]) for name in (*names, "emitter_x", "emitter_y", "emitter_z")}
+    names = ("speed", "acceleration", "gravity", "size", "growth", "emitter_x", "emitter_y")
+    spans = {name: _as_drawn(values, name) for name in (*names, "emitter_z")}
     if reach is None or any(not abs(end) < 1e8 for span in spans.values() for end in span):
         return math.inf
     if spans["growth"][1] > 0.0:

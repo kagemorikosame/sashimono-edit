@@ -403,7 +403,7 @@ class TestPlacements:
             )
 
         cut = shortened = 0
-        for number in range(600):
+        for number in range(1000):
             # 終わりの 200 組は、桁の端の値も混ぜる 引き算で桁が落ちると 0 秒で画面から出たと
             # 見積もり、4096 を越えた記録が漏れる
             ends = (1e-18, -1e-18, 1e-9, 5e-324, 1e7) if number >= 400 else ()
@@ -424,6 +424,15 @@ class TestPlacements:
                 "follow_direction": chooser.random() < 0.3,
                 "random_place": chooser.random() < 0.2,
             }
+            if number >= 600:
+                # 描く側は桁外れの数を既定へ戻す 見積もりが生の値で数えると、終わりの放たない
+                # 時間の 1e100 で 0 粒と出て、既定の 0 秒で描いて切った粒の記録が漏れる
+                wild = (1e9, 1e10, 1e30, 1.1e30, 1e100, 1e308, -1e10, -1e30, -1e100, math.inf)
+                numbers = [name for name in values if not isinstance(values[name], bool)]
+                for name in chooser.sample(numbers, chooser.randint(1, 3)):
+                    level = chooser.choice(wild)
+                    keys = (Keyframe(0, level), Keyframe(599, chooser.choice((*wild, 1.0))))
+                    values[name] = AnimatedValue(level, keys if chooser.random() < 0.3 else ())
             effect = registry.require(PARTICLE_OUTPUT).create(**values)
             most = _most_particles(effect.params, 600, 60.0, math.hypot(40.0, 40.0) + 8.0)
             endless = _most_particles(effect.params, 600, 60.0, None)
@@ -437,6 +446,33 @@ class TestPlacements:
         # 上限を越える組と、画面の外へ出ると言えた組が無ければ、この試験は何も見ていない
         assert cut > 50
         assert shortened > 30
+
+    @pytest.mark.parametrize(
+        ("name", "value", "rest"),
+        [
+            # 既定は順に 0 秒・消えない・20 個・動かない・等倍 どれも、生の値なら少なく見える
+            ("出力終了調整", 1e100, "出力頻度=2000.0\n出力速度=0.0"),
+            ("生存時間", 1e100, "出力頻度=2000.0\n出力速度=0.0"),
+            ("出力速度", 1e100, "出力頻度=2000.0\n重力=-2000.0"),
+            ("加速度", 1e100, "出力頻度=2000.0\n出力速度=100.0"),
+            ("重力", 1e100, "出力頻度=2000.0\n出力速度=0.0"),
+            ("拡大率", -1e100, "出力頻度=2000.0\n出力速度=0.0"),
+            ("拡大速度", -1e100, "出力頻度=2000.0\n出力速度=0.0"),
+        ],
+    )
+    def test_a_number_drawn_as_the_default_is_counted_so(
+        self, name: str, value: float, rest: str
+    ) -> None:
+        """描く側が既定へ戻す数を生のまま数えると、切られた粒があるのに記録が出ない"""
+        body = f"パーティクル出力\n{name}={value:.0f}\n{rest}"
+        _, report = _map("図形\nサイズ=40", body, frames="0,599")
+        assert any("同時に居る粒の数" in line for line in report.missing)
+
+    def test_a_rate_drawn_as_the_default_is_not_counted(self) -> None:
+        """1e30 を越える頻度は既定の 20 個で描く 生の値で数えると、消えていない粒が記録に出る"""
+        body = f"パーティクル出力\n出力頻度={1e100:.0f}\n出力速度=0.0"
+        _, report = _map("図形\nサイズ=40", body, frames="0,599")
+        assert not any("同時に居る粒の数" in line for line in report.missing)
 
     @pytest.mark.parametrize("push", ["0.0", "0.000000000000000001", "0.001"])
     def test_a_tiny_acceleration_is_not_an_instant_exit(self, push: str) -> None:

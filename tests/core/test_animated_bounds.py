@@ -134,6 +134,63 @@ def test_the_values_between_frames_are_inside_too() -> None:
     assert outside > 10
 
 
+def test_a_sum_with_the_time_is_bounded_together() -> None:
+    """粒の消える時刻（生まれた時刻 + 寿命）の幅が実際の値を外すと、生きている粒が消える
+    値と時刻の幅を別々に足しただけの広さだと、同時に消える粒を 1 つずつ調べることになる"""
+    chooser = random.Random(675)
+    shapes = [*sorted(CURVES), "", "bezier", "wild bezier", "held", "straight"]
+    for _ in range(600):
+        shape = chooser.choice(shapes)
+        interpolation = chooser.choice(
+            (Interpolation.EASE_IN, Interpolation.EASE_OUT, Interpolation.EASE_IN_OUT)
+        )
+        points = None
+        if shape in ("bezier", "wild bezier"):
+            interpolation = Interpolation.BEZIER
+            reach = (0.0, 1.0) if shape == "bezier" else (-1.5, 2.5)
+            points = (
+                chooser.uniform(*reach),
+                chooser.uniform(-1.5, 2.5),
+                chooser.uniform(*reach),
+                chooser.uniform(-1.5, 2.5),
+            )
+        elif shape in ("held", "straight"):
+            interpolation = Interpolation.HOLD if shape == "held" else Interpolation.LINEAR
+        curve = shape if shape in CURVES else ""
+        frames = sorted(chooser.sample(range(300), chooser.randint(0, 4)))
+        value = AnimatedValue(
+            5.0,
+            tuple(
+                Keyframe(f, chooser.uniform(-9, 9), interpolation, points, curve) for f in frames
+            ),
+        )
+        start = chooser.uniform(-20.0, 280.0)
+        end = start + chooser.uniform(0.0, 90.0)
+        drift = chooser.choice((-0.2, 0.01, 1.0))
+        low, high = value.bounds(start, end, between=True, drift=drift)
+        times = [start + (end - start) * step / 200.0 for step in range(201)]
+        sums = [value.at(min(f, end)) + drift * min(f, end) for f in times]
+        assert low <= min(sums) + 1e-9, (shape, interpolation, points)
+        assert high >= max(sums) - 1e-9, (shape, interpolation, points)
+    # 値が 1 フレームに 1 ずつ減るので、和はどこも同じ
+    for shape_of_line in (
+        Keyframe(0, 100.0),
+        Keyframe(0, 100.0, Interpolation.BEZIER, (1 / 3, 1 / 3, 2 / 3, 2 / 3)),
+        Keyframe(0, 100.0, Interpolation.EASE_IN, curve="linear"),
+    ):
+        value = AnimatedValue(keyframes=(shape_of_line, Keyframe(100, 0.0)))
+        low, high = value.bounds(3.5, 97.25, between=True, drift=1.0)
+        assert low == pytest.approx(100.0, abs=1e-3)
+        assert high == pytest.approx(100.0, abs=1e-3)
+
+
+def test_a_key_beyond_the_floats_does_not_stop_the_sum() -> None:
+    """保存した作品は float に収まらない時刻のキーを持てる 例外が出ると、その作品を描けない"""
+    value = AnimatedValue(keyframes=(Keyframe(-(10**400), 5.0), Keyframe(10**400, 1.0)))
+    low, high = value.bounds(2.5, 7.5, between=True, drift=1.0)
+    assert low <= value.at(2.5) + 2.5 < value.at(7.5) + 7.5 <= high
+
+
 def test_the_work_does_not_grow_with_the_clip() -> None:
     """名前の付いた曲線やベジェは式で囲むので、区間の長さによらず at() を読まない"""
     value = AnimatedValue(

@@ -24,9 +24,17 @@ from sashimono.core.model import AnimatedValue, ParamValue
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, QuadMoment, Quads, registry
 from sashimono.effects.edges import CAMERA_DISTANCE
-from sashimono.effects.spec import CheckSpec, TrackSpec
+from sashimono.effects.spec import GPU_FLOAT_LIMIT, CheckSpec, TrackSpec
 
-__all__ = ["MAX_DRAWN", "PARTICLE_OUTPUT", "particle_table", "register_particle_output"]
+__all__ = [
+    "MAX_DRAWN",
+    "PARTICLE_OUTPUT",
+    "drawn_at_head",
+    "drawn_range",
+    "highest_rate",
+    "particle_table",
+    "register_particle_output",
+]
 
 PARTICLE_OUTPUT = "particle_output"
 
@@ -38,10 +46,23 @@ MAX_DRAWN = 4096
 #: 上限が無いと、数分のクリップの終わりで 1 枚の計算だけで秒の単位になる
 _MAX_ALIVE = 65536
 
-#: 1 秒に放つ粒の数の上限 粒の番号を 64 ビットの整数で持つので、桁外れの頻度では番号が
-#: 収まらずに例外が出て、1 枚も描けない 1 日を越える長さでも、番号を float で正確に
-#: 数えられる（2 の 53 乗を越えない）所に置く
+#: 1 秒に放つ粒の数の上限 これより多いと、時刻の端数の幅の中だけで何万粒にもなる
 _MAX_RATE = 1e10
+
+#: 粒の番号の上限 番号は 64 ビットの整数で持ち、時刻を出す時は float へ直すので、float で
+#: 正確に数えられる所に置く 越えると、同じ時刻の粒が並ぶか、整数に収まらずに 1 枚も描けない
+_MAX_INDEX = 2**53
+
+#: 生まれた時の値がこの大きさに届いたら、壊れた数と見て既定へ戻す
+_SOUND = 1e9
+
+#: 生まれた時の値ではなく、1 枚に 1 つの値で使う項目
+_SHARED = frozenset({"rate", "stop_before", "seed"})
+
+#: 1 枚で 1 つずつ寿命を見る粒の上限 ふつうは寿命の跳ぶ所や尽きる境目の数千で済む 式で幅を
+#: 囲めない曲線（ベジェの制御点の x が 0..1 の外）では、とうに消えた粒を先頭まで調べることに
+#: なり、手間が作品の長さに比例する 越えたらそれより古い粒は描かない
+_MAX_EXAMINED = 1 << 18
 
 #: 生まれた時の値を覚える 1 区間の粒の数 大きいほど、飛んだ先で要らない粒まで引く
 _BLOCK = 1024
@@ -166,6 +187,56 @@ def _scattered(value: AnimatedValue, length: int, offset: float, seed: int) -> _
     return _Lane(value, lambda index: _random(index, 1, seed) * span + offset)
 
 
+def highest_rate(duration: float, fps: float) -> float:
+    """長さ ``duration`` フレームのクリップで、1 秒に放つ粒の数の上限
+
+    頻度だけで止めると、とても長いクリップの後ろで番号が :data:`_MAX_INDEX` を越える
+    今の時刻ではなくクリップの長さで決める 時刻で決めると、粒の間隔がフレームごとに変わる
+    """
+    # 番号の区間（:data:`_BLOCK`）の終わりまで引くので、その分を空ける
+    return min(_MAX_RATE, (_MAX_INDEX - 2 * _BLOCK) * fps / max(duration, 1))
+
+
+def drawn_at_head(name: str, value: AnimatedValue) -> float:
+    """動かさずに使う項目（``stop_before`` と ``seed``）の、描く時に使う値 クリップの頭で読む"""
+    return _SPECS[name].scaled_at(value, 0, 1.0)
+
+
+def drawn_range(
+    name: str, value: AnimatedValue, start: float | None = None, end: float | None = None
+) -> tuple[float, float]:
+    """動く項目の、描く時に使う値の幅 ``start`` を省くとキーの全部で見る
+
+    描く側は壊れた数を既定へ戻す 読み込みの見積もりが生の値で数えると、既定で描いた粒が上限を
+    越えて切られても記録が出ない 描く側もここで見て、読み方の違いを作らない
+    """
+    default = _SPECS[name].default
+    # 粒ごとに読まない項目は :meth:`TrackSpec.scaled_at` が、ほかは :meth:`_Births._tidy` が
+    # 既定へ戻す 上限が違い、上限ちょうどは前の方だけが壊れた数に入らない
+    shared = name in _SHARED
+    limit = GPU_FLOAT_LIMIT if shared else _SOUND
+    if not value.is_animated:
+        level = value.static
+        fine = abs(level) <= limit if shared else abs(level) < limit
+        return (level, level) if fine else (default, default)
+    keys = value.keyframes
+    # 粒はフレームの間にも生まれる 整数のフレームの幅で見ると、その間の山で寿命が延びた粒を、
+    # 生きているのに飛ばす
+    low, high = value.bounds(
+        keys[0].frame if start is None else start,
+        keys[-1].frame if end is None else end,
+        between=True,
+    )
+    if -limit < low and high < limit:
+        return low, high
+    # 幅は丸めの分だけ外れうるので、全部が既定になると言うのは、はっきり越えた時だけ
+    if low > limit * (1.0 + 1e-9) or high < -limit * (1.0 + 1e-9):
+        return default, default
+    if math.isnan(low) or math.isnan(high):
+        return -limit, limit
+    return min(max(low, -limit), default), max(min(high, limit), default)
+
+
 def _born_frame(index: Any, fps: float, per_second: float) -> Any:
     """``index`` 番目の粒が生まれるフレーム（端数も持つ） 時刻を求める所はどこもこれを使う
 
@@ -186,7 +257,10 @@ class _Births:
         rate = params["rate"]
         assert isinstance(rate, AnimatedValue)
         spec = _SPECS["rate"]
-        self._per_second = min(max(spec.scaled_at(rate, moment.frame, 1.0), 0.0), _MAX_RATE)
+        self._per_second = min(
+            max(spec.scaled_at(rate, moment.frame, 1.0), 0.0),
+            highest_rate(max(moment.duration, moment.frame + 1), self._fps),
+        )
         self.seed = round(self.now("seed"))
         self._steady = not rate.is_animated
         self._place(np.zeros(0, dtype=np.int64))
@@ -214,27 +288,28 @@ class _Births:
     def _alive(self, newest: int) -> np.ndarray:
         """寿命の残る粒の番号 新しい順に :data:`_MAX_ALIVE` 個まで
 
-        番号の幅ごとに、寿命が一番長くても終わっている所を丸ごと飛ばす 1 粒ずつ見ると、長い
-        クリップの後ろでは、とうに消えた粒を数えるだけで秒の単位になる 先に新しい粒の番号で
-        切ると、寿命の短い粒が後から続く時に、まだ残る古い粒が消える
+        番号の幅ごとに消える時刻（生まれた時刻 + 寿命）の幅を出し、全部が消えた所を丸ごと
+        飛ばす 1 粒ずつ見ると、長いクリップの後ろでは、とうに消えた粒を数えるだけで秒の単位に
+        なる 生まれた時刻と寿命の幅を別々に出して足すと、寿命が時刻と逆に減って全部が同時に
+        消える粒で、いつまでも決まらない 先に新しい粒の番号で切ると、寿命の短い粒が後から
+        続く時に、まだ残る古い粒が消える
         """
         life = self._params["lifetime"]
         assert isinstance(life, AnimatedValue)
         found: list[np.ndarray] = []
-        room = _MAX_ALIVE
+        room, unseen = _MAX_ALIVE, _MAX_EXAMINED
+        # 下で 1 粒ずつ見る時の端数の幅（1e-6）と時刻の丸めより広く取る
+        margin = 1e-5 + self._now * 1e-14
         waiting = [(0, newest)] if newest >= 0 else []
-        while waiting and room > 0:
+        while waiting and room > 0 and unseen > 0:
             low, high = waiting.pop()
             first, last = (_born_frame(n, self._fps, self._per_second) for n in (low, high))
-            # 粒はフレームの間にも生まれる 整数のフレームの幅で見ると、その間の山で寿命が
-            # 延びた粒を、生きているのに飛ばす
-            shortest, longest = life.bounds(math.floor(first), math.ceil(last), between=True)
-            youngest = self._now - high / self._per_second
-            # 0 以下は消えない 終わりの端数の幅は、下で 1 粒ずつ見るときより広く取る
-            if shortest > 0.0 and youngest > longest + 1e-3:
+            shortest, longest = drawn_range("lifetime", life, first, last)
+            soonest, latest = life.bounds(first, last, between=True, drift=1.0 / self._fps)
+            # 寿命 0 以下は消えない 混ざる幅は飛ばさずに分ける
+            if shortest > 0.0 and latest < self._now - margin:
                 continue
-            oldest = self._now - low / self._per_second
-            if longest <= 0.0 or oldest <= shortest - 1e-3:
+            if longest <= 0.0 or (shortest > 0.0 and soonest > self._now + margin):
                 # 幅の中の全部が残っている 1 粒ずつ見なくてよい
                 kept = np.arange(high, max(low, high - room + 1) - 1, -1, dtype=np.int64)
                 room -= len(kept)
@@ -245,6 +320,7 @@ class _Births:
                 waiting += [(low, middle), (middle + 1, high)]
                 continue
             self._place(np.arange(high, low - 1, -1, dtype=np.int64))
+            unseen -= len(self.index)
             lives = self.at_birth("lifetime")
             kept = self.index[(lives <= 0.0) | (self.age <= lives + 1e-6)][:room]
             room -= len(kept)
@@ -255,12 +331,12 @@ class _Births:
         """動かさずに使う項目の、クリップの頭の値"""
         value = self._params[name]
         assert isinstance(value, AnimatedValue)
-        return _SPECS[name].scaled_at(value, 0, 1.0)
+        return drawn_at_head(name, value)
 
     def _tidy(self, name: str, numbers: np.ndarray) -> np.ndarray:
         # 壊れた数は既定へ戻す 1 粒の NaN が四角の頂点へ渡ると、画面のどこへ描かれるか決まらない
         spec = _SPECS[name]
-        fine = np.isfinite(numbers) & (np.abs(numbers) < 1e9)
+        fine = np.isfinite(numbers) & (np.abs(numbers) < _SOUND)
         return np.where(fine, numbers, spec.default)
 
     def at_birth(self, name: str, *, offset: float = 0.0, scattered: bool = False) -> np.ndarray:
