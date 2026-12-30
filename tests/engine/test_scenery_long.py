@@ -227,8 +227,8 @@ def test_rays_turn_evenly_for_hours(gl_context: OffscreenGLContext) -> None:
         ray_strength=1.0,
         streak_count=0.0,
     )
-    y, x = np.mgrid[0:HEIGHT, 0:WIDTH]
-    x, y = x - WIDTH / 2 + 0.5, HEIGHT / 2 - 0.5 - y
+    rows, columns = np.mgrid[0:HEIGHT, 0:WIDTH]
+    x, y = columns - WIDTH / 2 + 0.5, HEIGHT / 2 - 0.5 - rows
     ring = np.abs(np.hypot(x, y) - 60.0) < 20.0
 
     def steps(start: int) -> np.ndarray:
