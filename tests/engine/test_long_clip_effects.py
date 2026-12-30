@@ -1,0 +1,564 @@
+"""長いクリップの後ろでも止まらないエフェクト（#676）
+
+時刻に比例する量を単精度のまま乱数の元や位相に使うと、値の種類が減って、どのフレームも同じ
+絵で止まる 既定の設定で、ノイズは 90 秒、グリッチは 15 分、ランダム移動は 90 分で止まっていた
+10 時間を上限に見る（60fps で 2160000 フレーム）
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import re
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import replace
+from functools import partial
+
+import numpy as np
+import pytest
+
+from sashimono.core.model import (
+    AnimatedValue,
+    Clip,
+    Effect,
+    GeneratedSource,
+    ParamValue,
+    Project,
+    ProjectSettings,
+    Track,
+    TrackKind,
+)
+from sashimono.core.timebase import FrameRate
+from sashimono.effects import registry
+from sashimono.effects.definition import ClockMoment
+from sashimono.effects.long_clip import SPLIT_AFTER, TICK_LIMIT, whole
+from sashimono.effects.spec import SelectSpec, TrackSpec
+from sashimono.engine.gpu import GLContextError, OffscreenGLContext
+from sashimono.engine.render import FrameRenderer
+
+WIDTH, HEIGHT, FPS = 320, 180, 60
+SETTINGS = ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(FPS))
+HOUR = 3600 * FPS
+#: 10 分・1 時間・10 時間
+TIMES = (10 * 60 * FPS, HOUR, 10 * HOUR)
+#: 1 か所で続けて描く数
+RUN = 12
+
+Values = dict[str, int | float | str | bool]
+
+
+@pytest.fixture(scope="module")
+def gl_context() -> Iterator[OffscreenGLContext]:
+    try:
+        context = OffscreenGLContext()
+    except GLContextError as exc:
+        pytest.skip(f"OpenGL コンテキストを作れない: {exc}")
+    yield context
+    context.release()
+
+
+def _effect(kind: str, values: Values) -> Effect:
+    effect = registry.require(kind).create()
+    params: dict[str, ParamValue] = dict(effect.params)
+    for name, value in values.items():
+        moves = isinstance(params[name], AnimatedValue)
+        if moves or isinstance(value, float):
+            params[name] = AnimatedValue(float(value))
+        else:
+            params[name] = value
+    return replace(effect, params=params)
+
+
+def _render(
+    kind: str,
+    values: Values,
+    context: OffscreenGLContext,
+    frames: Sequence[int],
+    *,
+    duration: int = 11 * HOUR,
+) -> list[np.ndarray]:
+    """斜めのグラデーションの板に掛けた絵 一色の板では、ずれても変わらない所が多い"""
+    box: dict[str, ParamValue] = {
+        "shape": "rect",
+        "color": (1.0, 1.0, 1.0, 1.0),
+        "width": AnimatedValue(160.0),
+        "height": AnimatedValue(90.0),
+    }
+    paint = _effect("brush_fill", {"pattern": "linear", "angle": 30.0, "size": 180.0})
+    clip = Clip(
+        timeline_start=0,
+        duration=duration,
+        source=GeneratedSource(kind="shape", params=box),
+        effects=(paint, _effect(kind, values)),
+    )
+    project = Project.create(SETTINGS)
+    track = Track(TrackKind.VIDEO, "V1", (clip,))
+    project = replace(project, timeline=replace(project.timeline, tracks=(track,)))
+    renderer = FrameRenderer(project, context=context)
+    try:
+        return [renderer.render(frame)[..., :3].astype(np.float64) for frame in frames]
+    finally:
+        renderer.close()
+
+
+def _clock(
+    kind: str, frame: int, values: Values, *, pixel_scale: float = 1.0
+) -> dict[str, list[tuple[float, ...]]]:
+    """``frame`` でシェーダへ渡す、CPU で出した数"""
+    definition = registry.require(kind)
+    assert definition.clock is not None
+    params = _effect(kind, values).params
+    numbers: dict[str, float] = {}
+    for spec in definition.parameters:
+        if isinstance(spec, TrackSpec):
+            numbers[spec.name] = spec.scaled_at(spec.coerce(params[spec.name]), frame, pixel_scale)
+        elif isinstance(spec, SelectSpec):
+            numbers[spec.name] = float(spec.index_of(spec.coerce(params[spec.name])))
+    moment = ClockMoment(frame, frame / FPS, float(WIDTH), float(HEIGHT), pixel_scale, float(FPS))
+    return {name: list(rows) for name, rows in definition.clock(numbers, moment).items()}
+
+
+def _number(parts: Sequence[float]) -> int:
+    return int(parts[0]) * 65536 + int(parts[1])
+
+
+def _switch(happened: Callable[[int], bool], until: int = 11 * HOUR) -> int:
+    """``happened`` が初めて成り立つフレーム その 1 つ前では成り立たない事も確かめる
+
+    成り立たない所を返すと、式が移る所で絵が跳んでいても、何も起きない所を比べて通る
+    """
+    low, high = 0, until
+    assert not happened(low)
+    assert happened(high)
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (low, middle) if happened(middle) else (middle, high)
+    assert happened(high)
+    assert not happened(high - 1)
+    return high
+
+
+def _picked_far(kind: str, values: Values, column: str, frame: int) -> bool:
+    """別の乱数で引くか"""
+    return _clock(kind, frame, values)[column][0][2] > 0.5
+
+
+def _moves(pictures: list[np.ndarray]) -> list[float]:
+    return [float(np.abs(b - a).mean()) for a, b in itertools.pairwise(pictures)]
+
+
+#: 選び直す乱数のエフェクト（設定、番号の名前、選び直すまでのフレーム）
+_PICKED: dict[str, tuple[str, Values, str, int]] = {
+    "move": ("random_move", {"range_x": 40.0, "range_y": 30.0}, "random_column", 1),
+    "interval": (
+        "random_move",
+        {"range_x": 40.0, "range_y": 30.0, "interval": 0.05},
+        "random_column",
+        3,
+    ),
+    "shake": ("random_move", {"range_x": 40.0, "manner": "aviutl"}, "random_column", 1),
+    "tremble": (
+        "random_move",
+        {"range_x": 40.0, "range_y": 30.0, "manner": "aviutl_tremble", "period": 0.0},
+        "random_column",
+        1,
+    ),
+    "zoom": ("random_zoom", {"zoom": 200.0}, "random_column", 1),
+    "rotate": ("random_rotate", {"angle_z": 60.0}, "random_column", 1),
+    "grain": ("noise", {"strength": 60.0}, "grain_column", 1),
+    "colours": ("noise", {"strength": 60.0, "monochrome": False}, "grain_column", 1),
+    "glitch": ("stripe_glitch", {"rate": 60.0}, "glitch_column", 1),
+}
+
+
+@pytest.mark.parametrize("name", _PICKED)
+def test_random_effects_keep_changing(gl_context: OffscreenGLContext, name: str) -> None:
+    """乱数の元が大きくなると値の種類が減り、長いクリップの後ろで揺れや粒が止まる
+
+    前からの式から別の乱数へ移る所でも、止まったり、同じ並びを繰り返したりしない
+    """
+    kind, values, column, every = _PICKED[name]
+    switch = _switch(partial(_picked_far, kind, values, column))
+
+    def run(start: int) -> list[np.ndarray]:
+        return _render(kind, values, gl_context, [start + every * n for n in range(RUN)])
+
+    head = run(0)
+    usual = np.mean(_moves(head))
+    assert usual > 0.0
+    runs = [run(start) for start in (switch - every * RUN // 2, *TIMES)]
+    for pictures in runs:
+        # 前からの式の側は、単精度の丸めで 1 枚だけ前と同じ番号になる事がある
+        assert len({picture.tobytes() for picture in pictures}) >= RUN - 1
+        # 選び直す量は毎回違うので、12 枚の平均でも 2 倍ほどは散らばる
+        assert usual / 2.5 < np.mean(_moves(pictures)) < usual * 2.5
+    for first, second in itertools.combinations([head, *runs], 2):
+        assert not any(np.array_equal(a, b) for a, b in zip(first, second, strict=True))
+
+
+def test_the_picked_values_spread_evenly_after_hours(gl_context: OffscreenGLContext) -> None:
+    """値の種類が残っていても、片側へ寄ると絵がずれたまま揺れる 位置の平均と散らばりを頭と比べる"""
+    values: Values = {"range_x": 60.0, "range_y": 0.0}
+    columns = np.arange(WIDTH)
+
+    def places(start: int) -> np.ndarray:
+        found = []
+        for picture in _render("random_move", values, gl_context, range(start, start + 60)):
+            shown = (picture.sum(axis=2) > 0.0).sum(axis=0)
+            found.append((shown * columns).sum() / shown.sum())
+        return np.array(found)
+
+    for start in (0, 10 * HOUR):
+        found = places(start)
+        assert abs(found.mean() - WIDTH / 2) < 15.0, start
+        assert 25.0 < found.std() < 45.0, start
+        assert len(np.unique(found.round(1))) > 50, start
+
+
+def test_the_smooth_tremble_joins_where_the_random_changes(gl_context: OffscreenGLContext) -> None:
+    """間隔ごとに選んだ点を結ぶ動きは、別の乱数へ移る所でもつながる
+
+    両端の点を時刻で一斉に移すと、間隔の途中で絵が跳ぶ
+    """
+    period = 20
+    values: Values = {"range_x": 40.0, "manner": "aviutl_tremble", "period": float(period)}
+    # 先の点だけが先に移り、1 つ後の間隔で両方が移る
+    ahead = _switch(lambda frame: _clock("random_move", frame, values)["random_next"][0][2] > 0.5)
+    both = _switch(lambda frame: _clock("random_move", frame, values)["random_column"][0][2] > 0.5)
+    assert both == ahead + period
+    # 1 フレームのずれは、幅 80 を 20 フレームで行く余弦の一番速い所で 6.3 画素
+    columns = np.arange(WIDTH)
+    for start in (ahead, both, 10 * HOUR):
+        shown = [
+            (picture.sum(axis=2) > 0.0).sum(axis=0)
+            for picture in _render(
+                "random_move", values, gl_context, range(start - period, start + period)
+            )
+        ]
+        places = np.array([(line * columns).sum() / line.sum() for line in shown])
+        assert np.abs(np.diff(places)).max() < 7.5, start
+        assert np.ptp(places) > 1.0, start
+
+
+#: 周期のある動き（設定、同じ絵に戻るフレームの数）
+_REPEATED: dict[str, tuple[str, Values, int]] = {
+    "move": ("repeat_move", {"move_x": 60.0, "interval": 0.7}, 42),
+    "rotate": ("repeat_rotate", {"angle_z": 60.0, "interval": 0.7}, 42),
+    "zoom": ("repeat_zoom", {"zoom": 160.0, "interval": 0.7}, 42),
+    "opacity": ("repeat_opacity", {"opacity": 0.0, "interval": 0.7}, 42),
+    "blink": (
+        "repeat_opacity",
+        {"manner": "aviutl", "rate": 7.0, "rise": 30.0, "fall": 30.0},
+        60,
+    ),
+    "wave": ("wave", {"period": 0.7}, 42),
+    "ripple": ("ripple", {"period": 0.7, "amplitude": 8.0}, 42),
+    "jump": (
+        "jump",
+        {"height": 40.0, "stretch": 20.0, "distortion": 20.0, "period": 0.4, "interval": 0.3},
+        42,
+    ),
+    "shake": ("random_move", {"range_x": 40.0, "manner": "aviutl", "random_strength": False}, 14),
+}
+
+
+@pytest.mark.parametrize("name", _REPEATED)
+def test_periodic_effects_keep_their_phase(gl_context: OffscreenGLContext, name: str) -> None:
+    """位相の桁が落ちると、何フレームも同じ所に留まってから飛ぶ
+
+    周期のちょうど何倍か後の絵は、頭の絵と同じになる
+    """
+    kind, values, period = _REPEATED[name]
+    if name == "shake":
+        values = {**values, "period": 7.0}
+    # 頭の 1 周だけは点滅の周期の数え方が違うので、2 周目から比べる
+    frames = [period + n for n in range(1, period, 4)]
+    first = _render(kind, values, gl_context, frames)
+    assert len({picture.tobytes() for picture in first}) >= 4
+    for time in TIMES:
+        later = time // period * period
+        after = _render(kind, values, gl_context, [later + frame for frame in frames])
+        for frame, a, b in zip(frames, first, after, strict=True):
+            assert np.abs(a - b).max() <= 2.0, (time, frame)
+
+
+#: 退場 どれも終わりの 1 秒で動く
+_LEAVING: dict[str, tuple[str, Values]] = {
+    kind: (kind, {})
+    for kind in (
+        "inout_move",
+        "inout_zoom",
+        "inout_getup",
+        "inout_fade",
+        "inout_rotate",
+        "inout_skew",
+        "inout_offset",
+        "inout_blur",
+        "inout_wipe",
+        "inout_fall",
+        "inout_blink",
+    )
+}
+_LEAVING["getup_aviutl"] = ("inout_getup", {"manner": "aviutl", "force": 2.0})
+
+
+@pytest.mark.parametrize("name", _LEAVING)
+def test_leaving_is_the_same_in_a_long_clip(gl_context: OffscreenGLContext, name: str) -> None:
+    """終わりまでの残りを単精度で引くと 1/256 秒刻みになり、10 時間の終わりで動きが揺れる"""
+    kind, values = _LEAVING[name]
+    values = {**values, "effect_in": False, "effect_out": True, "effect_time": 1.0}
+    ends = range(1, 61, 5)
+    pictures = [
+        _render(kind, values, gl_context, [duration - n for n in ends], duration=duration)
+        for duration in (10 * FPS, 10 * HOUR + 7)
+    ]
+    assert len({picture.tobytes() for picture in pictures[0]}) >= 2
+    for left, short, long in zip(ends, *pictures, strict=True):
+        assert np.abs(short - long).max() <= 1.0, left
+
+
+def test_the_scattered_exit_still_draws_after_hours(gl_context: OffscreenGLContext) -> None:
+    """乱数が 1 種類に潰れると、AviUtl2 と同じ何処からともなく登場の退場は、絵が 1 枚も出ない"""
+    values: Values = {
+        "manner": "aviutl",
+        "effect_in": False,
+        "effect_out": True,
+        "effect_time": 1.0,
+        "spread": 0.5,
+    }
+    duration = 10 * HOUR
+    assert _clock("inout_blur", duration - 40, values)["random_column"][0][2] > 0.5
+    shown = _render(
+        "inout_blur", values, gl_context, range(duration - 40, duration), duration=duration
+    )
+    drawn = [picture for picture in shown if picture.sum() > 0.0]
+    assert 25 <= len(drawn) < 40
+    assert len({picture.tobytes() for picture in drawn}) == len(drawn)
+
+
+#: 奥行きの層の間をつながず、層が替わると模様が丸ごと入れ替わる種類 奥行きは止めて見る
+_STEPPED = {"warp_voronoi", "warp_cellular", "paint_voronoi", "paint_cellular", "paint_block"}
+
+#: 流れるノイズ（掛けるエフェクト、設定） 速いとふつうの動きに紛れて跳びが見えないので、
+#: 1 段目が 1 フレームに 0.03 升ほどの速さにする
+_FLOWING: dict[str, tuple[str, Values]] = {
+    **{
+        f"warp_{noise}": (
+            "noise_displacement",
+            {"noise": noise, "speed_x": 100.0, "speed_z": 30.0, "octaves": 3},
+        )
+        for noise in ("block", "perlin", "voronoi", "cellular")
+    },
+    **{
+        f"paint_{noise}": (
+            "brush_fill",
+            {
+                "pattern": "noise",
+                "noise_kind": noise,
+                "speed_x": 100.0,
+                "speed_z": 0.6,
+                "noise_octaves": 3,
+            },
+        )
+        for noise in ("perlin", "fractal", "voronoi", "cellular", "block")
+    },
+}
+
+
+@pytest.mark.parametrize("name", _FLOWING)
+def test_flowing_noise_goes_on_without_a_jump(gl_context: OffscreenGLContext, name: str) -> None:
+    """流れるノイズは、升目の番号が大きくなって別の乱数へ移る所でもつながり、後ろでも流れる
+
+    乱数を時刻で一斉に移すと、その 1 フレームで模様が入れ替わる 升目ごとに移れば、見えている
+    模様は変わらない
+    """
+    kind, values = _FLOWING[name]
+    if name in _STEPPED:
+        values = {**values, "speed_z": 0.0}
+
+    def cell(frame: int, octave: int) -> tuple[int, float]:
+        clocks = _clock(kind, frame, values)
+        return _number(clocks["cell_base"][octave][:2]), clocks["cell_part"][octave][2]
+
+    def layer(frame: int) -> bool:
+        base = _clock(kind, frame, values)["layer_base"][0]
+        return _number(base[:2]) >= base[3]
+
+    def beyond(octave: int, frame: int) -> bool:
+        number, limit = cell(frame, octave)
+        return number >= limit
+
+    switches = [
+        _switch(lambda frame: _clock(kind, frame, values)["cells_split"][0][0] > 0.5),
+        *(() if name in _STEPPED else (_switch(layer),)),
+        *(_switch(partial(beyond, octave)) for octave in range(3)),
+    ]
+    assert switches[0] == SPLIT_AFTER * FPS
+    head = _render(kind, values, gl_context, range(RUN * 2))
+    usual = max(_moves(head))
+    seen = [head]
+    for start in (*(switch - RUN // 2 for switch in switches), *TIMES):
+        pictures = _render(kind, values, gl_context, range(start, start + RUN))
+        moves = _moves(pictures)
+        assert len({picture.tobytes() for picture in pictures}) == RUN, start
+        # 見えている升目の数と値で、1 枚ごとの動きは散らばる
+        assert max(moves) < usual * 1.8, start
+        assert np.mean(moves) > np.mean(_moves(head)) / 2.0, start
+        seen.append(pictures)
+    for first, second in itertools.combinations(seen, 2):
+        assert not np.array_equal(first[0], second[0])
+
+
+def test_still_noise_never_leaves_the_first_formula() -> None:
+    """流れない模様は、升目がどれだけ細かくても前からの式のまま 移ると、作った作品の絵が変わる"""
+    for kind in ("noise_displacement", "brush_fill"):
+        clocks = _clock(kind, 10 * HOUR, {})
+        assert clocks["cells_split"][0][0] == 0.0
+        assert clocks["layer_base"][0][3] > 2.0**31
+        assert all(part[2] > 2.0**31 for part in clocks["cell_part"])
+
+
+def test_grains_of_the_fine_noise_keep_changing(gl_context: OffscreenGLContext) -> None:
+    """画素ごとにばらばらなノイズは、升目が細かい分だけ早く番号が大きくなり、筋に潰れる"""
+    cases: tuple[tuple[str, Values], ...] = (
+        ("noise_displacement", {"noise": "random", "speed_x": 100.0, "speed_z": 100.0}),
+        ("brush_fill", {"pattern": "noise", "noise_kind": "random", "speed_x": 100.0}),
+    )
+    for kind, plain in cases:
+        usual = np.mean(_moves(_render(kind, plain, gl_context, range(RUN))))
+        for start in TIMES:
+            pictures = _render(kind, plain, gl_context, range(start, start + RUN))
+            assert np.mean(_moves(pictures)) > usual * 0.7, (kind, start)
+            inside = pictures[0][50:130, 90:230]
+            for lines in (inside, inside.swapaxes(0, 1)):
+                assert not (lines[1:] == lines[:-1]).all(axis=(1, 2)).any(), (kind, start)
+
+
+def test_particles_fly_evenly_for_hours(gl_context: OffscreenGLContext) -> None:
+    """粒の番号と秒の桁が落ちると、同じ向きにしか飛ばなくなり、動きも震える"""
+    values: Values = {
+        "rate": 200.0,
+        "lifetime": 0.5,
+        "size": 6.0,
+        "speed": 160.0,
+        "spread": 360.0,
+        "turbulence": 4.0,
+    }
+    split = _switch(lambda frame: _clock("particles", frame, values)["newest_particle"][0][3] > 0.5)
+    assert split == SPLIT_AFTER * FPS
+
+    def newest(frame: int) -> int:
+        return _number(_clock("particles", frame, values)["newest_particle"][0][:2])
+
+    # 前からの式で引く最後の粒と、別の乱数で引く最初の粒の間
+    other = _switch(lambda frame: newest(frame) >= 65536)
+    head = _render("particles", values, gl_context, range(60, 60 + RUN))
+    usual, light = np.mean(_moves(head)), np.mean(head)
+    for start in (split - RUN // 2, other - RUN // 2, other + 30, *TIMES):
+        pictures = _render("particles", values, gl_context, range(start, start + RUN))
+        moves = _moves(pictures)
+        assert max(moves) < usual * 1.4, start
+        assert min(moves) > usual * 0.6, start
+        assert light * 0.8 < np.mean(pictures) < light * 1.25, start
+        # 向きが揃うと、片側の 4 分の 1 が空く
+        lit = np.mean(pictures, axis=0).sum(axis=2)
+        middle_y, middle_x = HEIGHT // 2, WIDTH // 2
+        quarters = [
+            lit[rows, columns].sum()
+            for rows in (slice(None, middle_y), slice(middle_y, None))
+            for columns in (slice(None, middle_x), slice(middle_x, None))
+        ]
+        assert min(quarters) > sum(quarters) * 0.12, start
+
+
+@pytest.mark.parametrize(
+    ("kind", "values"),
+    [
+        ("random_move", {"interval": 0.05}),
+        ("noise", {}),
+        ("stripe_glitch", {}),
+        ("particles", {}),
+        ("noise_displacement", {"speed_x": 600.0, "offset_x": 30.0, "speed_z": 100.0}),
+        ("brush_fill", {"pattern": "noise", "speed_x": 600.0, "speed_z": 3.0}),
+    ],
+)
+def test_the_quality_does_not_change_the_numbers(kind: str, values: Values) -> None:
+    """画質を落としたプレビューと書き出しで、選ぶ乱数と移る所が違うと、別の絵になる"""
+    for frame in (0, 119, 120, 3599, 3600, 7200, TICK_LIMIT, HOUR, 10 * HOUR):
+        full, half = (_clock(kind, frame, values, pixel_scale=scale) for scale in (1.0, 0.5))
+        assert full.keys() == half.keys()
+        for name, rows in full.items():
+            for a, b in zip(rows, half[name], strict=True):
+                assert a == pytest.approx(b, abs=1e-6), (frame, name)
+
+
+def test_the_order_of_drawing_does_not_change_the_picture(gl_context: OffscreenGLContext) -> None:
+    """飛ばして描いた絵が続けて描いた絵と違うと、止めた画面と書き出しが合わない"""
+    for name in ("move", "grain", "glitch"):
+        kind, values, column, every = _PICKED[name]
+        assert every == 1
+        switch = _switch(partial(_picked_far, kind, values, column))
+        frames = [switch - 2, switch - 1, switch, switch + 1]
+        going = _render(kind, values, gl_context, frames)
+        jumping = _render(kind, values, gl_context, frames[::-1])[::-1]
+        for a, b in zip(going, jumping, strict=True):
+            assert np.array_equal(a, b)
+
+
+def test_whole_numbers_survive_the_split() -> None:
+    """32 ビットに分けた番号が戻らないと、升目が 1 つずれた所で模様が入れ替わる"""
+    for number in (0, 1, -1, 65535, 65536, -65536, -65537, 2**31 - 1, -(2**31)):
+        assert _number(whole(number)) == number
+    # 収まらない番号は一周する 例外を出すと 1 枚も描けない
+    assert _number(whole(2.0**40 + 5.0)) == 5
+    assert math.isfinite(whole(1e300)[0])
+
+
+#: 時刻をシェーダの単精度のまま使ってよい行と、その理由
+_ALLOWED: tuple[tuple[str, str], ...] = (
+    (r"^uniform float u_\w+;", "宣言"),
+    (r"effect_in && u_time < span", "登場は頭だけ"),
+    (r"ease\(\(?u_time( - wait_\))? / span|aviutl2_tilt\(u_time / span\)", "登場は頭だけ"),
+    (r"1\.0 - u_time / span", "登場は頭だけ"),
+    (r"hidden = max\(hidden, 1\.0 - ease\(\(u_time - wait_\) / span", "登場は頭だけ"),
+    (r"return interval > 0\.0 \? floor\(u_time / interval\)", "回数の少ないうちだけ使う"),
+    (r"float tick = floor\(u_time \* max\(rate, 0\.0\)\);", "回数の少ないうちだけ使う"),
+    (r"float k = floor\(u_frame / (n \+ 1e-4|period)\);", "回数の少ないうちだけ使う"),
+    (r"u_frame / period - k;", "回数の少ないうちだけ使う"),
+    (r"tremble_pick\(floor\(u_frame \+ 0\.5\)", "回数の少ないうちだけ使う"),
+    (r"hash\(vec2\(floor\(u_frame( \+ 0\.5)?\) \* 0\.(731|618)", "回数の少ないうちだけ使う"),
+    (r"if \(u_frame < 4096\.0\)", "回数の少ないうちだけ使う"),
+    (r"p \+= u_frame \* 13\.0;", "回数の少ないうちだけ使う"),
+    (r"float now = u_time \+ max\(preroll, 0\.0\);", "頭の 1 分だけ使う"),
+    (r"vec2\(speed_x, speed_y\) \* u_time", "頭の 1 分だけ使う"),
+    (r"noise_z \+ speed_z \* u_time|offset_z \+ speed_z \* u_time", "頭の 1 分だけ使う"),
+    (r"mod\(floor\(u_frame\), 262144\.0\)", "フレームは 77 時間まで正確な整数"),
+    (r"mod\(floor\(u_frame / step_\), 2\.0\)", "フレームは 77 時間まで正確な整数"),
+    (r"float when = effect_in \? u_frame", "フレームは 77 時間まで正確な整数"),
+    (r"max\(u_time - start, 0\.0\)", "散り終えた後は何も描かない 始まる頃のずれは 0.33/255"),
+    (r"time / max\(u_duration, 1e-4\)", "進みは 0〜1 1080p の 10 時間で 0.06 画素"),
+    (r"reel_progress\(u_time", "進みは 0〜1 1080p の 10 時間で 0.06 画素"),
+)
+
+
+def test_shaders_do_not_grow_with_the_raw_time() -> None:
+    """時刻を直に使う行を足すと、頭の数秒では気付けないまま、長いクリップの後ろで止まる
+
+    足す時は ``EffectDefinition.clock`` で倍精度の余りにして渡す 直に使ってよい理由があれば
+    ``_ALLOWED`` へ理由と一緒に足す
+    """
+    used: set[str] = set()
+    found: list[str] = []
+    for definition in registry.all():
+        pieces = definition.pieces.vertex_shader if definition.pieces is not None else None
+        for line in ((definition.fragment_shader or "") + (pieces or "")).splitlines():
+            code = line.split("//")[0].strip()
+            if re.search(r"\bu_(time|frame|duration)\b", code) is None:
+                continue
+            rules = [rule for rule, _ in _ALLOWED if re.search(rule, code)]
+            used.update(rules)
+            if not rules:
+                found.append(f"{definition.kind}: {code}")
+    assert not found
+    # 使わなくなった許しを残すと、同じ書き方が戻っても気付けない
+    assert {rule for rule, _ in _ALLOWED} == used

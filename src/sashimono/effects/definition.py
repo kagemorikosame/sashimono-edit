@@ -115,6 +115,10 @@ class ClockMoment:
     #: 絵の大きさ（画面の画素 合成の大きさを画質の倍率で割った物）
     width: float
     height: float
+    #: 合成の画素 1 つぶんの、画面の画素の逆数（シェーダの ``u_pixel_scale``）
+    pixel_scale: float = 1.0
+    #: 1 秒あたりのフレーム数 決まらない所では 0
+    fps: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +133,8 @@ class EffectDefinition:
     ``u_pass``      複数パスのときの通し番号（0 から）
     ``u_time``      クリップ先頭からの経過秒
     ``u_frame``     クリップ先頭からの経過フレーム
+    ``u_remaining`` クリップの終わりまでの秒 退場はこれで測る（``u_duration - u_time`` は長い
+                    クリップで桁が落ち、終わりの動きがフレームごとに止まる）
     ``u_screen``    画面がバッファのどこか（左・下・右・上） 幅 0 なら画面に出ない絵
     ``u_edges``     絵のまっすぐな縁（:attr:`moves_edges` で追った物 幅は ``u_edge_soft``）
 
@@ -250,7 +256,9 @@ class EffectDefinition:
     #:
     #: ``u_time`` は単精度で、10 時間では 1/256 秒刻みになる 掛け算でさらに大きくすると桁が
     #: 落ち、長いクリップの後ろで絵が帯に崩れたり、震えて動いたりする
-    #: 受け取るのは、そのフレームで項目の uniform へ渡す数（:meth:`TrackSpec.scaled_at`）
+    #: 受け取るのは、そのフレームで項目の uniform へ渡す数（:meth:`TrackSpec.scaled_at` と、
+    #: 選択の欄の番号）
+    #: 乱数の番号と流れるノイズの升目は :mod:`sashimono.effects.long_clip` の物を使う
     clock: (
         Callable[[Mapping[str, float], ClockMoment], Mapping[str, Sequence[tuple[float, ...]]]]
         | None

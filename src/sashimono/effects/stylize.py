@@ -9,13 +9,14 @@ YMM4 の配布テンプレートに出てくるものを、同じ効き方にな
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from sashimono.core.i18n import tr_later
 from sashimono.core.model import ParamValue
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
-from sashimono.effects.definition import EffectDefinition, registry
+from sashimono.effects.definition import ClockMoment, EffectDefinition, registry
+from sashimono.effects.long_clip import FAR_RANDOM, Vector, column, tick
 from sashimono.effects.manner import manner_spec
 from sashimono.effects.spec import CheckSpec, ColorSpec, SelectSpec, TrackSpec
 
@@ -217,7 +218,20 @@ void main() {
 }
 """)
 
-_STRIPE_GLITCH = _shader("""
+#: 帯を前からの式で選ぶ回数 元の数へ 回数 x 11.3 を足すので、ほかの乱数より早く種類が減る
+_GLITCH_LIMIT = 1024
+
+
+def _glitch_clock(
+    numbers: Mapping[str, float], moment: ClockMoment
+) -> Mapping[str, Sequence[Vector]]:
+    """帯を選び直す番号"""
+    return {"glitch_column": [column(tick(moment.time * max(numbers["rate"], 0.0)), _GLITCH_LIMIT)]}
+
+
+_STRIPE_GLITCH = _shader(
+    FAR_RANDOM
+    + """
 uniform float count;
 uniform float max_width;
 uniform float max_shift;
@@ -227,6 +241,13 @@ uniform bool hard;
 uniform float width_attenuation;
 uniform float shift_attenuation;
 uniform float repeat;
+uniform vec4 glitch_column;
+
+// round_ 回目に重ねた i 本目の帯の乱数
+float stripe_random(float salt, int round_, int i, float which) {
+    if (glitch_column.z < 0.5) return hash(vec2(salt, which));
+    return far_hash(ivec3(whole_number(glitch_column.xy), round_, i), which);
+}
 
 void main() {
     // 横の帯をいくつか選び、左右へずらす 帯と量は rate 回/秒で選び直す
@@ -242,12 +263,14 @@ void main() {
         float salt = float(i) * 3.7 + tick * 11.3 + float(round_) * 101.9;
         float fade_width = 1.0 / (1.0 + float(i) * width_attenuation / 100.0);
         float fade_shift = 1.0 / (1.0 + float(i) * shift_attenuation / 100.0);
-        float centre = u_object.y + hash(vec2(salt, 1.0)) * height;
-        float half_height = hash(vec2(salt, 2.0)) * height * max_width / 100.0 * 0.5 * fade_width;
+        float centre = u_object.y + stripe_random(salt, round_, i, 1.0) * height;
+        float half_height = stripe_random(salt, round_, i, 2.0) * height * max_width / 100.0 * 0.5
+            * fade_width;
         float inside = hard
             ? step(abs(pixel.y - centre), half_height)
             : 1.0 - smoothstep(half_height * 0.7, half_height, abs(pixel.y - centre));
-        shift += inside * (hash(vec2(salt, 3.0)) * 2.0 - 1.0) * max_shift * fade_shift;
+        shift += inside * (stripe_random(salt, round_, i, 3.0) * 2.0 - 1.0) * max_shift
+            * fade_shift;
     }
     vec2 source = pixel - vec2(shift, 0.0);
     vec4 red = sample_pixel(source + vec2(color_shift, 0.0));
@@ -255,7 +278,8 @@ void main() {
     vec4 blue = sample_pixel(source - vec2(color_shift, 0.0));
     frag_color = vec4(red.r, middle.g, blue.b, max(max(red.a, middle.a), blue.a));
 }
-""")
+"""
+)
 
 _LONG_SHADOW = _shader("""
 uniform float angle;
@@ -1155,6 +1179,7 @@ def register_stylize_effects() -> None:
                 TrackSpec("repeat", tr_later("重ねる回数"), 1, 16, 1, step=1),
             ),
             fragment_shader=_STRIPE_GLITCH,
+            clock=_glitch_clock,
         ),
         EffectDefinition(
             kind="long_shadow",

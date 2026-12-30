@@ -898,7 +898,13 @@ def _selected(blend: str) -> str:
     return blend if blend in BlendMode.ALL else BlendMode.NORMAL
 
 
-def _blend_of(clip: Clip, effects: tuple[Effect, ...], *, staging: str | None = None) -> str:
+def _blend_of(
+    clip: Clip,
+    effects: tuple[Effect, ...],
+    *,
+    staging: str | None = None,
+    draws: Callable[[Effect], bool] = lambda _: True,
+) -> str:
     """クリップを重ねる合成 通常の重ね方で、掛ける効果に 1 を越える色を出す物があれば
     :attr:`BlendMode.OVER_UNIT` に替える（#648）
 
@@ -914,32 +920,36 @@ def _blend_of(clip: Clip, effects: tuple[Effect, ...], *, staging: str | None = 
     残らない）、元が通常以外なら越えた分を見ずに前と同じ通常で置く（後ろの効果が受け取る値を
     前の版から変えない）
 
+    ``draws`` は GPU が実際に掛けられる効果か シェーダを組めずに省く効果まで数えると、絵は
+    変わらないのに、下の絵を写す遅い道を毎フレーム通る（#668 のレビュー）
+
     加算で重ねる光（AviUtl2 と同じ効き方の フレア と レンズフレア）は :attr:`BlendMode.ADD_LIGHT`
     ふつうの加算は「下と色を足して白で切る」後に不透明度で混ぜるので、薄い光が明るい絵の上で
     弱くなる 光かは ``effects`` でなくクリップの中身で見る（:func:`is_light`）
     """
     if staging is not None:
         plain = _is_plain(clip.blend_mode) or _is_plain(staging)
-        if _selected(staging) == BlendMode.NORMAL and not plain and _exceeds_unit(effects):
+        if _selected(staging) == BlendMode.NORMAL and not plain and _exceeds_unit(effects, draws):
             return BlendMode.OVER_UNIT_KEEP
         return BlendMode.NORMAL
     if _is_plain(clip.blend_mode):
         return BlendMode.NORMAL
     blend = _selected(clip.blend_mode)
-    if blend == BlendMode.NORMAL and _exceeds_unit(effects):
+    if blend == BlendMode.NORMAL and _exceeds_unit(effects, draws):
         return BlendMode.OVER_UNIT
     if blend == BlendMode.ADD and is_light(clip):
         return BlendMode.ADD_LIGHT
     return blend
 
 
-def _exceeds_unit(effects: tuple[Effect, ...]) -> bool:
-    """効果の並びに、今の値で 1 を越える色を出す物があるか（無効にした物は数えない）"""
+def _exceeds_unit(effects: tuple[Effect, ...], draws: Callable[[Effect], bool]) -> bool:
+    """効果の並びに、今の値で 1 を越える色を出す物があるか（無効にした物と、GPU が掛けられない
+    物は数えない）"""
     for effect in effects:
         if not effect.enabled:
             continue
         definition = registry.get(effect.kind)
-        if definition is not None and definition.exceeds_unit_with(effect.params):
+        if definition is not None and definition.exceeds_unit_with(effect.params) and draws(effect):
             return True
     return False
 
@@ -1977,7 +1987,7 @@ class FrameRenderer:
             # エフェクトが無ければ中間バッファを通さない 全画面のパスが 1 回
             # 増えるだけで、エフェクト無しのクリップでも再生の余裕が削られる
             self._compositor.draw(
-                texture, placement=placement, opacity=opacity, blend=_blend_of(clip, gpu_effects)
+                texture, placement=placement, opacity=opacity, blend=self._blend(clip, gpu_effects)
             )
             return
 
@@ -2021,7 +2031,7 @@ class FrameRenderer:
             Placement(0.0, 0.0, float(self._compositor.width), float(self._compositor.height)),
             opacity=opacity,
             flip=False,
-            blend=_blend_of(clip, gpu_effects),
+            blend=self._blend(clip, gpu_effects),
         )
 
     def _draw_scripted_scenery(
@@ -2123,7 +2133,7 @@ class FrameRenderer:
             ),
             opacity=opacity,
             flip=False,
-            blend=_blend_of(clip, gpu_effects),
+            blend=self._blend(clip, gpu_effects),
         )
 
     def _spill_limit(self) -> int:
@@ -2135,6 +2145,10 @@ class FrameRenderer:
                 int(GL.glGetIntegerv(GL.GL_MAX_RENDERBUFFER_SIZE)),
             )
         return self.spill_limit
+
+    def _blend(self, clip: Clip, effects: tuple[Effect, ...], *, staging: str | None = None) -> str:
+        """クリップを重ねる合成（:func:`_blend_of`） 掛けられない効果は数えない"""
+        return _blend_of(clip, effects, staging=staging, draws=self._effects.draws)
 
     def _spill_effects(self, width: int, height: int) -> EffectProcessor:
         """はみ出した素材を通す、画面の物とは別のエフェクトの係（大きさが同じなら使い回す）
@@ -2460,7 +2474,7 @@ class FrameRenderer:
         self._see_object(clip, image, placed)
         if not self._effects.has_work(gpu_effects):
             self._compositor.draw(
-                texture, placement=placed, opacity=opacity, blend=_blend_of(clip, gpu_effects)
+                texture, placement=placed, opacity=opacity, blend=self._blend(clip, gpu_effects)
             )
             return
         self._effects.resize(texture.width, texture.height)
@@ -2484,7 +2498,7 @@ class FrameRenderer:
                 placed,
                 opacity=opacity,
                 flip=False,
-                blend=_blend_of(clip, gpu_effects),
+                blend=self._blend(clip, gpu_effects),
             )
         finally:
             self._effects.resize(screen_width, screen_height)
@@ -3245,7 +3259,7 @@ class FrameRenderer:
                 full,
                 opacity=opacity,
                 flip=False,
-                blend=_blend_of(clip, gpu_effects),
+                blend=self._blend(clip, gpu_effects),
                 premultiplied=True,
             )
             return
@@ -3260,7 +3274,7 @@ class FrameRenderer:
             following=self._following(clip),
         )
         outer.draw_handle(
-            result.color, full, opacity=opacity, flip=False, blend=_blend_of(clip, gpu_effects)
+            result.color, full, opacity=opacity, flip=False, blend=self._blend(clip, gpu_effects)
         )
 
     def _draw_framebuffer(
@@ -3354,7 +3368,7 @@ class FrameRenderer:
                 Placement(0.0, 0.0, float(width), float(height)),
                 opacity=clip.opacity.at(local_frame),
                 flip=False,
-                blend=_blend_of(clip, gpu_effects),
+                blend=self._blend(clip, gpu_effects),
                 # エフェクトを通した結果はストレートアルファ 写しただけなら事前乗算のまま
                 premultiplied=source is self._grab,
             )
@@ -3460,7 +3474,7 @@ class FrameRenderer:
                 full,
                 opacity=opacity,
                 flip=False,
-                blend=_blend_of(clip, gpu_effects),
+                blend=self._blend(clip, gpu_effects),
                 premultiplied=True,
             )
             return
@@ -3475,7 +3489,7 @@ class FrameRenderer:
             following=self._following(clip),
         )
         self._compositor.draw_handle(
-            result.color, full, opacity=opacity, flip=False, blend=_blend_of(clip, gpu_effects)
+            result.color, full, opacity=opacity, flip=False, blend=self._blend(clip, gpu_effects)
         )
 
     def _draw_filter(
@@ -3721,7 +3735,7 @@ class FrameRenderer:
                     local_frame,
                     rate,
                     alpha,
-                    _blend_of(clip, combined, staging=staging),
+                    self._blend(clip, combined, staging=staging),
                     clip.duration,
                     _content_box(call.image) if combined else None,
                 )
@@ -3746,7 +3760,7 @@ class FrameRenderer:
                     local_frame,
                     rate,
                     alpha,
-                    _blend_of(clip, combined, staging=staging),
+                    self._blend(clip, combined, staging=staging),
                     clip.duration,
                     _content_box(call.image) if combined else None,
                 )
@@ -3768,7 +3782,7 @@ class FrameRenderer:
                     texture,
                     placement=placement,
                     opacity=opacity * call.alpha,
-                    blend=_blend_of(clip, combined, staging=staging),
+                    blend=self._blend(clip, combined, staging=staging),
                     matrix=matrix,
                 )
                 continue
@@ -3789,7 +3803,7 @@ class FrameRenderer:
                 Placement(0.0, 0.0, float(self._compositor.width), float(self._compositor.height)),
                 opacity=opacity * call.alpha,
                 flip=False,
-                blend=_blend_of(clip, combined, staging=staging),
+                blend=self._blend(clip, combined, staging=staging),
                 matrix=matrix,
             )
 
@@ -3889,7 +3903,7 @@ class FrameRenderer:
             full,
             opacity=opacity * call.alpha,
             flip=False,
-            blend=_blend_of(clip, head + tail),
+            blend=self._blend(clip, head + tail),
         )
 
     def _moved_corners(

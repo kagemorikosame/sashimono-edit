@@ -10,12 +10,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from sashimono.core.i18n import tr_later
 from sashimono.core.model import ParamValue
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
-from sashimono.effects.definition import EffectDefinition, registry
+from sashimono.effects.definition import ClockMoment, EffectDefinition, registry
 from sashimono.effects.edges import cropped_edges, staying_edges, transformed_edges
 from sashimono.effects.glow import (
     GLOW_MANNERS,
@@ -24,6 +24,7 @@ from sashimono.effects.glow import (
     LIGHT_STEPS,
     glow_passes,
 )
+from sashimono.effects.long_clip import FAR_RANDOM, Vector, column
 from sashimono.effects.noise_aviutl import (
     NOISE_BLENDS,
     NOISE_KINDS,
@@ -70,7 +71,8 @@ uniform int u_pass;            // 複数パスのときの通し番号
 uniform float u_time;          // クリップ先頭からの経過秒
 uniform float u_frame;         // クリップ先頭からの経過フレーム
 uniform float u_fps;           // 1 秒あたりのフレーム数
-uniform float u_duration;      // クリップの長さ（秒） 退場の動きは終わりから逆算する
+uniform float u_duration;      // クリップの長さ（秒）
+uniform float u_remaining;     // クリップの終わりまでの秒 退場の動きはこれで測る
 uniform vec4 u_object;         // 絵が置かれた範囲（画素、左・下・右・上 Y は上が正）
 uniform vec2 u_origin;         // 絵の原点（画素、Y は上が正） ふつうは範囲の中央
 // 絵の中身が載りうる範囲（画素、左・下・右・上 Y は上が正） u_object は変形では広がらないので、
@@ -917,17 +919,37 @@ void main() {
 """)
 
 
+#: 粒を前からの式で選ぶフレームの数 元の座標へ フレーム x 13 を足すので、2 秒を過ぎると
+#: 値の種類が目に見えて減る（120 フレームで 256 個に 80 種類ほど 5400 で 1 種類）
+_GRAIN_LIMIT = 120
+
+
+def _grain_clock(
+    _numbers: Mapping[str, float], moment: ClockMoment
+) -> Mapping[str, Sequence[Vector]]:
+    """ノイズの粒を選び直す番号"""
+    return {"grain_column": [column(moment.frame, _GRAIN_LIMIT)]}
+
+
 _NOISE = _shader(
     """
 uniform float strength;
 uniform bool monochrome;
 uniform int seed;
 uniform bool animate;
+uniform vec4 grain_column;
 """
+    + FAR_RANDOM
     + NOISE_SHADER_AVIUTL
     + """
 
 vec3 grain(vec2 p) {
+    if (animate && grain_column.z > 0.5) {
+        ivec3 at = ivec3(floor(p), whole_number(grain_column.xy));
+        float salt = float(seed) * 4.0;
+        if (monochrome) return vec3(far_hash(at, salt) - 0.5);
+        return vec3(far_hash(at, salt), far_hash(at, salt + 1.0), far_hash(at, salt + 2.0)) - 0.5;
+    }
     p += float(seed) * 17.0;
     if (animate) p += u_frame * 13.0;
     if (monochrome) return vec3(hash(p) - 0.5);
@@ -1724,6 +1746,7 @@ def register_builtin_effects() -> None:
                 TrackSpec("threshold", tr_later("しきい値"), 0, 100, 0, unit="%"),
             ),
             fragment_shader=_NOISE,
+            clock=_grain_clock,
             unused=_noise_unused,
         )
     )

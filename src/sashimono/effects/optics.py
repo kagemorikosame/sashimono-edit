@@ -9,19 +9,29 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 from sashimono.core.i18n import tr_later
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
-from sashimono.effects.definition import EffectDefinition, registry
+from sashimono.effects.definition import ClockMoment, EffectDefinition, registry
 from sashimono.effects.edges import MASK_POINTS, flipped_edges, inverted_edges
+from sashimono.effects.long_clip import FAR_RANDOM, SPLIT_AFTER, Vector, tick, turn, whole
 from sashimono.effects.manner import manner_spec
-from sashimono.effects.motion import _IN_OUT, _JUMP_SHAPE, _WAVE, _easing, _in_out_specs
+from sashimono.effects.motion import (
+    _IN_OUT,
+    _JUMP_SHAPE,
+    _WAVE,
+    _easing,
+    _in_out_specs,
+    _wave_clock,
+    jump_clock,
+)
 from sashimono.effects.spec import CheckSpec, ColorSpec, SelectSpec, TrackSpec, ValueSpec
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from sashimono.core.model import ParamValue
 
@@ -754,13 +764,21 @@ void main() {
 """
 )
 
+
+def _ripple_clock(
+    numbers: Mapping[str, float], moment: ClockMoment
+) -> Mapping[str, Sequence[Vector]]:
+    """波紋の進みの小数部"""
+    return {"travelled": [(turn(moment.time, max(numbers["period"], 0.01)), 0.0, 0.0, 0.0)]}
+
+
 _RIPPLE = _shader(
     """
 uniform float center_x;
 uniform float center_y;
 uniform float amplitude;
 uniform float wavelength;
-uniform float period;
+uniform vec4 travelled;
 
 void main() {
     // 中心から広がる波で、半径の向きにずらす 時間で外へ進む
@@ -768,7 +786,7 @@ void main() {
     vec2 p = v_uv * u_size - centre;
     float r = length(p);
     if (r < 1e-4) { frag_color = sample_pixel(centre); return; }
-    float phase = r / max(wavelength, 1.0) - u_time / max(period, 0.01);
+    float phase = r / max(wavelength, 1.0) - travelled.x;
     float shift = amplitude * sin(2.0 * PI * phase);
     // はみ出した所は絵の端の画素を読む YMM4 の絵は波打っても外形が四角のままだった
     vec2 low = object_center() - object_size() * 0.5 + 0.5;
@@ -988,7 +1006,7 @@ void main() {
     if (effect_out) {
         // 退場は登場を時間で裏返す 終わりから数えた残りで登場と同じ曲線を引く
         // （motion の hidden_amount と同じ決まり YMM4 の木製看板テロップで測った #177）
-        float amount = ease((u_duration - u_time) / span, easing, easing_mode);
+        float amount = ease(u_remaining / span, easing, easing_mode);
         if (pattern == 5) keep = min(keep, amount);
         else {
             float value = wipe_value(p);
@@ -1066,7 +1084,7 @@ void main() {
     vec2 lifted;
     vec2 tall;
     vec2 flat_;
-    jump_shape(u_time, height, stretch, period, distortion, interval, lifted, tall, flat_);
+    jump_shape(height, stretch, period, distortion, interval, lifted, tall, flat_);
     vec2 centre = object_center();
     vec2 foot = vec2(centre.x, u_object.y);
     vec2 p = centre + (v_uv * u_size - lifted - centre) / tall;
@@ -1081,8 +1099,30 @@ void main() {
 #: 前の 512 では配布物の雨（800 粒）と雪（1500 粒）の古い粒が黙って消えていた
 MAX_PARTICLES = 4096
 
+#: 前からの式で乱数を引く粒の番号の上限（256 個に 60 種類ほどを保てる所まで）
+_PARTICLE_LIMIT = 65536
+
+
+def _particle_clock(
+    numbers: Mapping[str, float], moment: ClockMoment
+) -> Mapping[str, Sequence[Vector]]:
+    """一番新しい粒の番号と年齢 長いクリップの後ろでは、秒と番号の桁が落ちて粒が震える"""
+    now = moment.time + max(numbers["preroll"], 0.0)
+    rate = max(numbers["rate"], 0.0)
+    newest = tick(now * rate)
+    age = max(now - newest / rate, 0.0) if rate > 0.0 else 0.0
+    # 頭の 1 分は前からの式のまま どちらでも同じ所を指すので、移る所で粒は動かない
+    far = 1.0 if now >= SPLIT_AFTER else 0.0
+    return {
+        "newest_particle": [(*whole(newest), age, far)],
+        "newest_turn": [(math.fmod(newest, math.tau), 0.0, 0.0, 0.0)],
+    }
+
+
 _PARTICLES = _shader(
-    f"const int MAX_PARTICLES = {MAX_PARTICLES};\n"
+    FAR_RANDOM
+    + f"const int RANDOM_LIMIT = {_PARTICLE_LIMIT};\n"
+    + f"const int MAX_PARTICLES = {MAX_PARTICLES};\n"
     + """
 uniform float rate;
 uniform float lifetime;
@@ -1102,8 +1142,13 @@ uniform float turbulence;
 uniform float rotation;
 uniform float fade;
 uniform float randomness;
+uniform vec4 newest_particle;   // 一番新しい粒の番号（2 つ）と年齢、これを使うか
+uniform vec4 newest_turn;       // 番号を 1 周で割った余り 揺らぎの位相
 
-float rand(float index, float salt) { return hash(vec2(index * 0.1371 + 3.7, salt)); }
+float rand(int number, float salt) {
+    if (number >= RANDOM_LIMIT) return far_hash(number, salt);
+    return hash(vec2(float(number) * 0.1371 + 3.7, salt));
+}
 
 void main() {
     // 絵を粒として放つ 放ち口は絵の中心から (emitter_x, emitter_y)（画面の Y 下向き）で、
@@ -1112,7 +1157,8 @@ void main() {
     float per_second = max(rate, 0.0);
     float life = max(lifetime, 0.01);
     if (per_second <= 0.0) { frag_color = vec4(0.0); return; }
-    float newest = floor(now * per_second);
+    bool split = newest_particle.w > 0.5;
+    int newest = split ? whole_number(newest_particle.xy) : int(floor(now * per_second));
     float count = min(ceil(life * per_second), float(MAX_PARTICLES));
     vec2 centre = object_center();
     vec2 pixel = v_uv * u_size;
@@ -1124,18 +1170,20 @@ void main() {
     vec4 result = vec4(0.0);
     for (int k = 0; k < MAX_PARTICLES; ++k) {
         if (float(k) >= count) break;
-        float index = newest - float(k);
+        int number = newest - k;
         // 番号が負の粒はまだ生まれていない（先に進めておく時間が 0 のとき、頭から密集する）
-        if (index < 0.0) continue;
-        float age = now - index / per_second;
+        if (number < 0) continue;
+        float age = split ? newest_particle.z + float(k) / per_second
+                          : now - float(number) / per_second;
+        float phase = split ? newest_turn.x - float(k) : float(number);
         if (age < 0.0 || age > life) continue;
         float jitter = randomness * 0.01;
-        float a = radians(emit_angle + (rand(index, 1.0) - 0.5) * spread);
-        vec2 start = vec2(emitter_x + (rand(index, 2.0) * 2.0 - 1.0) * emit_range, emitter_y);
-        float v = speed * (1.0 + (rand(index, 3.0) - 0.5) * jitter);
+        float a = radians(emit_angle + (rand(number, 1.0) - 0.5) * spread);
+        vec2 start = vec2(emitter_x + (rand(number, 2.0) * 2.0 - 1.0) * emit_range, emitter_y);
+        float v = speed * (1.0 + (rand(number, 3.0) - 0.5) * jitter);
         vec2 moved = start + vec2(cos(a), sin(a)) * v * age + wind * age
                    + vec2(0.0, 0.5 * gravity * age * age)
-                   + vec2(sin(age * 3.0 + index), cos(age * 2.3 + index)) * turbulence;
+                   + vec2(sin(age * 3.0 + phase), cos(age * 2.3 + phase)) * turbulence;
         // 画面の Y 下向きから、このバッファの Y 上向きへ
         vec2 place = centre + vec2(moved.x, -moved.y);
         float t = age / life;
@@ -1148,7 +1196,7 @@ void main() {
         float fade_from = 1.0 - clamp(fade * 0.01, 0.0, 1.0);
         float alpha = t > fade_from ? 1.0 - (t - fade_from) / max(1.0 - fade_from, 1e-4) : 1.0;
         vec2 local = offset / scale;
-        float spin = radians(rotation * (rand(index, 4.0) * 2.0 - 1.0) * jitter + rotation);
+        float spin = radians(rotation * (rand(number, 4.0) * 2.0 - 1.0) * jitter + rotation);
         local = mat2(cos(spin), -sin(spin), sin(spin), cos(spin)) * local;
         vec4 c = sample_pixel(centre + local);
         if (c.a <= 0.0) continue;
@@ -1448,6 +1496,7 @@ def register_optics_effects() -> None:
                 TrackSpec("period", tr_later("周期"), 0.01, 60, 2, step=0.01, unit=tr_later("秒")),
             ),
             fragment_shader=_RIPPLE,
+            clock=_ripple_clock,
         ),
         EffectDefinition(
             kind="polar",
@@ -1563,6 +1612,7 @@ def register_optics_effects() -> None:
                 *_easing(),
             ),
             fragment_shader=_REPEAT_ZOOM,
+            clock=_wave_clock,
         ),
         EffectDefinition(
             kind="jump",
@@ -1578,6 +1628,7 @@ def register_optics_effects() -> None:
                 TrackSpec("interval", tr_later("休み"), 0, 60, 0, step=0.01, unit=tr_later("秒")),
             ),
             fragment_shader=_JUMP,
+            clock=jump_clock,
         ),
         EffectDefinition(
             kind="particles",
@@ -1642,6 +1693,7 @@ def register_optics_effects() -> None:
                 TrackSpec("randomness", tr_later("ばらつき"), 0, 100, 50, unit="%"),
             ),
             fragment_shader=_PARTICLES,
+            clock=_particle_clock,
         ),
         EffectDefinition(
             kind="flip",
