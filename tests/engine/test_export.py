@@ -55,6 +55,7 @@ from tests.color_bars import (
 )
 from tests.encoder_probe_jobs import broken_driver_job
 from tests.media_fixtures import SampleMedia, make_sample
+from tests.platform_skips import same_picture
 
 # 書き出しは内部で GL コンテキストを作って合成する GPU の無い環境では
 # 作れても使えないので、失敗ではなく飛ばす
@@ -648,7 +649,7 @@ class TestPipeline:
         left, right = _decoded(serial), _decoded(pipelined)
         assert len(left) == len(right) == 8
         for number, (a, b) in enumerate(zip(left, right, strict=True)):
-            if np.array_equal(a, b):
+            if same_picture(a, b):
                 continue
             gap = np.abs(a.astype(np.int16) - b.astype(np.int16))
             pytest.fail(

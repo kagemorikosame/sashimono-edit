@@ -42,7 +42,7 @@ from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.gpu.effects import EffectProcessor
 from sashimono.engine.gpu.glutil import VERTEX_SHADER, Framebuffer, Program, ScreenQuad
 from sashimono.engine.render import FrameRenderer, RenderQuality
-from tests.platform_skips import SLOW, require_not_apple_software
+from tests.platform_skips import SLOW, assert_same_picture, require_not_apple_software
 
 WIDTH, HEIGHT, FPS = 320, 180, 60
 SETTINGS = ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(FPS))
@@ -951,7 +951,7 @@ def test_the_order_of_drawing_does_not_change_the_picture(gl_context: OffscreenG
         going = _render(kind, values, gl_context, frames)
         jumping = _render(kind, values, gl_context, frames[::-1])[::-1]
         for a, b in zip(going, jumping, strict=True):
-            assert np.array_equal(a, b)
+            assert_same_picture(a, b)
 
 
 def test_whole_numbers_survive_the_split() -> None:

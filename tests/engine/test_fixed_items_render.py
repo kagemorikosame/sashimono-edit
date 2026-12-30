@@ -37,6 +37,7 @@ from sashimono.engine.decode import probe_media
 from sashimono.engine.gpu import EffectProcessor, GLContextError, OffscreenGLContext
 from sashimono.engine.gpu.glutil import ScreenQuad
 from sashimono.engine.render import FrameRenderer, RenderQuality
+from tests.platform_skips import assert_same_picture
 
 SETTINGS = ProjectSettings(width=320, height=180, frame_rate=FrameRate(30))
 
@@ -116,7 +117,7 @@ class TestIdleItemsChangeNothing:
         bare = _picture_clip(picture)
         before = _render(_with_clip(bare, picture), gl_context)
         after = _render(_with_clip(with_fixed_items(bare, picture=True), picture), gl_context)
-        assert np.array_equal(before, after)
+        assert_same_picture(before, after)
 
     def test_text_draws_the_same_with_the_items(self, gl_context: OffscreenGLContext) -> None:
         # 既定の欄を通すと文字が中間のバッファで描き直され、前の版で作った作品のテロップの縁が変わる
@@ -128,7 +129,7 @@ class TestIdleItemsChangeNothing:
         before = _render(_with_clip(text), gl_context)
         after = _render(_with_clip(with_fixed_items(text, picture=True)), gl_context)
         assert before[..., :3].max() > 0
-        assert np.array_equal(before, after)
+        assert_same_picture(before, after)
 
     def test_an_added_effect_draws_the_same_before_the_items(
         self, gl_context: OffscreenGLContext, picture: MediaItem
@@ -138,7 +139,7 @@ class TestIdleItemsChangeNothing:
         before = _render(_with_clip(_picture_clip(picture, blur), picture), gl_context)
         placed = with_fixed_items(_picture_clip(picture, blur), picture=True)
         after = _render(_with_clip(placed, picture), gl_context)
-        assert np.array_equal(before, after)
+        assert_same_picture(before, after)
 
     def test_the_idle_items_are_not_work(self, gl_context: OffscreenGLContext) -> None:
         # 仕事があると見なすと、全クリップが画面 1 枚ぶんの中間バッファを通る

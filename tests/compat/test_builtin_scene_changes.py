@@ -37,7 +37,7 @@ from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import registry
 from sashimono.effects.spec import ColorSpec
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
-from sashimono.engine.gpu.glutil import VERTEX_SHADER, Program
+from sashimono.engine.render.script_shader import ScriptShaderRunner, script_program
 from sashimono.engine.render.scripts import scene_change_progress
 
 RATE = FrameRate(30)
@@ -656,6 +656,21 @@ class TestShaderFailures:
         assert api.shader_refused
         assert report.missing["obj.pixelshader（GLSL が通らない: RuntimeError）"] == 1
 
+    def test_the_reason_of_the_driver_reaches_the_report(self, gl: object) -> None:
+        # 種類の名前だけだと、どの書き方が通らないかを報告から直せない
+        del gl
+        state = ObjectState(image=blank_image(4, 4))
+        report = CompatibilityReport()
+        broken = {"p": "float4 p(float4 pos : SV_Position) : SV_Target { return nothing_here; }"}
+        runner = ScriptShaderRunner()
+        api = ObjApi(state, report=report, run_shader=runner.run, shaders=broken)
+        api.lua_pixelshader("p", "object", None)
+        runner.release()
+        (line,) = report.missing
+        assert "4.30 " in line and " / 4.10 " in line
+        assert "nothing_here" in line
+        assert "\n" not in line
+
     def test_a_drawn_shader_is_not_marked(self) -> None:
         # 描けた物まで印を立てると、シェーダで描く本体の台本がどれも素通しになる
         state = ObjectState(image=blank_image(4, 4), screen_w=8, screen_h=6)
@@ -780,7 +795,7 @@ class TestHlsl:
         # 入口を HLSL の名前のまま残すと、登録名 main の物が GLSL の void main() と重なって通らない
         del gl
         hlsl = "float4 main(float4 pos : SV_Position) : SV_Target { return float4(1, 0, 0, 1); }\n"
-        Program(VERTEX_SHADER, translate_pixel_shader(hlsl, "main").source).release()
+        script_program(translate_pixel_shader(hlsl, "main")).release()
 
     def test_a_constant_named_like_a_component_compiles(self, gl: object) -> None:
         # 定数を #define で置くと、a という定数が c.a の成分の読みまで書き換えて通らない
@@ -790,7 +805,7 @@ class TestHlsl:
             "cbuffer c : register(b0) { float a; };\n"
             "float4 main(float4 pos : SV_Position) : SV_Target { return t[int2(pos.xy)] * a; }\n"
         )
-        Program(VERTEX_SHADER, translate_pixel_shader(hlsl, "main").source).release()
+        script_program(translate_pixel_shader(hlsl, "main")).release()
 
     def test_a_glsl_keyword_used_as_a_name_is_renamed(self) -> None:
         # 壊れると本体の 図形ワイプ（引数の名前が input）の GLSL が通らず素通しになる

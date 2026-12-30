@@ -41,6 +41,7 @@ from sashimono.effects.sources import TRANSITION
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
 from sashimono.engine.render.scripts import _apply_params
+from tests.platform_skips import same_picture
 
 SETTINGS = ProjectSettings(width=64, height=36, frame_rate=FrameRate(30))
 RED = (1.0, 0.0, 0.0, 1.0)
@@ -304,7 +305,7 @@ class TestRender:
         early, late = drawn
         assert int(nothing[0][18, 32, 2]) > 200, nothing[0][18, 32]
         assert int(early[18, 32, 2]) < 30, early[18, 32]
-        assert np.array_equal(early, failing[0]) and np.array_equal(late, failing[1])
+        assert same_picture(early, failing[0]) and same_picture(late, failing[1])
         assert late[18, 32, 2] > 200 and late[18, 32, 0] < 30, late[18, 32]
         assert report.missing["シーンチェンジのスクリプトが走らない（素通し）: 暗くする"] == 2
         assert [line for line in report.missing if "pixelshader" in line], report.missing

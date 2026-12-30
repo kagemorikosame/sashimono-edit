@@ -38,7 +38,7 @@ from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
 from sashimono.engine.render.renderer import MAX_OPEN_DECODERS
 from tests.media_fixtures import SampleMedia, make_sample
-from tests.platform_skips import APPLE_UNSTEADY, require_not_apple_software
+from tests.platform_skips import assert_same_picture
 
 pytestmark = pytest.mark.usefixtures("gpu")
 
@@ -217,7 +217,6 @@ class TestParallelDecode:
         self, two_sources: tuple[SampleMedia, SampleMedia], context: OffscreenGLContext
     ) -> None:
         # 並べたせいで 1 画素でも変わったら、書き出した絵が変わっている
-        require_not_apple_software(APPLE_UNSTEADY)
         project = _stacked(two_sources)
         serial = FrameRenderer(project, context=context, decode_threads=1)
         try:
@@ -231,7 +230,7 @@ class TestParallelDecode:
             parallel.close()
 
         for number, (left, right) in enumerate(zip(expected, produced, strict=True)):
-            assert np.array_equal(left, right), f"{number} コマ目の絵が違う"
+            assert_same_picture(left, right, f"{number} コマ目の絵が違う")
 
 
 class _Idle:
@@ -330,7 +329,7 @@ class TestTooManyLayers:
             parallel.close()
 
         for number, (left, right) in enumerate(zip(expected, produced, strict=True)):
-            assert np.array_equal(left, right), f"{number} コマ目の絵が違う"
+            assert_same_picture(left, right, f"{number} コマ目の絵が違う")
 
 
 class TestWhatIsNotPrefetched:

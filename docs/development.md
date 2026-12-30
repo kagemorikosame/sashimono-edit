@@ -2395,21 +2395,36 @@ GPU と数十段違う絵になる
 
 ### 求める OpenGL は 4.1（#678）
 
-macOS の OpenGL は 4.1 までなので、アプリが求める版も 4.1 にそろえる 4.2 以降の機能を 1 つ使うと macOS だけ
-映像が出ない 版は `engine/gl_format.py` の `REQUIRED_GL_VERSION` の 1 か所で決め、シェーダの頭の `#version` は
+macOS の OpenGL は 4.1 までなので、アプリが受ける下限も 4.1 にする 4.2 以降の機能を 1 つ使うと macOS だけ
+映像が出ない 下限は `engine/gl_format.py` の `REQUIRED_GL_VERSION` の 1 か所で決め、シェーダの頭の `#version` は
 組むとき（`gpu/glutil.py` の `Program`）に付ける **シェーダの本文に `#version` を書かない**（書くと断る）
+
+コンテキストは 4.3（`PREFERRED_GL_VERSION`）を頼む 4.3 を使うのは、台本の HLSL から移した本文だけ 無い機械では
+Qt が一番上の版を返すので、作り直しは要らない 測った物（窓・オフスクリーン・書き出しのスレッドで同じ）
+
+| 描き手 | 4.3 を頼む | 4.1 を頼む |
+|---|---|---|
+| NVIDIA RTX 5060 Ti（Windows） | 4.3 | 4.1（上の版を持っていても頼んだ版ちょうど） |
+| llvmpipe（Linux Mesa 26.2.4） | 4.6 | 4.6 |
+| llvmpipe を 4.1 に縛った物 | 4.1 | 4.1 |
+| Apple Software Renderer（macOS 15） | 4.1 | 4.1 |
 
 - 使わない物 計算シェーダ・画像の読み書き・記憶域のバッファ・`glTexStorage2D`・名前で触る関数（`glCreate*` など）・
   `layout(binding = …)`・配列の配列（`float a[10][10]` は 1 本に並べる）・スカラーの成分の繰り返し（`x.xxx`）・
   波かっこの初期値
-- 手元の NVIDIA は 4.1 を求めると 4.1 のコンテキストを返し、`#version 410` で 4.20 以降の書き方の多くを断る
-  描き手によっては黙って通すので、`tests/engine/test_gl_version.py` が書き方と GL の関数の名前も調べる
-- AviUtl2 の台本の HLSL は、4.30 でだけ通る書き方を 4.10 の形へ書き換え（`compat/aviutl/glsl410.py`）、残りは
-  拡張（`GL_ARB_shading_language_420pack`・`GL_ARB_arrays_of_arrays`）で通す 書き換えは字句に分けて読む 文字の並びで
-  読むと、`c .xxxx` のように空白が入るだけで描けなくなる 読めない所は断らずに残す（拡張のある機械では通る）
-- 拡張の無い macOS で通らないのは、配列の配列・まとまっていないマクロ（`#define SUM a+b` の `SUM.xxx`）・スカラーの
-  1 成分の読み（`a.x`） 通らなかった理由は互換性レポートに残る 書き方を足すときは
+- 描き手は `#version 410` でも新しい書き方を黙って通す事がある `tests/engine/test_gl_version.py` が書き方と
+  GL の関数の名前も調べる
+- AviUtl2 の台本の HLSL は、組み方を順に試す（`engine/render/script_shader.py` の `script_program`）
+  1. 移したままの本文を `#version 430` で組む 下限を下げる前と同じ物で、組めればここで終わる
+  2. 組めなければ、同じ本文を `#version 410` で組む `atan2` だけは x が -0.0 でも角の合う関数にする
+  3. それも組めなければ、4.10 の書き方へ書き換えた本文（`compat/aviutl/glsl410.py`）を組む
+- 台本は他人が書いた物で、書き方を数え切れない **書き換えた物から先に試さない** 書き換えの穴がそのまま、今まで
+  描けていた Windows と Linux の後戻りになる
+- 書き換えは、安全と決められない所を変えずに残す 組めなければ理由（4.30 と 4.10 の両方）が互換性レポートに残るが、
+  間違って直すと違う絵が黙って出る 拡張の無い macOS で通らないのは、配列の配列・まとまっていないマクロ
+  （`#define SUM a+b` の `SUM.xxx`）・スカラーの 1 成分の読み（`a.x`）など 書き方を足すときは
   `tests/engine/test_glsl410.py` に本文と、4.30 で描いた値を並べる
+- 本文へ足す宣言の名前は、台本が使っていない物を選ぶ（`core/identifiers.py` の `unused_name`）
 - 機械の上限（CI の macOS で測った値）は、1 つのシェーダのテクスチャの口 16・uniform は float で 4096 個・
   テクスチャの一辺 16384
 

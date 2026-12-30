@@ -69,7 +69,7 @@ def test_it_is_the_same_wave(start: float, step: float) -> None:
 def test_a_script_with_extensions_still_builds() -> None:
     # 台本のシェーダは #extension で始まる その前に式を足すと組めない
     hlsl = "float4 main(float4 pos : SV_Position) : SV_Target { return sin(pos).xxxx; }\n"
-    source = steady(translate_pixel_shader(hlsl, "main").source)
+    source = steady(translate_pixel_shader(hlsl, "main").older[-1])
     assert source.startswith("#extension")
     Program(VERTEX_SHADER, source).release()
 

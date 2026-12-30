@@ -10,11 +10,13 @@
 from __future__ import annotations
 
 import functools
+import re
 from collections.abc import Sequence
 
 import numpy as np
 from OpenGL import GL
 
+from sashimono.core.identifiers import unused_name
 from sashimono.engine.gl_format import SHADER_VERSION_LINE
 
 __all__ = [
@@ -106,17 +108,24 @@ def placed_fragment(source: str) -> str:
     640 画素の矩形の端で 0.1 画素ずれ、面取りの縁の段や切る境が隣の画素へ移った（#678）
     ``gl_FragCoord`` はどの描き手でも画素の真ん中ちょうどなので、置き方の逆をここで掛ける
     行列は :meth:`Program.place` が入れる 入れずに描くと、全部の画素が絵の左下の隅を読む
+    行列の名前は、本文が使っていない物にする 台本の資源（``Texture2D u_uv_of_pixel``）と同じ名前に
+    なると、型の違う宣言が 2 つ並んで組めない
     """
     head = "in vec2 v_uv;"
     if head not in source:
         return source  # 絵のどこを塗るかを見ないシェーダ
     if "void main() {" not in source:
         raise ShaderError("断片シェーダの main の書き方が違い、読む座標を入れられない")
-    return source.replace(head, "uniform mat3 u_uv_of_pixel;\nvec2 v_uv;", 1).replace(
+    name = unused_name("u_uv_of_pixel", source)
+    return source.replace(head, f"uniform mat3 {name};\nvec2 v_uv;", 1).replace(
         "void main() {",
-        "void main() {\n    v_uv = (u_uv_of_pixel * vec3(gl_FragCoord.xy, 1.0)).xy;",
+        f"void main() {{\n    v_uv = ({name} * vec3(gl_FragCoord.xy, 1.0)).xy;",
         1,
     )
+
+
+#: :func:`placed_fragment` が足した行列の名前
+_PLACED = re.compile(r"^uniform mat3 (u_uv_of_pixel(?:_\d+)?);\nvec2 v_uv;$", re.M)
 
 
 @functools.lru_cache(maxsize=256)
@@ -169,18 +178,25 @@ FULL_RECT = (-1.0, -1.0, 1.0, 1.0)
 class Program:
     """コンパイル済みのシェーダ
 
-    渡す本文に ``#version`` は書かない 組むときに :data:`SHADER_VERSION_LINE` を頭へ付ける
+    渡す本文に ``#version`` は書かない 組むときに ``version_line`` を頭へ付ける 本体のシェーダは
+    どの機械でも同じ物が通るよう既定のまま使い、変えるのは台本から移した本文だけ
 
     uniform の位置を初回に引いて覚える 描画のたびに ``glGetUniformLocation`` を
     呼ぶと、エフェクトを重ねたときに無視できない回数の問い合わせになる
     """
 
-    def __init__(self, vertex_source: str, fragment_source: str) -> None:
+    def __init__(
+        self,
+        vertex_source: str,
+        fragment_source: str,
+        *,
+        version_line: str = SHADER_VERSION_LINE,
+    ) -> None:
         # 途中で失敗したら、それまでに取った物を消してから投げる 外から移したシェーダ
         # （obj.pixelshader #593）は通らない物が毎コマ組み直されるので、残すと積もる
-        vertex = _compile(GL.GL_VERTEX_SHADER, vertex_source)
+        vertex = _compile(GL.GL_VERTEX_SHADER, vertex_source, version_line)
         try:
-            fragment = _compile(GL.GL_FRAGMENT_SHADER, fragment_source)
+            fragment = _compile(GL.GL_FRAGMENT_SHADER, fragment_source, version_line)
         except BaseException:
             GL.glDeleteShader(vertex)
             raise
@@ -200,6 +216,10 @@ class Program:
         finally:
             GL.glDeleteShader(vertex)
             GL.glDeleteShader(fragment)
+        placed = _PLACED.search(fragment_source)
+        #: 読む座標を求める行列の名前 使わない本文では None 台本の資源が同じ名前の事があり、
+        #: 名前だけで入れると、絵を貼る所へ行列を入れて GL の誤りになる
+        self._uv_of_pixel = placed.group(1) if placed else None
         self._locations: dict[str, int] = {}
         #: 最後に入れた uniform の値 同じ値をもう 1 度入れる GL の呼び出しを省く（#593）
         #: エフェクトの 1 パスは 30 を越える uniform を入れ直し、ほとんどは前のパスと同じ値
@@ -322,9 +342,9 @@ class Program:
         self.set_vec4("u_rect", [min(max(v, -1.0), 1.0) for v in rect] if upright else rect)
         self.set_bool("u_flip", flip)
         self.set_mat3("u_transform", transform)
-        self.set_mat3(
-            "u_uv_of_pixel", _uv_of_pixel(tuple(rect), flip, tuple(viewport), tuple(transform))
-        )
+        if self._uv_of_pixel is not None:
+            placing = _uv_of_pixel(tuple(rect), flip, tuple(viewport), tuple(transform))
+            self.set_mat3(self._uv_of_pixel, placing)
 
     def set_mat3(self, name: str, values: Sequence[float]) -> None:
         """3x3 行列を渡す 並びは行優先で 9 個"""
@@ -566,12 +586,12 @@ def _set_sampling() -> None:
     GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
 
 
-def _compile(kind: int, source: str) -> int:
+def _compile(kind: int, source: str, version_line: str = SHADER_VERSION_LINE) -> int:
     if "#version" in source:
         # 頭に付ける行と 2 つ並ぶと、GL は 2 つ目を誤りとして断る 描き手ごとに違う文の誤りを
         # 読ませるより、ここで何が悪いかを言う
         raise ShaderError("シェーダの本文に #version を書かない 版は gl_format の 1 か所で決める")
-    source = f"{SHADER_VERSION_LINE}\n{source}"
+    source = f"{version_line}\n{source}"
     shader = int(GL.glCreateShader(kind))
     GL.glShaderSource(shader, source)
     GL.glCompileShader(shader)

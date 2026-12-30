@@ -26,6 +26,7 @@ from sashimono.compat.aviutl.hlsl import translate_pixel_shader
 from sashimono.core.model import Effect
 from sashimono.effects import registry
 from sashimono.engine.gl_format import (
+    PREFERRED_GL_VERSION,
     REQUIRED_GL_NAME,
     REQUIRED_GL_VERSION,
     SHADER_VERSION_LINE,
@@ -107,11 +108,12 @@ def _shader_texts() -> dict[str, str]:
     return texts
 
 
-def test_the_app_asks_for_the_version_macos_has() -> None:
-    # 上げると、macOS ではコンテキストを断って映像が 1 枚も描けない
+def test_the_app_takes_the_version_macos_has() -> None:
+    # 下限を上げると、macOS ではコンテキストを断って映像が 1 枚も描けない
     assert REQUIRED_GL_VERSION == (4, 1)
+    # 頼む版を下げると、ちょうど頼んだ版を返すドライバで、台本を前と同じ版で組めなくなる
     fmt = preferred_surface_format()
-    assert (fmt.majorVersion(), fmt.minorVersion()) == REQUIRED_GL_VERSION
+    assert (fmt.majorVersion(), fmt.minorVersion()) == PREFERRED_GL_VERSION == (4, 3)
     assert SHADER_VERSION_LINE == "#version 410 core"
 
 
@@ -261,8 +263,8 @@ def test_scripts_do_not_need_an_extension(gl: OffscreenGLContext, name: str) -> 
         "cbuffer c : register(b0) { float a; float2 b; };\n"
         f"float4 main(float4 pos : SV_Position) : SV_Target {{ {SCRIPT_BODIES[name]} }}\n"
     )
-    source = translate_pixel_shader(hlsl, "main").source
-    assert "#extension" in source  # 配列の配列などは、拡張のある機械では今までどおり通す
+    source = translate_pixel_shader(hlsl, "main").older[-1]
+    assert "#extension" in source  # 配列の配列などは、拡張のある機械なら 4.1 でも通す
     plain = "\n".join(line for line in source.splitlines() if not line.startswith("#extension"))
     Program(VERTEX_SHADER, plain).release()
     Program(VERTEX_SHADER, source).release()
@@ -273,8 +275,8 @@ def test_only_the_repeated_component_is_rewritten() -> None:
     body = "return (a+b).xxx * 0.5.xx + c.a.xxxx + f (x)[0].rr + (g).x;"
     hlsl = f"float4 main(float4 pos : SV_Position) : SV_Target {{ {body} }}\n"
     assert (
-        "return _spread3((a+b)) * vec2(0.5) + _spread4(c.a) + _spread2(f (x)[0]) + (g).x;"
-        in translate_pixel_shader(hlsl, "main").source
+        "return vec4((_spread3((a+b)) * vec2(0.5) + _spread4(c.a) + _spread2(f (x)[0]) + (g).x));"
+        in translate_pixel_shader(hlsl, "main").older[-1]
     )
 
 

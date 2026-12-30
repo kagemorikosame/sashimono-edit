@@ -32,6 +32,7 @@ from sashimono.effects.space import SPACE_EFFECTS
 from sashimono.engine.gpu import BlendMode, GLContextError, OffscreenGLContext, srgb_to_linear
 from sashimono.engine.render import FrameRenderer
 from sashimono.engine.sources import render_source
+from tests.platform_skips import assert_same_picture
 
 
 def builtin_effects() -> tuple[EffectDefinition, ...]:
@@ -217,7 +218,7 @@ class TestColorEffect:
     def test_defaults_change_nothing(self, draw: Callable[..., np.ndarray]) -> None:
         # 既定のままで絵が変わると、色調補正を足しただけで何も触っていない映像の色がずれる
         square = white_square()
-        assert np.array_equal(draw(square), draw(square, (registry.require("color").create(),)))
+        assert_same_picture(draw(square), draw(square, (registry.require("color").create(),)))
 
     def test_gain_multiplies_the_encoded_value(self, draw: Callable[..., np.ndarray]) -> None:
         """輝度（``gain``）は sRGB の値に掛ける YMM4 の色調補正の「輝度」と同じ形
@@ -512,7 +513,7 @@ class TestDecorationEffects:
         sharp = draw(square, (border.create(width=8, color=(1.0, 0.0, 0.0, 1.0)),))
         soft = draw(square, (border.create(width=8, color=(1.0, 0.0, 0.0, 1.0), blur=8),))
         plain = draw(square, (border.create(width=8, color=(1.0, 0.0, 0.0, 1.0), blur=0),))
-        assert np.array_equal(sharp, plain), "ぼかし 0 で絵が変わった"
+        assert_same_picture(sharp, plain, "ぼかし 0 で絵が変わった")
         # 四角の右端は 130 縁はその外 8 画素 ぼかすと、縁の外まで薄く広がり、縁の外寄りは薄まる
         row = HEIGHT // 2
         assert sharp[row, 130 + 11][0] < 20
@@ -689,7 +690,7 @@ class TestDecorationEffects:
         # 止める指定のノイズがフレームごとに変わると、止まった質感のつもりがちらついて見える
         square = white_square(120)
         effect = registry.require("noise").create(strength=60, animate=False)
-        assert np.array_equal(draw(square, (effect,), frame=0), draw(square, (effect,), frame=7))
+        assert_same_picture(draw(square, (effect,), frame=0), draw(square, (effect,), frame=7))
 
 
 def _emboss(**values: ParamInput) -> Effect:
@@ -763,7 +764,7 @@ class TestEmboss:
         # 量 0 は元の絵 リニアのまま混ぜるので、色の往復で 1 段ずれることもない
         plate, ramp = diagonal_slope()
         plain = draw(plate, (ramp,))
-        assert np.array_equal(draw(plate, (ramp, _emboss(amount=0))), plain)
+        assert_same_picture(draw(plate, (ramp, _emboss(amount=0))), plain)
 
     def test_zero_height_keeps_the_colour(self, draw: Callable[..., np.ndarray]) -> None:
         # 元の色を残すときは、高さ 0 で凹凸が無くなり元の絵に戻る

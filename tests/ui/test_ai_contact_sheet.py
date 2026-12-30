@@ -204,10 +204,15 @@ class TestBigProject:
         # 1 コマを重くして（4K の動画のシークのつもり）、1 回で描き切れば必ず長くなるようにする
         slow = 0.03
         real = big_window._render_for_ai
+        drawing = 0.0
 
         def heavy(project: Project, frame: int, divisor: int) -> Any:
+            nonlocal drawing
             time.sleep(slow)
-            return real(project, frame, divisor)
+            started = time.monotonic()
+            picture = real(project, frame, divisor)
+            drawing += time.monotonic() - started
+            return picture
 
         monkeypatch.setattr(big_window, "_render_for_ai", heavy)
         operation = find_operation("contact_sheet")
@@ -217,11 +222,15 @@ class TestBigProject:
         turns = 0
 
         def turn() -> None:
-            nonlocal longest, turns
+            nonlocal longest, turns, drawing
+            drawing = 0.0
             started = time.monotonic()
             bridge.pump()
             QApplication.processEvents()
-            longest = max(longest, time.monotonic() - started)
+            # 1 コマの描きは途中で止められず、その長さは機械で決まる CPU で描く macOS の CI では
+            # 1 コマに 0.2 秒かかる事があった（#678） 見たいのは何コマもまとめて描かない事なので、
+            # 描いた分を引く まとめて描けば、コマごとの眠りが 36 回ぶん残って上限を越える
+            longest = max(longest, time.monotonic() - started - drawing)
             turns += 1
 
         # 描き終える時間は機械の速さで変わる 秒で区切らず、描き終えた知らせを待つ（#405）

@@ -39,6 +39,7 @@ from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.gpu.images import EffectImages
 from sashimono.engine.render import FrameRenderer, image_spans
 from sashimono.engine.render.invalidate import image_paths
+from tests.platform_skips import assert_same_picture
 
 WIDTH, HEIGHT = 200, 200
 RATE = FrameRate(30)
@@ -187,7 +188,7 @@ class TestImageBlend:
         # 消したり動かしたりした画像で文字まで消すと、何が起きたか分からない
         plain = draw(white_square())
         missing = draw(white_square(), (blend(tmp_path / "無い.png"),))
-        assert np.array_equal(plain, missing)
+        assert_same_picture(plain, missing)
 
     def test_a_clip_without_an_image_does_not_inherit_the_previous_one(
         self, gl: OffscreenGLContext, tmp_path: Path

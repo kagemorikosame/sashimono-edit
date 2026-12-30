@@ -46,6 +46,7 @@ from sashimono.effects.spec import TrackSpec
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.gpu.glutil import Program
 from sashimono.engine.render import FrameRenderer, RenderQuality
+from tests.platform_skips import assert_same_picture
 
 WIDTH, HEIGHT = 400, 400
 #: 測った見本と同じ 60fps
@@ -484,7 +485,7 @@ class TestCrash:
         # 乱数の種が時刻の外から入ると、同じフレームを描き直すたびに欠片が動く
         effect, _ = _mapped("砕け散る", **DEFAULTS["砕け散る"])
         first, second = draw(_square(200), (effect,), [20, 20], length=120)
-        assert np.array_equal(first, second)
+        assert_same_picture(first, second)
 
 
 class TestDissolveAtPreviewQuality:

@@ -30,7 +30,10 @@ def test_the_parts_are_about_the_same_size() -> None:
 
 
 def test_nothing_is_split_without_the_variable() -> None:
-    """手元と Windows・Linux の CI は値を立てないか空にする そこでは全部を走らせる"""
+    """手元と Windows・Linux の CI は値を立てないか空にする そこでは全部を走らせる
+
+    空を組として読むと、手元の試験が半分だけになり、残りが壊れていても通ったと言ってしまう
+    """
     assert read_part("") is None
     assert read_part("  ") is None
     assert read_part("2/2") == (2, 2)
@@ -44,7 +47,10 @@ def test_a_wrong_value_is_refused_with_its_name(value: str) -> None:
 
 
 def test_two_parts_collect_everything_once() -> None:
-    """conftest が本当に組で絞っているか 2 組を集めて、分けない時と同じ名前がそろうのを見る"""
+    """conftest が本当に組で絞っているか 2 組を集めて、分けない時と同じ名前がそろうのを見る
+
+    組で落とす試験があると、どの回でも走らないまま CI が緑になる
+    """
 
     def collected(part: str) -> list[str]:
         environment = {

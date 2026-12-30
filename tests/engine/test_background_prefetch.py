@@ -50,7 +50,7 @@ from sashimono.engine.render.background import WAIT_FOR_WORKER_S, BackgroundPref
 from sashimono.engine.render.prefetch import PreviewCache
 from sashimono.ui.preview import SLOW_FRAME_MS
 from tests.media_fixtures import make_sample
-from tests.platform_skips import SLOW, require_hardware_gl
+from tests.platform_skips import SLOW, assert_same_picture, require_hardware_gl, same_picture
 from tests.waiting import GUARD_SECONDS, wait_until
 
 pytestmark = pytest.mark.usefixtures("gpu")
@@ -199,8 +199,8 @@ class TestWhatItHandsOver:
         finally:
             background.close()
         assert first is not None and later is not None
-        assert np.array_equal(first, screen.direct(0))
-        assert np.array_equal(later, screen.direct(5))
+        assert_same_picture(first, screen.direct(0))
+        assert_same_picture(later, screen.direct(5))
         # 取り違えたら気付けるように、2 つのコマは別の絵であることも押さえる
         assert not np.array_equal(first, later)
 
@@ -222,14 +222,14 @@ class TestWhatItHandsOver:
             # 直した直後 出せる物があれば、どれも直した後の絵
             for frame in range(4):
                 early = screen.shown(background, frame)
-                assert early is None or np.array_equal(early, expected[frame]), frame
+                assert early is None or same_picture(early, expected[frame]), frame
             _wait_until(lambda: len(background.cached) == 4)
             # 貯め直した後 4 枚とも直した後の絵
             later = {frame: screen.shown(background, frame) for frame in range(4)}
         finally:
             background.close()
         for frame, shown in later.items():
-            assert shown is not None and np.array_equal(shown, expected[frame]), frame
+            assert shown is not None and same_picture(shown, expected[frame]), frame
 
     def test_a_frame_drawn_across_an_edit_is_not_handed_over(
         self,
@@ -283,7 +283,7 @@ class TestWhatItHandsOver:
             background.close()
         assert stale is None, "編集の前に描いた絵を渡している"
         assert shown is not None
-        assert np.array_equal(shown, screen.direct(0, edited))
+        assert_same_picture(shown, screen.direct(0, edited))
 
 
 class TestWaitingForTheWorker:

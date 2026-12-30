@@ -41,7 +41,7 @@ from tests.engine.test_camera_render import (
     _render,
     _screen_copier,
 )
-from tests.platform_skips import APPLE_HUGE_SHAPES, require_not_apple_software
+from tests.platform_skips import APPLE_HUGE_SHAPES, assert_same_picture, require_not_apple_software
 
 BACKGROUND = 10
 
@@ -169,7 +169,7 @@ def test_props_repeat_with_the_seed(gl_context: OffscreenGLContext) -> None:
     again = _render(gl_context, (), _camera(), _props_clip(1))
     other = _render(gl_context, (), _camera(), _props_clip(2))
     assert _drawn(first) > 500
-    assert np.array_equal(first, again)
+    assert_same_picture(first, again)
     assert not np.array_equal(first, other)
 
 

@@ -16,6 +16,7 @@ import re
 
 from OpenGL import GL
 
+from sashimono.engine.gl_format import SHADER_VERSION_LINE
 from sashimono.engine.gpu import glutil
 from tests.platform_skips import APPLE_SOFTWARE_RENDERER
 
@@ -51,9 +52,9 @@ def install() -> None:
     """シェーダを組む所へ挟む その場の描き手が macOS のソフトウェアの物のときだけ替える"""
     plain = glutil._compile
 
-    def compiled(kind: int, source: str) -> int:
+    def compiled(kind: int, source: str, version_line: str = SHADER_VERSION_LINE) -> int:
         raw = GL.glGetString(GL.GL_RENDERER) or b""
         apple = APPLE_SOFTWARE_RENDERER in raw.decode("ascii", "replace").lower()
-        return plain(kind, steady(source) if apple else source)
+        return plain(kind, steady(source) if apple else source, version_line)
 
     glutil._compile = compiled

@@ -45,6 +45,7 @@ from sashimono.engine.decode import probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.gpu.glutil import Program
 from sashimono.engine.render import FrameRenderer
+from tests.platform_skips import assert_same_picture, same_picture
 
 WIDTH, HEIGHT = 600, 600
 
@@ -469,7 +470,7 @@ class TestMotionBlur:
         # 止まった物までぶらすと、文字や背景がいつもにじんで見える
         blur = registry.require("motion_blur").create(shutter=2.0)
         source = _square((255, 255, 255), 60)
-        assert np.array_equal(_render(gl, _shape(source)), _render(gl, _shape(source, blur)))
+        assert_same_picture(_render(gl, _shape(source)), _render(gl, _shape(source, blur)))
 
     def test_a_fast_move_is_not_split_into_copies(self, gl: OffscreenGLContext) -> None:
         # 重ねる数より速く動いても、重ねた絵の間を 2 画素までに詰める（段にならない）
@@ -517,7 +518,7 @@ class TestMotionBlur:
         source = _square((255, 255, 255), 60)
         sharp = _render(gl, _shape(source, moving), 20)
         image = _render(gl, _shape(source, region, blur, moving), 20)
-        assert (not np.array_equal(sharp, image)) == blurred
+        assert (not same_picture(sharp, image)) == blurred
 
     def test_a_blur_in_an_open_feathered_filter_is_mixed_once(self, gl: OffscreenGLContext) -> None:
         # 部分フィルタが並びの最後まで開いたままブラーを含むと、前は一度閉じた絵をぶらして
@@ -867,7 +868,7 @@ class TestMotionBlur:
             Keyframe(frame=4, value=1e-9),
             Keyframe(frame=7, value=0.0),
         )
-        assert np.array_equal(alone, both)
+        assert_same_picture(alone, both)
 
     def test_a_curve_returning_inside_a_long_window_is_blurred(
         self, gl: OffscreenGLContext
@@ -911,7 +912,7 @@ class TestMotionBlur:
         blur = registry.require("motion_blur").create(shutter=2.0, samples=10)
         source = _square((255, 255, 255), 60)
         sharp = _render(gl, _shape(source, moving), 20)
-        assert np.array_equal(_render(gl, _shape(source, blur, moving), 20), sharp)
+        assert_same_picture(_render(gl, _shape(source, blur, moving), 20), sharp)
 
     def test_keys_too_far_apart_for_a_float_are_read_between_frames(
         self, gl: OffscreenGLContext
@@ -926,7 +927,7 @@ class TestMotionBlur:
         blur = registry.require("motion_blur").create(shutter=2.0, samples=10)
         source = _square((255, 255, 255), 60)
         sharp = _render(gl, _shape(source, moving), 20)
-        assert np.array_equal(_render(gl, _shape(source, blur, moving), 20), sharp)
+        assert_same_picture(_render(gl, _shape(source, blur, moving), 20), sharp)
 
     def test_a_huge_gap_keeps_the_sample_count_in_range(self) -> None:
         # 有限でも大きな間（float の上限の 1/63 より大きい）に重ねる数を掛けると無限大になり、
@@ -951,7 +952,7 @@ class TestMotionBlur:
         blur = registry.require("motion_blur").create(shutter=2.0, samples=10)
         sharp = _render(gl, self._moving(), 20)
         monkeypatch.setattr(processing, "_travel", lambda *_: math.inf)
-        assert np.array_equal(_render(gl, self._moving(blur), 20), sharp)
+        assert_same_picture(_render(gl, self._moving(blur), 20), sharp)
 
     def test_the_ends_of_every_span_are_probed_before_the_splits(self) -> None:
         # X が 2 フレームごとに向きを変え、窓に 20 の動く区間がある 前は区間を等しく分けた

@@ -59,6 +59,7 @@ from sashimono.engine.gpu import (
 from sashimono.engine.gpu.glutil import FULL_RECT
 from sashimono.engine.render import FrameRenderer, RenderQuality
 from tests.media_fixtures import libx264_available
+from tests.platform_skips import assert_same_picture
 
 WIDTH, HEIGHT = 480, 270
 SETTINGS = ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(30))
@@ -691,7 +692,7 @@ def test_a_soft_tail_at_the_edge_is_not_taken_for_an_edge(
         texture.release()
         processor.release()
         compositor.release()
-    assert np.array_equal(seen[0], seen[1]), "ぼけた裾の読む位置が動いた"
+    assert_same_picture(seen[0], seen[1], "ぼけた裾の読む位置が動いた")
 
 
 def test_the_rim_of_the_placed_frame_is_not_blurred() -> None:

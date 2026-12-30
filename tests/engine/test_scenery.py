@@ -63,7 +63,7 @@ from sashimono.effects.sources import (
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
 from sashimono.engine.render import renderer as renderer_module
-from tests.platform_skips import SLOW, require_not_apple_software
+from tests.platform_skips import SLOW, assert_same_picture, require_not_apple_software
 
 #: macOS の CI の描き手で 1 本 5〜24 分かかる試験を飛ばす理由（#678） この 17 本でファイルの時間の
 #: 7 割を使う ほかの試験は macOS でも走らせる 同じ CPU でも速い llvmpipe（Linux の CI）は通しで見る
@@ -396,7 +396,7 @@ class TestLightRainPreview:
         try:
             same = exact.render(20).astype(np.float64)
             light.set_rain_passes(None)
-            assert float(np.abs(light.render(20).astype(np.float64) - same).max()) == 0.0
+            assert_same_picture(light.render(20).astype(np.float64), same)
         finally:
             exact.close()
             light.close()
@@ -1077,7 +1077,7 @@ def test_no_shape_reaches_beyond_its_bounds(
     for project, picture in zip(projects, drawn, strict=True):
         assert picture[:, :, :3].any()
         (wide,) = _render(project, gl_context, 0)
-        assert np.abs(picture - wide).max() == 0.0
+        assert_same_picture(picture, wide)
 
 
 class TestGrains:
@@ -1107,7 +1107,7 @@ class TestGrains:
 
         use(shader.replace(stop, ""))
         for project, picture in zip(projects, drawn, strict=True):
-            assert np.array_equal(_render(project, gl_context, 30)[0], picture)
+            assert_same_picture(_render(project, gl_context, 30)[0], picture)
         # 調べた層の数を明るさで出す 12 層の全部で白
         counted = shader.replace(stop, f"{stop} visited += 1.0;").replace(
             "float alpha = 0.0;", "float alpha = 0.0; float visited = 0.0;"

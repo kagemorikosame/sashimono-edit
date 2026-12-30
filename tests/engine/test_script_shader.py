@@ -14,6 +14,9 @@ from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.gpu.glutil import ShaderError
 from sashimono.engine.render.script_shader import ScriptShaderRunner
 
+#: 通らない本文
+BROKEN = "void main() { this is not glsl }"
+
 HLSL = (
     "Texture2D a : register(t0);\n"
     "Texture2D b : register(t1);\n"
@@ -88,10 +91,15 @@ def test_a_failed_shader_leaves_nothing_and_is_not_built_again(
     monkeypatch.setattr(GL, "glCreateShader", create)
     monkeypatch.setattr(GL, "glDeleteShader", delete)
     runner = ScriptShaderRunner()
-    broken = PixelShader(source="void main() { this is not glsl }", textures=(), constants=0)
+    broken = PixelShader(source=BROKEN, textures=(), constants=0, older=(BROKEN,))
+    counts = []
     for _ in range(3):
         with pytest.raises(ShaderError):
             runner.run(broken, [], (4, 4), [])
-    assert len(made) == 2
+        counts.append(len(made))
+    # 4.30 を受けない機械では、1 度目の組みが頂点シェーダで止まる 数は機械で変わるので、増えない
+    # 事を見る
+    assert counts[0] > 0
+    assert counts == [counts[0]] * 3
     assert sorted(made) == sorted(deleted)
     runner.release()

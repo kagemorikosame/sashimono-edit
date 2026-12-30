@@ -38,6 +38,7 @@ from sashimono.engine.encode import ExportSettings, export_project
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
 from tests.media_fixtures import SampleMedia, make_silent_gap
+from tests.platform_skips import assert_same_picture
 
 pytestmark = pytest.mark.usefixtures("gpu")
 
@@ -119,7 +120,7 @@ def _assert_same(before: Project, after: Project, context: OffscreenGLContext) -
     for frame, left, right in zip(
         _FRAMES, _frames(before, context), _frames(after, context), strict=True
     ):
-        assert np.array_equal(left, right), f"{frame} フレーム目の絵が違う"
+        assert_same_picture(left, right, f"{frame} フレーム目の絵が違う")
     left_sound, right_sound = _sound(before), _sound(after)
     assert float(np.abs(left_sound).max()) > 0.01, "変換前が無音で、比べる意味が無い"
     # 音量と定位を写した音量調整は、トラックの音量と同じ倍率を浮動小数で求め直すので
@@ -183,7 +184,7 @@ def test_the_exports_match(sample_av: SampleMedia, music: Path, tmp_path: Path) 
     (left_pictures, left_sound), (right_pictures, right_sound) = map(decoded, outputs)
     assert len(left_pictures) == len(right_pictures) > 0
     for number, (a, b) in enumerate(zip(left_pictures, right_pictures, strict=True)):
-        assert np.array_equal(a, b), f"{number} 枚目の絵が違う"
+        assert_same_picture(a, b, f"{number} 枚目の絵が違う")
     assert left_sound.shape == right_sound.shape
     # 16 bit へ丸めるので、丸めの境目にあった値が 1 段ずれることはある
     assert np.abs(left_sound.astype(np.int32) - right_sound.astype(np.int32)).max() <= 1

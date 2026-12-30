@@ -34,6 +34,7 @@ from sashimono.engine.gpu import ShaderError, yuv
 from sashimono.engine.gpu.yuv import COLOR_TOLERANCE
 from sashimono.engine.render import FrameRenderer
 from tests.media_fixtures import SampleMedia
+from tests.platform_skips import assert_same_picture
 
 WIDTH, HEIGHT = 32, 16
 
@@ -788,7 +789,7 @@ class TestExport:
         left, right = _planes(gpu), _planes(cpu)
         assert len(left) == len(right) == 12
         for number, (a, b) in enumerate(zip(left, right, strict=True)):
-            assert np.array_equal(a, b), f"{number} 枚目が CPU の道と違う（欠けたか順が乱れた）"
+            assert_same_picture(a, b, f"{number} 枚目が CPU の道と違う（欠けたか順が乱れた）")
         assert _samples(gpu) == _samples(cpu) > 0, "書き直しで音の長さが変わった"
         assert len(notices) == 1 and "CPU" in notices[0]
         assert seen == sorted(seen), f"進み具合が戻った: {seen}"
@@ -843,7 +844,7 @@ class TestExport:
         left, right = _planes(gpu), _planes(cpu)
         assert len(left) == len(right) == 12
         for number, (a, b) in enumerate(zip(left, right, strict=True)):
-            assert np.array_equal(a, b), f"{number} 枚目が CPU の道と違う"
+            assert_same_picture(a, b, f"{number} 枚目が CPU の道と違う")
         assert _samples(gpu) == _samples(cpu) > 0
         assert len(notices) == 1 and "CPU" in notices[0]
 

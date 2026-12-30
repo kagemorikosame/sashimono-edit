@@ -36,6 +36,7 @@ from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.gpu.effects import EffectProcessor
 from sashimono.engine.gpu.glutil import ScreenQuad, Texture
 from sashimono.engine.render import FrameRenderer
+from tests.platform_skips import assert_same_picture
 
 WIDTH, HEIGHT = 128, 64
 #: 縞の幅（画素） 粒やぼかしの幅より細くして、掛かれば必ず色が変わるようにする
@@ -340,7 +341,7 @@ class TestInAFilterClip:
         left_edge = 80 - 40 - 15
         right_edge = 80 + 40 - 15
         assert abs(done[row, left_edge, 0] - plain[row, left_edge, 0]) > 30
-        assert np.array_equal(done[:, 80:], plain[:, 80:])
+        assert_same_picture(done[:, 80:], plain[:, 80:])
         assert done[row, right_edge, 0] == plain[row, right_edge, 0]
 
 
@@ -419,7 +420,7 @@ class TestAviutlEdge:
             box = {"region_width": 41.0, "region_height": 23.0, "feather": 0.0}
             first = self._dark(apply, shape=shape, manner="native", **box)
             second = self._dark(apply, shape=shape, manner="aviutl", **box)
-            assert np.array_equal(first, second)
+            assert_same_picture(first, second, white=1.0)
 
     def test_an_unturned_region_does_not_trust_the_cosine(self, apply: Apply) -> None:
         # cos(0) が 1 より少し小さい描き手（macOS）で、回していない範囲の縁の 1 周が薄く塗られた
@@ -440,4 +441,6 @@ class TestAviutlEdge:
     def test_the_plain_manner_is_the_default(self, apply: Apply) -> None:
         # 既定が AviUtl2 の側になると、今までの作品の境目が開いただけで変わる
         box = {"region_width": 60.0, "region_height": 40.0, "feather": 20.0}
-        assert np.array_equal(self._dark(apply, **box), self._dark(apply, manner="native", **box))
+        assert_same_picture(
+            self._dark(apply, **box), self._dark(apply, manner="native", **box), white=1.0
+        )

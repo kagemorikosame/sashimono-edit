@@ -24,6 +24,7 @@ import re
 from dataclasses import dataclass
 
 from sashimono.compat.aviutl.glsl410 import plain_glsl
+from sashimono.core.identifiers import unused_name
 
 __all__ = ["HlslError", "PixelShader", "shader_blocks", "translate_pixel_shader"]
 
@@ -36,12 +37,15 @@ class HlslError(ValueError):
 class PixelShader:
     """GLSL にしたピクセルシェーダ"""
 
-    #: 断片シェーダの本文 版の行（``#version``）は組む側が頭に付ける
+    #: 断片シェーダの本文 GLSL 4.30 で組む 版の行（``#version``）は組む側が頭に付ける
     source: str
     #: ``register(tN)`` の N の順の資源の名前 ``sampler2D`` の uniform の名前と同じ
     textures: tuple[str, ...]
     #: 定数の配列（float）の長さ 定数を持たなければ 0
     constants: int
+    #: ``source`` を組めなかった機械（4.1 しか無い macOS）で、GLSL 4.10 として順に試す本文
+    #: 書き換えない物が先で、書き換えた物が後 今まで描けていた機械には、どちらも触れない
+    older: tuple[str, ...] = ()
 
 
 #: ``--[[pixelshader@登録名:`` から ``]]`` まで Lua の長い注釈なので、本文としては走らない
@@ -79,17 +83,15 @@ _FUNCTIONS = {
     "lerp": "mix",
     "frac": "fract",
     "rsqrt": "inversesqrt",
-    "atan2": "_atan2",
+    "atan2": "atan",
     "ddx": "dFdx",
     "ddy": "dFdy",
 }
 
-#: HLSL から移した本文にだけ許す拡張 求める OpenGL を 4.1 へ下げる前（#678）は GLSL 4.30 で
-#: 組んでいたので、スカラーの成分の繰り返し（``x.xxx``）・波かっこの初期値・配列の配列を使う台本が
-#: 通っていた 4.10 の決まりだけにすると、今まで描けていた台本が Windows でも描けなくなる
-#: ``enable`` は拡張の無い機械（macOS）では警告だけになる そこでも通るよう、よく出る書き方は
-#: :mod:`~sashimono.compat.aviutl.glsl410` が 4.10 の形へ書き換える 書き換えられない物
-#: （配列の配列など）は macOS だけ通らず、ほかの通らない HLSL と同じく理由が互換性レポートに残る
+#: 4.10 で組む本文にだけ許す拡張 4.30 を受けない機械でも、ドライバがこの拡張を持っていれば、
+#: 書き換えなくても通る ``enable`` は拡張の無い機械（macOS）では警告だけになる そこではよく出る
+#: 書き方を :mod:`~sashimono.compat.aviutl.glsl410` が 4.10 の形へ書き換える 残りは通らず、ほかの
+#: 通らない HLSL と同じく理由が互換性レポートに残る
 _EXTENSIONS = """#extension GL_ARB_shading_language_420pack : enable
 #extension GL_ARB_arrays_of_arrays : enable"""
 
@@ -111,11 +113,15 @@ float fmod(float x, float y) { return x - y * trunc(x / y); }
 vec2 fmod(vec2 x, vec2 y) { return x - y * trunc(x / y); }
 vec3 fmod(vec3 x, vec3 y) { return x - y * trunc(x / y); }
 vec4 fmod(vec4 x, vec4 y) { return x - y * trunc(x / y); }
-// x が -0.0 の時に角が 180 度逆になる描き手がある（effects の angle_of と同じ #678）
-float _atan2(float y, float x) { return atan(y, x == 0.0 ? 1e-30 : x); }
-vec2 _atan2(vec2 y, vec2 x) { return vec2(_atan2(y.x, x.x), _atan2(y.y, x.y)); }
-vec3 _atan2(vec3 y, vec3 x) { return vec3(_atan2(y.xy, x.xy), _atan2(y.z, x.z)); }
-vec4 _atan2(vec4 y, vec4 x) { return vec4(_atan2(y.xy, x.xy), _atan2(y.zw, x.zw)); }
+"""
+
+#: 4.10 の本文で ``atan`` の代わりに呼ぶ関数 x が -0.0 の時に角が 180 度逆になる描き手
+#: （macOS のソフトウェアの描き手）がある（effects の angle_of と同じ #678）
+_SAFE_ATAN = """
+float SAFE_ATAN(float y, float x) { return atan(y, x == 0.0 ? 1e-30 : x); }
+vec2 SAFE_ATAN(vec2 y, vec2 x) { return vec2(SAFE_ATAN(y.x, x.x), SAFE_ATAN(y.y, x.y)); }
+vec3 SAFE_ATAN(vec3 y, vec3 x) { return vec3(SAFE_ATAN(y.xy, x.xy), SAFE_ATAN(y.z, x.z)); }
+vec4 SAFE_ATAN(vec4 y, vec4 x) { return vec4(SAFE_ATAN(y.xy, x.xy), SAFE_ATAN(y.zw, x.zw)); }
 """
 
 #: 移せない書き方 見つけたら理由にして断る
@@ -222,21 +228,12 @@ def translate_pixel_shader(hlsl: str, entry: str) -> PixelShader:
         body = re.sub(rf"\b{hlsl_name}\b", glsl_name, body)
         uniforms = re.sub(rf"\b{hlsl_name}\b", glsl_name, uniforms)
         setup = re.sub(rf"\b{hlsl_name}\b", glsl_name, setup)
-    for hlsl_name, glsl_name in _FUNCTIONS.items():
-        body = re.sub(rf"\b{hlsl_name}\s*\(", f"{glsl_name}(", body)
     body = _FLOAT_SUFFIX.sub(lambda match: match.group(0)[:-1], body)
-    spreads, body = plain_glsl(body)
 
     declared = "\n".join(f"uniform sampler2D {textures[index]};" for index in sorted(textures))
-    source = "\n".join(
+    head = "\n".join(("in vec2 v_uv;", "out vec4 frag_color;", declared, uniforms, _HELPERS))
+    tail = "\n".join(
         (
-            _EXTENSIONS,
-            "in vec2 v_uv;",
-            "out vec4 frag_color;",
-            declared,
-            uniforms,
-            _HELPERS + spreads,
-            body,
             "void main() {",
             setup,
             f"    vec4 color = {_ENTRY}(vec4(gl_FragCoord.xy, gl_FragCoord.z, 1.0), v_uv);",
@@ -247,11 +244,30 @@ def translate_pixel_shader(hlsl: str, entry: str) -> PixelShader:
             "}",
         )
     )
+    source = "\n".join((head, _named(body, _FUNCTIONS), tail))
+    # 角の関数を差し替えた物を先に試す 定数の式の中では自分の関数を呼べず組めないので、
+    # 差し替えない物も後ろに置く
+    safe = unused_name("_atan2", source)
+    bodies = [_named(body, _FUNCTIONS)]
+    if re.search(r"\batan2\s*\(", body):
+        functions = _SAFE_ATAN.replace("SAFE_ATAN", safe)
+        bodies.insert(0, functions + _named(body, _FUNCTIONS | {"atan2": safe}))
+    bodies += [plain_glsl(each) for each in bodies]
+    older = [f"{_EXTENSIONS}\n{head}\n{each}\n{tail}" for each in bodies]
     return PixelShader(
         source=source,
         textures=tuple(textures[index] for index in sorted(textures)),
         constants=constants,
+        # 直す所の無い本文は、書き換えた物も同じになる
+        older=tuple(dict.fromkeys(older)),
     )
+
+
+def _named(body: str, functions: dict[str, str]) -> str:
+    """HLSL の関数の呼び出しを、GLSL の名前にする"""
+    for hlsl_name, glsl_name in functions.items():
+        body = re.sub(rf"\b{hlsl_name}\s*\(", f"{glsl_name}(", body)
+    return body
 
 
 def _strip_comments(text: str) -> str:

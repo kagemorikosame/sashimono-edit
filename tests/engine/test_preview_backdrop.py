@@ -39,6 +39,7 @@ from sashimono.engine.render.backdrop import (
 )
 from sashimono.engine.render.background import BackgroundPrefetch
 from sashimono.engine.render.prefetch import PreviewCache
+from tests.platform_skips import assert_same_picture
 
 pytestmark = pytest.mark.usefixtures("gpu")
 
@@ -116,7 +117,7 @@ class TestTheOutputStaysBlack:
         finally:
             fresh.close()
             used.close()
-        assert np.array_equal(before, after)
+        assert_same_picture(before, after)
         assert _shades(after) == {(0, 0, 0)}
         assert (after[:, :, 3] == 255).all()
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 
+import numpy as np
 import pytest
 from PySide6.QtGui import QFontDatabase
 
@@ -69,16 +70,41 @@ SLOW = "1 コマを描くのに GPU の何倍もかかり、待つ上限の中�
 APPLE_HUGE_SHAPES = "画面よりずっと大きい四角が、大きさによって丸ごと消える"
 
 
-#: 同じ描き手は、同じ絵を 2 回描くと数画素が 1/255 だけ違う事がある（#678） 復号したコマは毎回
-#: 同じで、先に復号する並びの数を変えずに描き直しても起きた 1 画素も違わない事を見る試験は合わない
-APPLE_UNSTEADY = "同じ絵を描き直すと、数画素が 1/255 だけ違う"
-
-
 def require_not_apple_software(why: str) -> None:
     """macOS の仮の機械のソフトウェアの描き手（CI）なら試験を飛ばす 本物の GPU では走る"""
     renderer = gl_renderer()
     if APPLE_SOFTWARE_RENDERER in renderer.lower():
         pytest.skip(f"GL が macOS のソフトウェアの描き手（{renderer}） {why}")
+
+
+def same_picture(first: np.ndarray, second: np.ndarray, *, white: float = 255.0) -> bool:
+    """同じ物を描き直した 2 枚が、1 画素も違わないか ``white`` は 1.0 の明るさを表す値
+
+    GL で描いた絵どうしを比べる試験は、``np.array_equal`` ではなくこれを使う macOS の仮の機械の
+    描き手は、同じ絵を描き直すと数画素が 1/255 だけ違う事がある（#678） 砕け散る を
+    描き直して比べると、8,655 組のうち 2,780 組で 9 画素までが違い、差はどれも 1/255 だった
+    四角だけの絵は 1 組も違わなかった 描き手がその物の時だけ、1/255 までを同じとみなす
+    """
+    if first.shape != second.shape:
+        return False
+    if np.array_equal(first, second):
+        return True
+    if APPLE_SOFTWARE_RENDERER not in gl_renderer().lower():
+        return False
+    gap = np.abs(first.astype(np.float64) - second.astype(np.float64)).max()
+    return bool(gap <= white / 255.0 + 1e-6)
+
+
+def assert_same_picture(
+    first: np.ndarray, second: np.ndarray, why: object = "絵が違う", *, white: float = 255.0
+) -> None:
+    """:func:`same_picture` でなければ、違う画素の数と差の大きさを添えて落とす"""
+    if same_picture(first, second, white=white):
+        return
+    if first.shape != second.shape:
+        pytest.fail(f"{why} 大きさが違う {first.shape} と {second.shape}")
+    gap = np.abs(first.astype(np.float64) - second.astype(np.float64))
+    pytest.fail(f"{why} 違う値 {int(np.count_nonzero(gap))} 個 最大の差 {gap.max():g}")
 
 
 def require_hardware_gl(why: str) -> None:
