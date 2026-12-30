@@ -29,6 +29,7 @@ from sashimono.core.model import (
     Keyframe,
     MediaItem,
     ParamValue,
+    PictureWalk,
     Project,
     ProjectSettings,
     Scene,
@@ -38,6 +39,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.reframe import AUTO, CENTER, FOLLOW, STEADY, ReframeError
 from sashimono.core.timebase import FrameRate
+from sashimono.engine import reframe
 from sashimono.engine.reframe import ReframeRequest, plan_reframe, tracked_media
 from sashimono.engine.scenes import SceneSignal
 from sashimono.engine.subject import SUBJECT_BINS, SUBJECT_SECONDS, SubjectTrack
@@ -457,6 +459,40 @@ class TestTheGroups:
         project = _project(video_media, (outer,), (inner,), (_video(video_media),))
         with pytest.raises(ReframeError, match="グループ制御"):
             plan_reframe(project, REQUEST, {})
+
+    @pytest.mark.parametrize("revived", [True, False])
+    def test_a_disabled_group_is_judged_alone(self, video_media: MediaItem, revived: bool) -> None:
+        # 無効のグループは後で戻せるので、有効と見て断る 有効な物とまとめて 1 度に数えると、
+        # 無効の物が抜けて通り、戻した時に縦の枠がずれる
+        # 逆に、ほかの無効の物まで有効と見ると、止めていないはずの物が止まったことになって通る
+        mover = _group(pos_x=200.0)
+        assert mover.source is not None
+        mover = replace(mover, source=mover.source.with_param(GROUP_LAYERS, 0), enabled=not revived)
+        stopper = replace(_group(), enabled=False, group_target=False)
+        project = _project(video_media, (mover,), (stopper,), (_video(video_media),))
+        with pytest.raises(ReframeError, match="グループ制御"):
+            plan_reframe(project, REQUEST, {})
+
+    def test_groups_do_not_walk_the_whole_work_each(
+        self, video_media: MediaItem, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # グループごとに全部の切れ目をたどると掛け算になり、字幕の多い作品の作り替えが止まる
+        made = 0
+
+        def counted(*args: Any, **more: Any) -> PictureWalk:
+            nonlocal made
+            made += 1
+            return PictureWalk(*args, **more)
+
+        monkeypatch.setattr(reframe, "PictureWalk", counted)
+        captions = tuple(
+            replace(_text("字幕"), timeline_start=at * 30, duration=30) for at in range(10)
+        )
+        layers = [layer for _ in range(12) for layer in ((_group(pos_x=9.0),), captions)]
+        project = _project(video_media, (_video(video_media),), *layers)
+        assert len(plan_reframe(project, REQUEST, {}).overlays) == 12 * 11
+        # 切れ目は字幕の頭の 10 か所（終わりの 300 は背景も終わっている）
+        assert made == 10
 
     def test_a_turned_group_is_refused(self, video_media: MediaItem) -> None:
         # 回したグループの位置を横と縦で別の比にすると、受け持つ字幕どうしの並びが崩れる

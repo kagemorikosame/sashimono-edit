@@ -20,7 +20,6 @@ from sashimono.core.model import (
     PictureWalk,
     Project,
     Timeline,
-    Track,
 )
 from sashimono.engine.camera3d import CameraView, camera_view, flat_effects, plane_option
 from sashimono.engine.render.groups import grouped
@@ -39,25 +38,26 @@ __all__ = [
     "canvas_map",
     "placed_outline",
     "placed_region",
-    "stages_of",
+    "walk_of",
     "whole_map",
 ]
 
 
-def stages_of(
+def walk_of(
     project: Project,
     timeline: Timeline,
-    track: Track,
     frame: int,
     *,
     through_camera: bool = True,
     depth: int = 0,
-) -> tuple[PictureStage, ...]:
-    """``timeline`` の ``frame`` で ``track`` の絵が通る段 描かれなければ空
+) -> PictureWalk:
+    """``timeline`` の ``frame`` の絵が通る段を答える係
+
+    同じ時刻のほかのトラックも聞くなら使い回す 物の数だけ作ると、同じ分け方を毎回やり直す
 
     ``depth`` は ``timeline`` を描く入れ子の深さ（置いたシーンの中なら 1 から）
     """
-    walk = PictureWalk(
+    return PictureWalk(
         timeline.picture_tracks(),
         timeline.active_picture_tracks(),
         frame,
@@ -66,7 +66,6 @@ def stages_of(
         through_camera=through_camera,
         depth=depth,
     )
-    return walk.stages(track.id)
 
 
 @dataclass(frozen=True, slots=True)

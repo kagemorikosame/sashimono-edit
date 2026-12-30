@@ -25,6 +25,7 @@ from sashimono.core.model import (
     EffectId,
     MediaId,
     PictureStage,
+    PictureWalk,
     Project,
     Track,
 )
@@ -58,7 +59,7 @@ from sashimono.engine.render.outline import (
     has_outline,
     is_generated,
 )
-from sashimono.engine.render.placement import placed_outline, placed_region, stages_of
+from sashimono.engine.render.placement import placed_outline, placed_region, walk_of
 from sashimono.engine.render.region_outline import RegionFrame, region_effects
 from sashimono.ui.camera_handles import (
     camera_commands,
@@ -232,6 +233,8 @@ class PreviewWidget(QOpenGLWidget):
         super().__init__(parent)  # type: ignore[arg-type]
         self._project = project
         self._frame = 0
+        #: 最後に外枠を求めた時の作品・コマ・カメラを通すかと、その時の段を答える係
+        self._walk: tuple[Project, int, bool, PictureWalk] | None = None
         self._quality = FULL_QUALITY
         self._renderer: FrameRenderer | None = None
         #: プレビュー用の控えの置き場 **書き出しには渡さない**
@@ -1093,18 +1096,21 @@ class PreviewWidget(QOpenGLWidget):
 
         描く側と同じ分け方（:class:`~sashimono.core.model.PictureWalk`） 正面から見る表示なら
         カメラ制御は無い物として通す
+
+        係は作品とコマが同じ間は使い回す 掴む時と磁石は映っている物すべての枠を続けて聞くので、
+        物ごとに作ると、入れ子の多い作品で押してから動き出すまでが止まる 作品は変えると別の物に
+        なるので、同じ物かだけを見れば、編集の後の古い答えは返らない
         """
         timeline = self._project.timeline
         located = timeline.locate_clip(clip.id)
         if located is None:
             return ()
-        return stages_of(
-            self._project,
-            timeline,
-            located[0],
-            self._frame,
-            through_camera=self._camera_view,
-        )
+        project, frame, through_camera = self._project, self._frame, self._camera_view
+        kept = self._walk
+        if kept is None or kept[0] is not project or kept[1:3] != (frame, through_camera):
+            walk = walk_of(project, timeline, frame, through_camera=through_camera)
+            self._walk = kept = (project, frame, through_camera, walk)
+        return kept[3].stages(located[0].id)
 
     def _extent_of(
         self, clip: Clip

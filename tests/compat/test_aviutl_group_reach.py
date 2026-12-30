@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from random import Random
 from typing import Any
 
 import numpy as np
@@ -16,8 +17,23 @@ import pytest
 
 from sashimono.compat.aviutl import motion
 from sashimono.compat.aviutl.aup2 import Aup2Project, parse_aup2
-from sashimono.compat.aviutl.exo import LAYER_LIMIT, ExoParseError, load_exo, parse_exo
-from sashimono.compat.aviutl.group_reach import SoundControl, _window, with_sound_controls
+from sashimono.compat.aviutl.exo import (
+    LAYER_LIMIT,
+    ExoEntry,
+    ExoObject,
+    ExoParseError,
+    load_exo,
+    parse_exo,
+)
+from sashimono.compat.aviutl.group_reach import (
+    COMPOSITE,
+    GROUP_CONTROL,
+    REACH_KEY,
+    SoundControl,
+    _window,
+    still_in_composites,
+    with_sound_controls,
+)
 from sashimono.compat.aviutl.mapping import map_exo, map_object, map_objects
 from sashimono.compat.aviutl.motion import BakeTally, animated_value, bake_budget, is_curved
 from sashimono.compat.aviutl.report import CompatibilityReport
@@ -1159,6 +1175,154 @@ class TestPictureGroup:
         assert items[0].clip.source is not None
         assert items[0].clip.source.params[GROUP_LAYERS] == reach
         assert bool(missing) is counted
+
+    @pytest.mark.parametrize("outside", [1, 3])
+    def test_an_unsettled_reach_is_passed_outward(self, outside: int) -> None:
+        """内の書かれた数を届く先と見て外を縮めると、後半にレイヤー 5・6 の物が外の絵から落ち、
+        合成されずに素のまま出る 記録にも出ないので、理由が分からない（#679 の審査）"""
+        blend = "画像合成(オブジェクト)\n対象レイヤー数="
+        report = CompatibilityReport()
+        document = parse_aup2(
+            _text(
+                *((layer, FULL, (f"{blend}0",)) for layer in range(outside)),
+                (outside, FULL, (f"{blend}2",)),
+                (outside + 1, (0, 14), (f"{blend}1",)),
+                (outside + 1, (15, 29), (f"{blend}3",)),
+                (outside + 3, FULL, (SHAPE,)),
+                (outside + 4, FULL, (SHAPE,)),
+            )
+        )
+        items = map_objects(document.root.as_exo(), RATE, report=report)
+        assert self._reaches(items) == [*[0] * outside, 2, 1, 3]
+        # 決められなかった合成ごとに数える 1 件にまとめると、直す所が 1 つに見える
+        assert dict(report.missing) == {
+            "入れ子の画像合成(オブジェクト)（内の合成の届く先が時刻で違う）": outside + 1
+        }
+
+    def test_a_moving_reach_inside_leaves_the_outer_composite(self) -> None:
+        # 内の届く先は動く数の先頭の値で止めて写す それを本当の届く先と見て外を縮めると、
+        # 動いた先の物が外の絵から落ちる
+        blend = "画像合成(オブジェクト)\n対象レイヤー数="
+        items, missing = _items(
+            parse_aup2(
+                _text(
+                    (0, FULL, (f"{blend}0",)),
+                    (1, FULL, (f"{blend}1,4,直線移動,0",)),
+                    (2, FULL, (SHAPE,)),
+                    (4, FULL, (SHAPE,)),
+                )
+            )
+        )
+        assert self._reaches(items) == [0, 1]
+        assert "入れ子の画像合成(オブジェクト)（内の合成の届く先が時刻で違う）" in missing
+
+    def test_marks_match_the_plain_definition(self) -> None:
+        """絞り方を間違えると、合成の中の物が動き出すか、外の物まで止まる 読み込みは止まらず、
+        絵だけが変わるので、乱数の並びで全部の組を比べた答えと突き合わせる"""
+        line = "画像合成(オブジェクト)の中のグループ制御（合成が時間の一部だけ 中の動きを止めない）"
+        names = [COMPOSITE, COMPOSITE, GROUP_CONTROL, GROUP_CONTROL, "図形", "図形", "カメラ制御"]
+        random = Random(679)
+        marked = partly = filmed = 0
+        for _ in range(600):
+            objects = []
+            for index in range(random.randint(4, 16)):
+                start = random.randint(0, 20)
+                end = start + random.randint(0, 25)
+                name = random.choice(names)
+                params = {REACH_KEY: str(random.randint(0, 4))}
+                objects.append(
+                    ExoObject(
+                        index=index,
+                        layer=random.randint(0, 8),
+                        start=start,
+                        end=end,
+                        group_target=random.random() < 0.8,
+                        entries=(ExoEntry(name, params, generation=2),),
+                    )
+                )
+            hidden = frozenset(random.sample(range(9), random.randint(0, 2)))
+            shown = [obj for obj in objects if obj.layer not in hidden]
+
+            def holds(outer: ExoObject, inner: ExoObject) -> bool:
+                reach, distance = int(outer.entries[0].params[REACH_KEY]), inner.layer - outer.layer
+                return (
+                    distance > 0
+                    and (reach == 0 or distance <= reach)
+                    and outer.start <= inner.end
+                    and inner.start <= outer.end
+                )
+
+            composites = [obj for obj in shown if obj.entries[0].name == COMPOSITE]
+            groups = [obj for obj in shown if obj.entries[0].name == GROUP_CONTROL]
+            expected, uneven = set(), False
+            for obj in shown:
+                if not obj.group_target or obj in groups:
+                    continue
+                for composite in composites:
+                    if holds(composite, obj) and any(
+                        composite.layer < group.layer
+                        and holds(group, obj)
+                        and group.start <= composite.end
+                        and composite.start <= group.end
+                        and max(composite.start, group.start, obj.start)
+                        <= min(composite.end, group.end, obj.end)
+                        for group in groups
+                    ):
+                        if composite.start <= obj.start and obj.end <= composite.end:
+                            expected.add((max(1, obj.layer), obj.start))
+                        else:
+                            uneven = True
+            cameras = [obj for obj in shown if obj.entries[0].name == "カメラ制御"]
+            camera = any(holds(composite, obj) for composite in composites for obj in cameras)
+            report = CompatibilityReport()
+            assert still_in_composites(objects, report, hidden) == expected
+            assert (line in report.missing) is uneven
+            assert any("中のカメラ制御" in told for told in report.missing) is camera
+            marked, partly, filmed = marked + bool(expected), partly + uneven, filmed + camera
+        # 何も当たらない並びばかりなら、比べたことにならない
+        assert min(marked, partly, filmed) > 50
+
+    def test_a_group_that_comes_last_still_marks(self) -> None:
+        # 時間の頭だけを見て手前のグループを決めると、後から始まるグループが合成の中の物を動かす
+        items, missing = _items(
+            parse_aup2(
+                _text(
+                    (0, (0, 4), (_picture_group(0),)),
+                    (1, FULL, ("画像合成(オブジェクト)\n対象レイヤー数=0",)),
+                    (2, (10, 29), (_picture_group(0),)),
+                    (3, FULL, (SHAPE,)),
+                )
+            )
+        )
+        assert not items[-1].clip.group_target
+        assert not missing
+
+    @pytest.mark.parametrize("near", [True, False])
+    def test_many_composites_do_not_multiply_the_groups(self, near: bool) -> None:
+        """物と合成の組ごとに全部のグループを見ると、100 個ずつで 100 万回になり、数百個ずつの
+        作品は読み込みが数秒止まる 時間は機械で揺れるので、レイヤーの番号を読んだ回数で見る"""
+        count = 100
+        asked = 0
+
+        class Counted(ExoObject):
+            def __getattribute__(self, name: str) -> object:
+                nonlocal asked
+                asked += name == "layer"
+                return super().__getattribute__(name)
+
+        def made(layer: int, start: int, end: int, name: str, reach: int) -> ExoObject:
+            entry = ExoEntry(name, {REACH_KEY: str(reach)}, generation=2)
+            return Counted(index=0, layer=layer, start=start, end=end, entries=(entry,))
+
+        # グループ制御が図形より手前にある並びと、間にあっても対象レイヤー数が足りない並び
+        layers = range(2, 2 + count) if near else range(500, 500 + count)
+        objects = [
+            *(made(1, at * 10, at * 10 + 9, COMPOSITE, 0) for at in range(count)),
+            *(made(layer, 0, count * 10, GROUP_CONTROL, 1) for layer in layers),
+            *(made(200 + at, 0, count * 10, "図形", 0) for at in range(count)),
+        ]
+        still_in_composites(objects, CompatibilityReport())
+        assert asked <= 20 * count * count
 
     @pytest.mark.parametrize(("reach", "counted"), [(0, True), (1, True), (None, False)])
     def test_a_camera_inside_a_composite_is_counted(self, reach: int | None, counted: bool) -> None:

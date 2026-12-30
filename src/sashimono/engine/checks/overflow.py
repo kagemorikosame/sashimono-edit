@@ -15,15 +15,11 @@ import math
 from dataclasses import dataclass, field
 from fractions import Fraction
 
-from sashimono.core.model import Clip, Project, Timeline, Track
+from sashimono.core.model import Clip, PictureWalk, Project, Timeline, Track
 from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.core.timebase import seconds_to_frame
 from sashimono.engine.checks.scan import TEXT_OVERFLOW, CheckLimits, Run
-from sashimono.engine.render.placement import (
-    canvas_map,
-    placed_outline,
-    stages_of,
-)
+from sashimono.engine.render.placement import canvas_map, placed_outline, walk_of
 from sashimono.engine.render.plane_map import PlaneMap
 from sashimono.engine.render.renderer import FrameRenderer
 
@@ -85,6 +81,8 @@ class OverflowScan:
         self._seen: dict[str, _Seen] = {}
         #: 測るコマ → そのコマで測る字幕と、置いたシーン（中の字幕はそのコマで探す）
         self._plan: dict[int, list[tuple[Track, Clip]]] = {}
+        #: 測っている 1 コマの間だけ使い回す、段を答える係 （タイムライン, 中の時刻, 深さ）ごと
+        self._walks: dict[tuple[int, int, int], PictureWalk] = {}
         step = max(1, round(float(project.rate.fps) * SAMPLE_SECONDS))
         timeline = project.timeline
         for track in timeline.active_picture_tracks():
@@ -155,6 +153,8 @@ class OverflowScan:
 
     def measure(self, renderer: FrameRenderer, frame: int, canvas: tuple[int, int]) -> None:
         """``frame`` で測る字幕を測る ``canvas`` はレンダラの合成の大きさ"""
+        # 係は時刻で替わる 前のコマの分を残すと、長い作品で測った時刻の数だけ溜まる
+        self._walks.clear()
         for track, clip in self._plan.get(frame, ()):
             self._measure(
                 renderer,
@@ -168,6 +168,20 @@ class OverflowScan:
                 (),
                 0,
             )
+
+    def _walk(self, timeline: Timeline, local: int, depth: int) -> PictureWalk:
+        """``timeline`` の ``local`` のコマの係 字幕ごとに作ると、同じ分け方を字幕の数だけ繰り返す
+
+        覚えるのはタイムラインの中の分け方だけ 置いたシーンの配置（``place``）は含まないので、同じ
+        シーンを 2 か所に置いても、それぞれの所で測れる（#679 の審査）
+        """
+        # タイムラインは作品が持ち続けるので、測る間に番号が別の物へ使い回されることは無い
+        key = (id(timeline), local, depth)
+        walk = self._walks.get(key)
+        if walk is None:
+            walk = walk_of(self._project, timeline, local, depth=depth)
+            self._walks[key] = walk
+        return walk
 
     def _measure(
         self,
@@ -188,7 +202,7 @@ class OverflowScan:
         外側のクリップの配置（位置・大きさ・回転・グループ制御）で動かした所で測る
         レンダラと同じく、シーンは画面と同じ大きさの絵に描いてから 1 本のクリップとして置く
         """
-        stages = stages_of(self._project, timeline, track, local, depth=depth)
+        stages = self._walk(timeline, local, depth).stages(track.id)
         if not stages:
             return
         if clip.scene_id is not None:

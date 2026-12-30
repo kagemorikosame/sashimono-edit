@@ -10,6 +10,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Callable, Iterator
 from dataclasses import replace
+from fractions import Fraction
 from typing import cast
 
 import numpy as np
@@ -29,6 +30,9 @@ from sashimono.core.model import (
     PictureWalk,
     Project,
     ProjectSettings,
+    Scene,
+    SceneId,
+    Timeline,
     Track,
     TrackKind,
 )
@@ -36,11 +40,12 @@ from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.sources import CAMERA, SHAPE, TEXT
 from sashimono.effects.space import CUBE
+from sashimono.engine.checks import overflow
 from sashimono.engine.checks.overflow import OverflowScan
 from sashimono.engine.checks.scan import CheckLimits
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
-from sashimono.engine.render.placement import placed_outline, stages_of
+from sashimono.engine.render.placement import placed_outline, walk_of
 from sashimono.engine.shapes3d import stands_in_3d
 
 SIZE = (320, 180)
@@ -111,10 +116,15 @@ def _project(*clips: Clip) -> Project:
             width=SIZE[0], height=SIZE[1], frame_rate=FrameRate(30), layer_mode=LayerMode.MIXED
         )
     )
+    return base.with_timeline(_stacked(base.timeline, clips))
+
+
+def _stacked(timeline: Timeline, clips: tuple[Clip, ...]) -> Timeline:
+    """``clips`` を 1 本ずつ、奥から重ねる"""
     tracks = tuple(
         Track(TrackKind.VIDEO, f"V{number + 1}", (clip,)) for number, clip in enumerate(clips)
     )
-    return base.with_timeline(replace(base.timeline, tracks=tracks))
+    return replace(timeline, tracks=tracks)
 
 
 def _shape(target: bool) -> Clip:
@@ -132,7 +142,7 @@ def _gap(renderer: FrameRenderer, project: Project) -> float | None:
     outline = placed_outline(
         project,
         clip,
-        stages_of(project, project.timeline, track, 0),
+        walk_of(project, project.timeline, 0).stages(track.id),
         0,
         canvas=SIZE,
         extent=renderer.object_extent(clip, 0),
@@ -205,6 +215,77 @@ def test_a_caption_behind_the_camera_is_not_measured() -> None:
     # カメラより手前へ回った字は画面に出ない 無限遠の隅で測ると、途方もない量を返す
     caption = _placed(Clip(timeline_start=0, duration=10, source=TEXT.create()), pos_z=-900.0)
     assert not _overflow(_camera(), caption)
+
+
+def _with_scenes(outer: tuple[Clip, ...], *scenes: tuple[SceneId, tuple[Clip, ...]]) -> Project:
+    """``outer`` を本編に、``scenes`` を場面にした作品"""
+    base = _project()
+    made = tuple(
+        Scene(name=str(scene_id), timeline=_stacked(base.timeline, clips), id=scene_id)
+        for scene_id, clips in scenes
+    )
+    # 無いシーンを指すクリップは作品に置けないので、本編と一度に入れる
+    return replace(base, timeline=_stacked(base.timeline, outer), scenes=made)
+
+
+def _found(project: Project, frame: int) -> dict[str, float | int | str | bool]:
+    """``frame`` だけを測って、置いた所（``in_scene_clip``）ごとのはみ出し"""
+    scan = OverflowScan(project, 0, 10, CheckLimits())
+    scan.measure(cast(FrameRenderer, _Measured()), frame, SIZE)
+    return {str(run.values.get("in_scene_clip")): run.values["overflow_px"] for run in scan.runs()}
+
+
+def test_captions_at_one_moment_share_the_grouping(monkeypatch: pytest.MonkeyPatch) -> None:
+    """字幕ごとに分け直すと、入れ子の合成のある作品の検査が、同時に出る字幕の数の 2 乗で遅くなる
+    （256 本で 1 コマに 1 秒 #679 の審査） 測り終えたコマの分を残すと、長い作品で溜まる"""
+    made: list[int] = []
+
+    def counted(project: Project, timeline: Timeline, frame: int, *, depth: int) -> PictureWalk:
+        made.append(frame)
+        return walk_of(project, timeline, frame, depth=depth)
+
+    monkeypatch.setattr(overflow, "walk_of", counted)
+    captions = [
+        _placed(Clip(timeline_start=0, duration=10, source=TEXT.create())) for _ in "字幕群"
+    ]
+    first = replace(_group(0, as_one=True, pos_x=150.0), duration=5)
+    scan = OverflowScan(_project(first, *captions), 0, 10, CheckLimits())
+    for frame in (0, 9, 0):
+        scan.measure(cast(FrameRenderer, _Measured()), frame, SIZE)
+    assert made == [0, 9, 0]
+    assert [(run.start, run.end) for run in scan.runs()] == [(0, 1)] * len(captions)
+
+
+def test_two_placements_of_a_scene_are_measured_apart() -> None:
+    # 同じ場面でも、置いた所・中の時刻・深さが違えば別の絵になる 段の答えを混ぜると、画面に
+    # 収まっている方の字幕まではみ出したと言うか、はみ出した方を見落とす
+    caption = _placed(Clip(timeline_start=0, duration=10, source=TEXT.create()))
+    mover = replace(_group(0, as_one=True, pos_x=150.0), duration=5)
+    scene = SceneId("場面")
+    early = _placed(Clip(timeline_start=0, duration=5, scene_id=scene))
+    late = replace(
+        _placed(Clip(timeline_start=0, duration=5, scene_id=scene)), source_in=Fraction(5, 30)
+    )
+    aside = _placed(Clip(timeline_start=0, duration=5, scene_id=scene), pos_x=20.0)
+    project = _with_scenes((early, late, aside), (scene, (mover, caption)))
+    assert _found(project, 0) == {str(early.id): 30, str(aside.id): 50}
+
+
+def test_a_scene_at_the_limit_does_not_borrow_the_shallow_answer() -> None:
+    # 深さの上限では、まとめた絵は中ごと描かれない 浅い所の答えを使い回すと、描かれない字幕を
+    # はみ出しとして数え、直す所の無い物を指す
+    caption = _placed(Clip(timeline_start=0, duration=10, source=TEXT.create()))
+    names = [SceneId(f"場面{number}") for number in range(MAX_SCENE_DEPTH)]
+
+    def put(scene_id: SceneId) -> Clip:
+        return _placed(Clip(timeline_start=0, duration=10, scene_id=scene_id))
+
+    chain = [(outer, (put(inner),)) for outer, inner in itertools.pairwise(names)]
+    shallow, deep = put(names[-1]), put(names[0])
+    inside = (_group(0, as_one=True, pos_x=150.0), caption)
+    for order in ((shallow, deep), (deep, shallow)):
+        project = _with_scenes(order, *chain, (names[-1], inside))
+        assert _found(project, 0) == {str(shallow.id): 30}
 
 
 def _box(*clips: Clip) -> tuple[PictureStage, ...]:
