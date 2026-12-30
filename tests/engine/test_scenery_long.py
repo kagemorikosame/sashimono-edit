@@ -79,6 +79,31 @@ def _clock(
     return {name: list(rows) for name, rows in made.items()}
 
 
+def _fold(
+    source: SourceDefinition,
+    values: dict[str, float],
+    number: tuple[str, int, int],
+    period: float,
+    per_frame: float,
+) -> int:
+    """番号が端から端へ戻る直前のフレーム
+
+    ``number`` は見る番号の名前・行・列、``per_frame`` は 1 フレームで過ぎる升目の数
+    速さから出した所の前後で、番号が本当に戻る所を確かめて返す 戻らない所を返すと、折り返しで
+    絵が跳んでいても、何も起きない所を比べて通る
+    """
+    name, row, column = number
+    near = math.ceil(period / abs(per_frame))
+    ends = {(period - 1.0, 0.0), (0.0, period - 1.0)}
+    for frame in range(max(near - 2, 0), near + 2):
+        before, after = (
+            _clock(source, at, **values)[name][row][column] % period for at in (frame, frame + 1)
+        )
+        if (before, after) in ends:
+            return frame
+    raise AssertionError(f"{near} フレームの前後で番号が戻らない")
+
+
 def _repeated(picture: np.ndarray) -> int:
     """すぐ隣と同じ値に潰れた行と列の数 何も描かれていない行と列は数えない"""
     count = 0
@@ -133,9 +158,7 @@ def test_snow_falls_evenly_for_hours(gl_context: OffscreenGLContext) -> None:
     speed = 2.0 * FPS / 112.5
     values = {"count": 480.0, "speed": speed, "depth": 0.0, "sway_width": 0.0}
     cell = math.sqrt(WIDTH * HEIGHT / (values["count"] / 12.0))
-    turn = int(4096 * cell / 2.0)
-    before, after = (_clock(SNOW, f, **values)["fallen"][0][1] for f in (turn, turn + 1))
-    assert (before, after) == (4095.0, 0.0)
+    turn = _fold(SNOW, values, ("fallen", 0, 1), 4096.0, 2.0 / cell)
     _assert_falls(SNOW.create(**values), gl_context, 2, (0, *TIMES, turn))
 
 
@@ -160,46 +183,33 @@ def test_turned_rain_falls_evenly_for_hours(gl_context: OffscreenGLContext, angl
     ):
         if abs(way) < 1e-6:
             continue
-        # 符号によらず、1 周した所で番号が端から端へ戻る 割り切れる時は 1 つ手前
-        near = int(period * size / (4.0 * abs(way)))
-        places = [
-            _clock(RAIN, f, **values)["rain_moved"][0][axis] for f in range(near - 1, near + 2)
-        ]
-        turn = near - 1 if abs(places[1] - places[0]) == period - 1.0 else near
-        assert abs(places[turn - near + 2] - places[turn - near + 1]) == period - 1.0
-        folds.append(turn)
+        folds.append(_fold(RAIN, values, ("rain_moved", 0, axis), period, 4.0 * way / size))
+    assert folds
     shown = {name: value for name, value in values.items() if name != "spread_peak"}
     _assert_falls(RAIN.create(**shown), gl_context, 4, (0, *TIMES, *folds))
 
 
-@pytest.mark.parametrize("source", [CLOUDS, WATER], ids=lambda source: source.kind)
+@pytest.mark.parametrize(
+    ("source", "across", "through"),
+    [(CLOUDS, 8.0 * 0.3, 4.0 * 0.3), (WATER, 5.0 * 0.3, 0.2)],
+    ids=lambda value: value.kind if isinstance(value, SourceDefinition) else "",
+)
 def test_the_noise_does_not_jump_where_it_folds(
-    gl_context: OffscreenGLContext, source: SourceDefinition
+    gl_context: OffscreenGLContext, source: SourceDefinition, across: float, through: float
 ) -> None:
     """揺らぎは段ごとに升目が違う 1 段目の周期だけで巡らせると、2 段目からの模様が 1 フレームで
-    入れ替わる 時間の向きの番号（512 ごとに別の所を読む）も、境目でつながっていないと跳ぶ"""
-    values = {"direction": 90.0}
-    folds: list[int] = []
-    for octave in range(4):
-        for axis, size in ((0, 4096), (2, 512)):
-            # 番号が 1 周する所を、前後へ半分ずつ狭めて探す
-            def passed(frame: int, octave: int = octave, axis: int = axis) -> float:
-                clocks = _clock(source, frame, **values)
-                return clocks["drift_cell"][octave][axis]
+    入れ替わる 時間の向きの番号（512 ごとに別の所を読む）も、境目でつながっていないと跳ぶ
 
-            low, high = 0, 1
-            while passed(high) < size * 0.75:
-                low, high = high, high * 2
-                if high > 12 * HOUR:
-                    break
-            while high - low > 1:
-                middle = (low + high) // 2
-                here = passed(middle)
-                inside = here < size if axis == 2 else here >= passed(low)
-                low, high = (middle, high) if inside else (low, middle)
-            if low < 11 * HOUR - 6:
-                folds.append(low)
-    assert len(folds) >= 6
+    ``across`` と ``through`` は、既定の速さで 1 段目が 1 秒に過ぎる升目の数
+    """
+    values = {"direction": 90.0}
+    folds = [
+        _fold(source, values, ("drift_cell", octave, axis), period, speed * 2.03**octave / FPS)
+        for octave in range(4)
+        for axis, period, speed in ((0, 4096.0, across), (2, 512.0, through), (2, 4096.0, through))
+    ]
+    folds = [fold for fold in folds if fold < 10 * HOUR]
+    assert len(folds) >= 11
     for fold in folds:
         pictures = _render(source.create(**values), gl_context, *range(fold - 3, fold + 5))
         moves = [np.abs(b - a).mean() for a, b in itertools.pairwise(pictures)]
@@ -242,16 +252,25 @@ def test_rays_turn_evenly_for_hours(gl_context: OffscreenGLContext) -> None:
 
     usual = steps(0).mean()
     assert abs(usual) > 0.01
-    for frame in TIMES:
+    # 周の数を 12 ビットずつに分けた、上の桁へ繰り上がる所 この筋の速さは 12 ビットに収まるので、
+    # 上の桁の掛け算そのものの誤りはここでは見えない 見るのは、下の桁が 0 へ戻る時に跳ばない事
+    per_frame = 10.0 / math.tau / FPS
+    fold = _fold(FLARE, {"ray_change": 10.0}, ("ray_clock", 0, 1), 4096.0, per_frame)
+    for frame in (*TIMES, fold - 3):
         assert np.abs(steps(frame) / usual - 1.0).max() < 0.05, frame
 
 
 def test_the_blink_keeps_changing_after_hours(gl_context: OffscreenGLContext) -> None:
     """乱数の元が粗くなると、長いクリップの後ろで点滅が止まる"""
     blinking = FLARE.create(blink=1.0)
-    for frame in TIMES:
+    # 4096 フレームは、乱数の列を移る所
+    for frame in (*TIMES, 4096 - 15):
         shown = _render(blinking, gl_context, *range(frame, frame + 30))
         assert len({round(picture.mean(), 1) for picture in shown}) >= 10, frame
+    # 列を移らずに番号だけ戻すと、4096 フレームごとに同じ点滅を繰り返す
+    still = FLARE.create(blink=1.0, ray_change=0.0)
+    first, second = (_render(still, gl_context, *range(n, n + 8)) for n in (4096, 8192))
+    assert max(np.abs(a - b).mean() for a, b in zip(first, second, strict=True)) > 1.0
 
 
 def test_ripples_keep_their_phase() -> None:
