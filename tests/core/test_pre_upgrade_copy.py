@@ -2197,6 +2197,39 @@ class TestTheCopyOfAnApprovedSave:
             keep_pre_upgrade_of_approved(link, expect_now(link), writing=NEWEST_FORMAT_VERSION)
         assert not (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").exists()
 
+    @pytest.mark.parametrize("linked", [False, True], ids=["作品そのもの", "リンク"])
+    def test_a_same_sized_rewrite_within_one_clock_tick_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+    ) -> None:
+        """版を確かめた後、同じ大きさの別の中身へ更新時刻の刻みより速く書き換えられても断る
+
+        大きさと更新時刻だけで照らすと、確かめていない中身を前の版で開ける写しとして受け取る
+        （#665 Windows の CI で上の試験が 1 度見落とした） 刻みの競りは時刻を戻して起こす
+        """
+        if linked:
+            real, path = self._linked_current(tmp_path)
+        else:
+            real = path = tmp_path / "作品.sme"
+        before = _written(real, FORMAT_VERSION - 1)
+        original = copy_out_of_folder
+
+        def written_within_a_tick(source: Path, destination: Path, **options: Any) -> CopiedOut:
+            status = real.stat()
+            after = before.replace(f'"version": {FORMAT_VERSION - 1}', '"version": 1')
+            assert after != before
+            real.write_text(after, encoding="utf-8")
+            os.utime(real, ns=(status.st_atime_ns, status.st_mtime_ns))
+            assert (real.stat().st_size, real.stat().st_mtime_ns) == (
+                status.st_size,
+                status.st_mtime_ns,
+            )
+            return original(source, destination, **options)
+
+        monkeypatch.setattr(pre_upgrade, "copy_out_of_folder", written_within_a_tick)
+        with pin_folder(tmp_path.resolve()), pytest.raises(TargetChangedError):
+            keep_pre_upgrade_of_approved(path, expect_now(path), writing=NEWEST_FORMAT_VERSION)
+        assert not (tmp_path / f"作品.sme{PRE_UPGRADE_SUFFIX}").exists()
+
     def test_a_link_into_another_folder_is_saved_when_no_copy_is_needed(
         self, tmp_path: Path
     ) -> None:
