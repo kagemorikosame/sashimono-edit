@@ -239,6 +239,107 @@ class TestOverUnit:
         assert normal[..., :3].max() > 1.2
         assert np.abs(normal - over).max() <= 1.0 / 255.0
 
+    @pytest.mark.parametrize("encoded", [False, True], ids=["linear", "srgb"])
+    def test_light_is_added_to_the_picture_below(
+        self, gl_context: OffscreenGLContext, encoded: bool
+    ) -> None:
+        # 薄い光を、足して白で切ってから不透明度で混ぜると、明るい絵の上で弱くなる
+        # リニアの作品でも同じ量（sRGB の値）を足す 違うと、設定で光の強さが変わる
+        def lit(level: int, alpha: int) -> float:
+            with gl_context:
+                compositor = Compositor(8, 8, encoded=encoded)
+                base = Texture.from_array(np.full((8, 8, 4), (*[level] * 3, 255), dtype=np.uint8))
+                top = Texture.from_array(np.full((8, 8, 4), (*[255] * 3, alpha), dtype=np.uint8))
+                compositor.begin((0.0, 0.0, 0.0, 1.0))
+                compositor.draw(base)
+                compositor.draw(top, blend=BlendMode.ADD_LIGHT)
+                result = float(compositor.read()[4, 4, 0])
+                compositor.release()
+                base.release()
+                top.release()
+            return result
+
+        assert lit(192, 30) == pytest.approx(222.0, abs=1.0)
+        assert lit(230, 20) == pytest.approx(250.0, abs=1.0)
+        assert lit(230, 60) == 255.0
+
+    def test_light_looks_the_same_whatever_is_put_below_first(
+        self, gl_context: OffscreenGLContext
+    ) -> None:
+        # 透明な所へ描いて後から黒を敷いた光は、黒の上へ描いた光と同じ明るさ 食い違うと、
+        # リニアの作品で、シーンの中や透過で書き出した光だけが明るくなる（26 が 89 に見えた）
+        def shown(encoded: bool, base_alpha: int, alpha: int) -> tuple[float, float]:
+            with gl_context:
+                compositor = Compositor(8, 8, encoded=encoded)
+                black = Compositor(8, 8, encoded=encoded)
+                base = Texture.from_array(
+                    np.full((8, 8, 4), (128, 128, 128, base_alpha), dtype=np.uint8)
+                )
+                top = Texture.from_array(np.full((8, 8, 4), (*[255] * 3, alpha), dtype=np.uint8))
+                compositor.begin((0.0, 0.0, 0.0, 0.0))
+                found = []
+                full = Placement(0.0, 0.0, 8.0, 8.0)
+                compositor.draw(base)
+                for draw in (False, True):
+                    if draw:
+                        compositor.draw(top, blend=BlendMode.ADD_LIGHT)
+                    black.begin((0.0, 0.0, 0.0, 1.0))
+                    black.draw_handle(compositor.canvas.color, full, flip=False, premultiplied=True)
+                    found.append(float(black.read()[4, 4, 0]))
+                compositor.release()
+                black.release()
+                base.release()
+                top.release()
+            return found[0], found[1]
+
+        for base_alpha in (0, 128, 255):
+            for alpha in (26, 77):
+                for encoded in (True, False):
+                    before, after = shown(encoded, base_alpha, alpha)
+                    # 半透明の下地は、光を足す前からリニアと sRGB で見え方が違う（64 と 90）
+                    # 増えた量はどちらも光の量と同じ
+                    assert after - before == pytest.approx(alpha, abs=1.5), (base_alpha, encoded)
+
+    @pytest.mark.parametrize("encoded", [False, True], ids=["linear", "srgb"])
+    def test_two_lights_add_up_as_measured(
+        self, gl_context: OffscreenGLContext, encoded: bool
+    ) -> None:
+        """AviUtl2 に同じ光を 2 枚重ねさせた明るさ（``fad_twice_*``） 何も無い所の 2 枚目は
+        重ねた後の不透明度で止まる 黒の上と同じに足すと、重なった光だけが明る過ぎる"""
+
+        def shown(alpha: int, under: float) -> float:
+            compositor.begin((0.0, 0.0, 0.0, under))
+            top = Texture.from_array(np.full((8, 8, 4), (*[255] * 3, alpha), dtype=np.uint8))
+            for _ in range(2):
+                compositor.draw(top, blend=BlendMode.ADD_LIGHT)
+            compositor.underlay((0.0, 0.0, 0.0, 1.0))
+            top.release()
+            return float(compositor.read()[4, 4, 0])
+
+        with gl_context:
+            compositor = Compositor(8, 8, encoded=encoded)
+            for alpha, bare, black in (
+                (20, 38.5, 40.7),
+                (40, 73.6, 80.5),
+                (80, 133.9, 160.0),
+                (128, 191.7, 255.0),
+                (200, 242.7, 255.0),
+            ):
+                assert shown(alpha, 0.0) == pytest.approx(bare, abs=1.5), alpha
+                assert shown(alpha, 1.0) == pytest.approx(black, abs=1.5), alpha
+            compositor.release()
+
+    @pytest.mark.parametrize("encoded", [False, True], ids=["linear", "srgb"])
+    def test_light_does_not_darken_a_bright_backdrop(
+        self, gl_context: OffscreenGLContext, encoded: bool
+    ) -> None:
+        # 下の絵に溜まった 1 を越える値を白で止めると、光の届いた所だけが暗く沈む
+        clear = (0.0, 0.0, 0.0, 0.0)
+        drawn = self._draw(
+            gl_context, BlendMode.ADD_LIGHT, encoded=encoded, background=clear, hdr=2.0
+        )
+        assert drawn[..., :3].min() >= 2.0 - 1.0 / 255.0
+
 
 class TestProjection:
     def test_nothing_moves_when_flat(self) -> None:

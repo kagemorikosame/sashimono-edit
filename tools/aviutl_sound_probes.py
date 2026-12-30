@@ -59,11 +59,11 @@ type Blocks = list[list[str]]
 
 @dataclass(frozen=True)
 class Item:
-    """置く物 1 つ ``frames`` は見本の中のフレーム（始まり・終わり）"""
+    """置く物 1 つ ``frames`` は見本の中のフレーム（始まり・中間点・終わり）"""
 
     layer: int
     blocks: Blocks
-    frames: tuple[int, int] = (0, LENGTH - 1)
+    frames: tuple[int, ...] = (0, LENGTH - 1)
     header: tuple[str, ...] = ()
     scene: int = 0
 
@@ -376,6 +376,33 @@ def probes(folder: Path) -> tuple[SoundProbe, ...]:
             ),
         ),
     ]
+    # 中間点のある 補間移動 をグループの項目に使う 受け持つ物の頭がずれた物も見る
+    mid, early = (0, 10, 29), low()
+    for name, control in (
+        ("volume", [group("0,150,50,補間移動,0")]),
+        ("volume_back", [group("50,200,0,補間移動,0")]),
+        ("pan", [group(100, "-100,100,0,補間移動,0")]),
+        ("filter", [group(), block("音量調整", 音量="0,150,50,補間移動,0", 左右=0)]),
+        ("mono", [group(), block("モノラル化", 比率="-100.00,100.00,0.00,補間移動,0")]),
+        ("fade", [group(), block("音量フェード", イン="0.20,0.90,0.40,補間移動,0", アウト="0.00")]),
+    ):
+        heard = left if name == "mono" else early
+        found += [
+            SoundProbe(f"curve_{name}", (Item(0, control, mid), Item(1, heard))),
+            SoundProbe(f"curve_{name}_late", (Item(0, control, mid), Item(1, heard, (6, 24)))),
+        ]
+    # モノラル化 と、量が動く物の順 AviUtl2 の音のフィルタは 音量調整・音量フェード・
+    # モノラル化 の 3 つだけで、コンプレッサーのように音の大きさで効き方が変わる物は無い
+    loud = block("音量調整", 音量="0,500,直線移動,0", 左右="-100,100,直線移動,0")
+    fade = block("音量フェード", イン="0.50", アウト="0.00")
+    turning = block("モノラル化", 比率="-100.00,100.00,直線移動,0")
+    for name, filters in (
+        ("loud_fade_mono", [loud, fade, turning]),
+        ("mono_fade_loud", [turning, fade, loud]),
+        ("fade_mono_loud", [fade, turning, loud]),
+    ):
+        one(f"mix_clip_{name}", [group()], [*left, *filters])
+        one(f"mix_group_{name}", [group(), *filters], left)
     # 項目の行が無いときの既定
     one("none_clip_fade", [group()], [*low(), block("音量フェード")])
     found += [
@@ -473,7 +500,7 @@ def project_text(target: Path, chosen: tuple[SoundProbe, ...], folder: Path) -> 
         if item.scene:
             out.append(f"scene={item.scene}")
         out.append(f"layer={item.layer}")
-        out.append(f"frame={at + item.frames[0]},{at + item.frames[1]}")
+        out.append(f"frame={','.join(str(at + frame) for frame in item.frames)}")
         out.extend(item.header)
         for index, lines in enumerate(item.blocks):
             out.append(f"[{number}.{index}]")

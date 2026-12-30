@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -106,6 +107,35 @@ def _heard(*objects: tuple[int, tuple[int, int], tuple[str, ...]], **more: float
 
 
 FULL = (0, 29)
+
+
+class TestBlurredLights:
+    """グループ制御に積んだ モーションブラー と光（#595 の ``fad_by_group_motion_*``）"""
+
+    BLUR = "モーションブラー\n間隔=1.00\n分解能=10"
+    LIGHT = ("フレア", "標準描画")
+
+    def _noted(self, *objects: Any, off: tuple[int, ...] = (), hidden: int = -1) -> bool:
+        _, missing = _items(parse_aup2(_text(*objects, off=off)), frozenset({hidden}))
+        return any("グループ制御のモーションブラー" in line for line in missing)
+
+    def test_the_brighter_light_is_reported(self) -> None:
+        """AviUtl2 では光が 2 倍近く明るくなる 黙って読むと、暗くなった理由が分からない"""
+        group = (0, FULL, ("グループ制御\n対象レイヤー数=1", self.BLUR))
+        for name in ("フレア", "レンズフレア"):
+            assert self._noted(group, (1, FULL, (name, "標準描画")))
+
+    def test_what_is_not_changed_is_not_reported(self) -> None:
+        """届かない光やふつうの絵まで数えると、同じ絵が出ているのに直せない物として出る"""
+        group = (0, FULL, ("グループ制御\n対象レイヤー数=1", self.BLUR))
+        assert not self._noted(group, (1, FULL, ("図形", "標準描画")))
+        assert not self._noted(group, (2, FULL, self.LIGHT))
+        assert not self._noted(group, (1, (60, 89), self.LIGHT))
+        assert not self._noted(group, (1, FULL, self.LIGHT), off=(1,))
+        plain = (0, FULL, ("グループ制御\n対象レイヤー数=1", "ぼかし\n範囲=5"))
+        assert not self._noted(plain, (1, FULL, self.LIGHT))
+        layer = _items(parse_aup2(_text(group)))[0][0].layer
+        assert not self._noted(group, (1, FULL, self.LIGHT), hidden=layer)
 
 
 class TestSoundGroup:
@@ -845,6 +875,63 @@ def _picture_group(layers: int) -> str:
 
 
 SHAPE = "図形\n図形の種類=四角形\nサイズ=100"
+
+
+def _place(body: str, points: str = "0,20,59") -> list[tuple[float, float]]:
+    """部分フィルタの範囲の中心（右と上が正）を 20 フレームおきに"""
+    head = f"部分フィルタ\n{body}\nサイズ=300\nマスクの種類=円"
+    text = _text((0, (0, 59), (head, "単色化\n強さ=100"))).replace("frame=0,59", f"frame={points}")
+    (item,), missing = _items(parse_aup2(text))
+    assert not missing
+    (region,) = (e for e in item.clip.effects if e.kind == "partial_filter")
+    x, y = region.params["center_x"], region.params["center_y"]
+    assert isinstance(x, AnimatedValue) and isinstance(y, AnimatedValue)
+    return [(x.at(frame), y.at(frame)) for frame in (6, 24, 42)]
+
+
+class TestTwoAxes:
+    """X と Y だけの組（部分フィルタ・基本出力） 数は AviUtl2 に描かせた円の中心"""
+
+    def test_a_curve_uses_the_partner(self) -> None:
+        # 1 行ずつ読むと 33 画素、Z もある組と同じ式だと 9 画素、範囲が物からずれて動く
+        found = _place("X=-500,500,0,補間移動,0\nY=0,300,-300,補間移動,0\nGroup=1")
+        for (x, y), (wide, down) in zip(
+            found, ((-116.0, 146.0), (498.0, 254.5), (274.0, -29.0)), strict=True
+        ):
+            assert x == pytest.approx(wide, abs=0.8)
+            assert y == pytest.approx(-down, abs=0.8)
+
+    def test_a_turning_move_goes_straight(self) -> None:
+        # 3 軸の角度と見て回すと、範囲が動かずに残る
+        found = _place("X=-300,300,直線移動(回転),0\nY=0,200,直線移動(回転),0\nGroup=1", "0,59")
+        for (x, y), (wide, down) in zip(
+            found, ((-239.0, 20.0), (-56.0, 81.0), (127.0, 142.5)), strict=True
+        ):
+            assert x == pytest.approx(wide, abs=0.8)
+            assert y == pytest.approx(-down, abs=0.8)
+
+    def test_a_basic_output_is_two_axes(self) -> None:
+        # Z の行が抜けた 3 軸の組と見ると、フレームバッファの絵が 9 画素ずれて動く（cur01）
+        place = "基本出力\nX=-500,500,0,補間移動,0\nY=0,300,-300,補間移動,0\nGroup=1"
+        text = _text((0, (0, 59), ("フレームバッファ", place)))
+        (item,), _ = _items(parse_aup2(text.replace("frame=0,59", "frame=0,20,59")))
+        (placed,) = (e for e in item.clip.effects if e.kind == "transform")
+        x, y = placed.params["pos_x"], placed.params["pos_y"]
+        assert isinstance(x, AnimatedValue) and isinstance(y, AnimatedValue)
+        for frame, wide, down in ((6, -116.0, 146.0), (24, 498.0, 254.5), (42, 274.0, -29.0)):
+            assert x.at(frame) == pytest.approx(wide, abs=0.8)
+            assert y.at(frame) == pytest.approx(-down, abs=0.8)
+
+    def test_a_missing_line_does_not_make_two_axes(self) -> None:
+        """標準描画 の Z の行が抜けた物まで 2 軸と見ると、行を書いた時と違う道を通る（cur03）"""
+        places = []
+        for third in ("Z=0.00\n", ""):
+            draw = f"標準描画\nX=-500,500,0,補間移動,0\nY=0,300,-300,補間移動,0\n{third}Group=1"
+            text = _text((0, (0, 59), (SHAPE, draw))).replace("frame=0,59", "frame=0,20,59")
+            (item,), _ = _items(parse_aup2(text))
+            (placed,) = (e for e in item.clip.effects if e.kind == "transform")
+            places.append((placed.params["pos_x"], placed.params["pos_y"]))
+        assert places[0] == places[1]
 
 
 class TestPictureGroup:

@@ -153,6 +153,7 @@
     "雲": "Clouds",
     "生成": "Generate",
     "モーションブラー": "Motion blur",
-    "粒子化": "Disintegrate"
+    "粒子化": "Disintegrate",
+    "パーティクル出力": "Particle output"
   }
 }

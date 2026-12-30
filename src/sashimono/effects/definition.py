@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+import numpy as np
 
 from sashimono.core.model import AnimatedValue, Effect, ParamValue
 from sashimono.effects.edges import MoveEdges
@@ -26,6 +28,8 @@ __all__ = [
     "EffectDefinition",
     "EffectRegistry",
     "Pieces",
+    "QuadMoment",
+    "Quads",
     "object_pivot",
     "registry",
     "turned_object",
@@ -63,6 +67,54 @@ class Pieces:
     #: 一辺の下限（画面の画素） 細かすぎる升目で四角の数が膨らまないように止める
     minimum: float
     vertex_shader: str
+
+
+@dataclass(frozen=True, slots=True)
+class QuadMoment:
+    """四角の表（:class:`Quads`）を作るときの時刻と、合成先の大きさ"""
+
+    #: クリップの頭からのフレーム
+    frame: int
+    fps: float
+    #: クリップの長さ（フレーム）
+    duration: int
+    #: 画面の画素 1 つが合成の画素いくつ分か 画質を落としたプレビューで 1 より小さい
+    scale: float
+    #: 合成先の真ん中から中身のいちばん遠い角まで（合成の画素） 四角が画面に掛かるかを測る
+    reach: float
+    #: 合成先の幅と高さの半分（合成の画素）
+    half_width: float
+    half_height: float
+
+
+@dataclass(frozen=True, slots=True)
+class Quads:
+    """絵を何枚もの四角として、CPU で作った表のとおりに置くエフェクトの描き方（パーティクル出力）
+
+    シェーダの項目は今のフレームの値しか受け取れない 粒が**生まれた時の値**で動く物は、
+    粒ごとの位置と向きを ``table`` が表にして渡す（1 行が四角 1 枚で ``vec4`` 3 つ分の 12 個）
+    エンジンは表を区切って uniform の配列 ``u_quads`` へ入れ、並びの順に重ねて描く
+    頂点シェーダの ``QUAD_BATCH`` はエンジンが 1 回に描く枚数へ置き換える
+    ``fragment_shader`` は **事前乗算** の色を返す
+    """
+
+    vertex_shader: str
+    table: Callable[[Mapping[str, ParamValue], QuadMoment], np.ndarray]
+    #: 返す色が sRGB で符号化した値か 真なら、重ね終えてからエンジンがリニアへ戻す
+    encoded: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ClockMoment:
+    """時計（:attr:`EffectDefinition.clock`）を作るときの時刻と、絵の大きさ"""
+
+    #: クリップの頭からのフレーム
+    frame: int
+    #: クリップの頭からの秒（倍精度 シェーダの ``u_time`` は単精度）
+    time: float
+    #: 絵の大きさ（画面の画素 合成の大きさを画質の倍率で割った物）
+    width: float
+    height: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +195,8 @@ class EffectDefinition:
     keeps_content: bool = False
     #: 画面いっぱいの四角 1 枚ではなく、升目ごとの四角で描くか（:class:`Pieces`）
     pieces: Pieces | None = None
+    #: 画面いっぱいの四角 1 枚ではなく、CPU で作った表のとおりの四角で描くか（:class:`Quads`）
+    quads: Quads | None = field(default=None, kw_only=True)
     #: 絵のまっすぐな縁を動かすエフェクトの、動かした後の縁の求め方
     #: （:mod:`sashimono.effects.edges`）
     #:
@@ -192,6 +246,16 @@ class EffectDefinition:
         default=None, compare=False, kw_only=True
     )
 
+    #: 時刻に比例して大きくなる量を、倍精度で余りにしてからシェーダへ渡す（名前 → ``vec4`` の並び）
+    #:
+    #: ``u_time`` は単精度で、10 時間では 1/256 秒刻みになる 掛け算でさらに大きくすると桁が
+    #: 落ち、長いクリップの後ろで絵が帯に崩れたり、震えて動いたりする
+    #: 受け取るのは、そのフレームで項目の uniform へ渡す数（:meth:`TrackSpec.scaled_at`）
+    clock: (
+        Callable[[Mapping[str, float], ClockMoment], Mapping[str, Sequence[tuple[float, ...]]]]
+        | None
+    ) = field(default=None, compare=False, kw_only=True)
+
     def exceeds_unit_with(self, params: Mapping[str, ParamValue]) -> bool:
         """``params`` のときに 1 を越える色を出すか :attr:`exceeds_unit` が無ければ偽
 
@@ -201,11 +265,15 @@ class EffectDefinition:
         """
         if self.exceeds_unit is None:
             return False
+        return self.exceeds_unit(self._settled(params))
+
+    def _settled(self, params: Mapping[str, ParamValue]) -> dict[str, ParamValue]:
+        """選択の欄を、GPU へ渡すときと同じ値に確かめた ``params``"""
         settled = dict(params)
         for parameter in self.parameters:
             if isinstance(parameter, SelectSpec):
                 settled[parameter.name] = parameter.coerce(params.get(parameter.name))
-        return self.exceeds_unit(settled)
+        return settled
 
     def unused_names(self, params: Mapping[str, ParamValue]) -> frozenset[str]:
         """``params`` のときに設定パネルへ出さない項目 :attr:`unused` が無ければ空"""
@@ -236,6 +304,11 @@ class EffectDefinition:
         unknown = [name for name, _ in self.idle_when if name not in names]
         if unknown:
             raise ValueError(f"{self.kind}: 何もしない値の項目が定義に無い: {unknown}")
+        if self.quads is not None and (
+            self.passes != 1 or self.fragment_shader is None or self.pieces is not None
+        ):
+            # 升目の四角と同じく 1 回しか描かない ほかの描き方と両方を持つと、片方が黙って捨てられる
+            raise ValueError(f"{self.kind}: 表の四角で描くのは 1 パスのシェーダだけ")
         if self.pieces is not None:
             # 下限は升目の一辺として割る数になる 0 や NaN を通すと、大きさの項目が 0 のときに
             # 升目の数が求まらず、プレビューも書き出しも例外で止まる

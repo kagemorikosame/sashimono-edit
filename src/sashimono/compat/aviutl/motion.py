@@ -158,6 +158,10 @@ _HOKAN_PACE = 1.125
 #: 画素なら 0.05 で、描いた位置は 1 画素も動かない 0.01 にしても絵は変わらず、点が 4 割増えた
 #: （600 動く 60 フレームの物で 1 行 13 点ほど）
 _HOKAN_TOLERANCE = 0.05
+#: 振れ幅の小さい物の差の上限は、振れ幅のこの割合まで（25 より小さい振れ幅で効く）
+#: 0.05 のままだと、秒や倍率のように 1 前後で動く項目が粗い曲線になる 音量フェード の イン を
+#: 0.20,0.90,0.40 と動かすと、音の大きさが AviUtl2 から 0.039 ずれた（#595 の ``curve_fade``）
+_HOKAN_FINE = 1.0 / 500.0
 #: 振れ幅の大きい物の差の上限は、振れ幅に対する割合で決める 絶対の差だけで区切ると、
 #: 振れ幅が桁違いの物（1e300 など）は 1 フレームずつまで区切り、長いオブジェクトで点が溢れる
 _HOKAN_RELATIVE = 1e-6
@@ -430,9 +434,14 @@ def _hokan_partners(
     合わせて中間点の速さを決めた（#661 の m9hk19〜m9hk58 X Y・X Z・中心X 中心Y・
     X軸回転 Z軸回転 で確かめた）
     旗の違う行は 1 行ずつ決まり、相手の値を見なかった（m9hk53 m9hk54）
+    軸が 2 つだけの組（部分フィルタ の X Y など）では、相手を 2 度数えた形になった（#595 の
+    ``opf16`` 1 度だけだと 9 画素、相手を見ないと 33 画素ずれ、2 度数えると 0.5 画素の内）
+    2 つだけの組の 補間移動(回転) も同じで、相手も (回転) の時だけ混ざった（``opf21`` ``opf22``）
     値の数が中間点と合わない行・参照式の行は、AviUtl2 の書いた物ではないので混ぜない
     """
-    if group is None or motion.method != "補間移動":
+    if group is None or not (
+        motion.method == "補間移動" or (motion.method == "補間移動(回転)" and _flat(group))
+    ):
         return []
     found: list[tuple[float, ...]] = []
     for index, raw in enumerate(group):
@@ -448,7 +457,12 @@ def _hokan_partners(
         ):
             continue
         found.append(other.values)
-    return found
+    return found * 2 if _flat(group) else found
+
+
+def _flat(group: Sequence[str | None]) -> bool:
+    """軸が 2 つだけの組か（部分フィルタ と 基本出力 の X Y など） 無い軸の行が ``None``"""
+    return sum(raw is not None for raw in group) == 2
 
 
 def _bakes(motion: Motion, group: Sequence[str | None] | None) -> bool:
@@ -457,7 +471,8 @@ def _bakes(motion: Motion, group: Sequence[str | None] | None) -> bool:
         return False
     if motion.method in _SCRIPTED or motion.method == _SPIN:
         return True
-    return motion.method in _ROTATED and group is not None
+    # 軸が 2 つだけの組はまっすぐ動くので焼かない 焼くと数えると、枠が尽きた時に余計に止まる
+    return motion.method in _ROTATED and group is not None and not _flat(group)
 
 
 def _scripted(
@@ -989,7 +1004,9 @@ class _HokanTrack:
         found: list[tuple[int, float, tuple[float, float, float, float] | None, bool]] = []
         spread = max(self.values) - min(self.values)
         reach = max(abs(slope) for slope in self.slopes)
-        tolerance = max(math.ldexp(_HOKAN_TOLERANCE, -shift), _HOKAN_RELATIVE * max(spread, reach))
+        size = max(spread, reach)
+        tolerance = min(math.ldexp(_HOKAN_TOLERANCE, -shift), _HOKAN_FINE * size)
+        tolerance = max(tolerance, _HOKAN_RELATIVE * size)
         for index in range(len(self.frames) - 1):
             left, right = self.frames[index], self.frames[index + 1]
             if (
@@ -2179,7 +2196,8 @@ def _turned(
     if len(motion.values) != len(points):
         # 両端へ寄せて回す 中間点の値は落ちるので記録に残す（:func:`animated_value` と同じ）
         log.note_missing(f"AviUtl の中間点より値が少ない: {label}")
-    if group is None or axis > 2:
+    if group is None or axis > 2 or _flat(group):
+        # 軸が 2 つだけの組は向きを持たず、(回転) の無い移動方法と同じに動いた（#595 の ``opf18``）
         return None
     if not _fits((left, right, 0.0) for left, right in itertools.pairwise(frames)):
         # 回らなくても区間の両端（と終わりの 1 つ手前）は打つ それだけで枠を越えるなら、

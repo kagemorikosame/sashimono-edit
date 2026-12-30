@@ -58,7 +58,13 @@ from sashimono.core.timebase import FrameRate, seconds_to_frame
 from sashimono.effects.definition import registry
 from sashimono.effects.easing import ease
 from sashimono.effects.retouch import OFFSCREEN_KIND
-from sashimono.effects.scenery import is_drawing, is_scenery, with_scenery
+from sashimono.effects.scenery import (
+    at_full_opacity,
+    is_drawing,
+    is_light,
+    is_scenery,
+    with_scenery,
+)
 from sashimono.effects.sources import CAMERA, PREVIOUS_OBJECT, PROPS_KIND
 from sashimono.effects.space import CAMERA_OPTION, MATERIAL
 from sashimono.engine.audio_shapes import spectrum_window
@@ -907,6 +913,10 @@ def _blend_of(clip: Clip, effects: tuple[Effect, ...], *, staging: str | None = 
     :attr:`BlendMode.OVER_UNIT_KEEP` にし（そこで止めると、後で本当の下の絵へ重ねるときに足す分が
     残らない）、元が通常以外なら越えた分を見ずに前と同じ通常で置く（後ろの効果が受け取る値を
     前の版から変えない）
+
+    加算で重ねる光（AviUtl2 と同じ効き方の フレア と レンズフレア）は :attr:`BlendMode.ADD_LIGHT`
+    ふつうの加算は「下と色を足して白で切る」後に不透明度で混ぜるので、薄い光が明るい絵の上で
+    弱くなる 光かは ``effects`` でなくクリップの中身で見る（:func:`is_light`）
     """
     if staging is not None:
         plain = _is_plain(clip.blend_mode) or _is_plain(staging)
@@ -918,6 +928,8 @@ def _blend_of(clip: Clip, effects: tuple[Effect, ...], *, staging: str | None = 
     blend = _selected(clip.blend_mode)
     if blend == BlendMode.NORMAL and _exceeds_unit(effects):
         return BlendMode.OVER_UNIT
+    if blend == BlendMode.ADD and is_light(clip):
+        return BlendMode.ADD_LIGHT
     return blend
 
 
@@ -2031,6 +2043,7 @@ class FrameRenderer:
         """
         drawings = tuple(effect for effect in gpu_effects if is_drawing(effect))
         rest = tuple(effect for effect in gpu_effects if not is_drawing(effect))
+        # 光の中へ移した不透明度は戻さない この後は絵として渡るので、ここでしか掛けられない
         bare = _as_normal(clip, effects=drawings, opacity=AnimatedValue(1.0))
         layer = self._layer("scenery_scripted", depth)
         outer = self._compositor
@@ -2372,7 +2385,7 @@ class FrameRenderer:
         板の無いカメラより下の絵だけ）になる（#650 の承認の講評）
         """
         layer = self._layer("below", depth)
-        shape = replace(clip, opacity=AnimatedValue(1.0))
+        shape = at_full_opacity(clip)
         outer_role, outer_seen = self._seen_role, self._framebuffer_seen.get(depth)
         self._seen_role = "framebuffer_seen_shape"
         try:
@@ -2751,9 +2764,8 @@ class FrameRenderer:
             return
         effects, solid = picture
         shown = replace(
-            camera,
+            at_full_opacity(camera),
             effects=effects,
-            opacity=AnimatedValue(1.0),
             timeline_start=solid.timeline_start,
             duration=solid.duration,
         )
@@ -2946,7 +2958,7 @@ class FrameRenderer:
                     partial(
                         self._draw_camera,
                         target,
-                        _as_normal(camera_clip, opacity=AnimatedValue(1.0)),
+                        _as_normal(at_full_opacity(camera_clip)),
                         [_Shot(target, rest, (), None)],
                         frame,
                         rate,
@@ -3365,6 +3377,7 @@ class FrameRenderer:
         if not before:
             return
         below_track, below_clip = before[-1]
+        below_clip = at_full_opacity(below_clip)
         picture = _as_normal(
             below_clip,
             effects=tuple(
@@ -3372,7 +3385,6 @@ class FrameRenderer:
                 for effect in below_clip.effects
                 if not (effect.fixed and effect.kind in PICTURE_FIXED)
             ),
-            opacity=AnimatedValue(1.0),
         )
         # 直前オブジェクトを重ねたときは下の写しをさらに写す 段ごとに合成先を分けないと、
         # 写している最中の絵へ下の写しを描き込んでしまう

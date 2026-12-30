@@ -34,7 +34,7 @@ from sashimono.core.commands.fixed import loose_slot
 from sashimono.core.model import AnimatedValue, Clip, Effect, ParamValue, Track
 from sashimono.effects import registry
 from sashimono.effects.edges import moves_picture
-from sashimono.effects.scenery import is_drawing
+from sashimono.effects.scenery import is_drawing, is_light
 
 __all__ = ["grouped"]
 
@@ -49,6 +49,9 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
     loose: list[Effect] = []
     placements: list[Effect] = []
     factor = 1.0
+    # AviUtl2 の光は、グループ制御に積んだ効果を受けない（透明度・単色化で同じ絵のまま
+    # #595 の fad_by_group_*） 置き方だけが効くので、それだけを当てる
+    light = is_light(clip)
     # キーをずらして渡すのは、前の時刻を読むモーションブラーがある時だけ ずらすと読む側が
     # キーを全部写して並びを確かめ直すので、無い時は止めた値のまま渡す（前と同じ重さ）
     moving = _blurs_motion(clip.effects) or any(_blurs_motion(group.effects) for _, group in groups)
@@ -59,6 +62,8 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
             # 風景を描く内部のエフェクトは、グループ制御に書かれていても当てない 当てると対象の
             # クリップの絵を読まずに上書きし、元の絵が消える（クリップの物は with_scenery が外す）
             if not effect.enabled or is_drawing(effect):
+                continue
+            if light and not effect.fixed:
                 continue
             definition = registry.get(effect.kind)
             params = (

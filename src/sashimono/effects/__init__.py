@@ -13,6 +13,7 @@ from sashimono.effects import grading as _grading
 from sashimono.effects import motion as _motion
 from sashimono.effects import optics as _optics
 from sashimono.effects import paint as _paint
+from sashimono.effects import particle_output as _particle_output
 from sashimono.effects import region as _region
 from sashimono.effects import retouch as _retouch
 from sashimono.effects import scenery as _scenery
@@ -52,6 +53,7 @@ _region.register_region_effects()
 _retouch.register_retouch_effects()
 _script_control.register_script_control()
 _scenery.register_scenery()
+_particle_output.register_particle_output()
 _audio.register_audio_effects()
 _space.register_space_effects()
 

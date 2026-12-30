@@ -13,7 +13,7 @@ import bisect
 import itertools
 import logging
 import math
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from OpenGL import GL
@@ -21,7 +21,7 @@ from OpenGL import GL
 from sashimono.core.commands.fixed import PICTURE_FIXED
 from sashimono.core.model import AnimatedValue, Effect, Interpolation, Keyframe, ParamValue
 from sashimono.effects import EffectDefinition, registry
-from sashimono.effects.definition import object_pivot, turned_object
+from sashimono.effects.definition import ClockMoment, QuadMoment, object_pivot, turned_object
 from sashimono.effects.edges import (
     IDENTITY,
     MASK_PIECES,
@@ -107,6 +107,11 @@ def _set_gradient(program: Program, spec: GradientSpec, value: tuple[float, ...]
         return
     program.set_vec4_array(f"{spec.name}_colors", [colour for _, colour in stops])
     program.set_float_array(f"{spec.name}_offsets", [position for position, _ in stops])
+
+
+#: 表の四角（:class:`~sashimono.effects.definition.Quads`）を 1 回に描く枚数 頂点シェーダの
+#: uniform は最低で float 1024 個しか約束されていない 1 枚 12 個なので、64 枚で 768 個に収める
+QUAD_BATCH = 64
 
 
 class EffectProcessor:
@@ -555,6 +560,7 @@ class EffectProcessor:
         if not keep_source:
             self._copy(self._buffers[self._front], self._source)
 
+        clocks = self._clocks(definition, effect, frame, fps)
         for index in range(definition.passes_for(effect.params, frame)):
             source_buffer = self._buffers[self._front]
             target = self._buffers[1 - self._front]
@@ -583,9 +589,14 @@ class EffectProcessor:
             program.bind_texture("u_texture", source_buffer.color, unit=0)
             program.bind_texture("u_source", self._source.color, unit=1)
             self._set_parameters(program, definition, effect, frame)
+            for name, numbers in clocks.items():
+                program.set_vec4_array(name, numbers)
 
             if definition.pieces is not None:
                 self._draw_pieces(program, definition, effect, frame, target)
+                continue
+            if definition.quads is not None:
+                self._draw_quads(program, definition, effect, frame, fps, target)
                 continue
             self._quad.draw()
             self._front = 1 - self._front
@@ -935,11 +946,59 @@ class EffectProcessor:
         self._quad.draw_instanced(columns * rows)
         GL.glDisable(GL.GL_BLEND)
 
-        # 読み終えた入力のバッファへ、ストレートアルファに戻して書く 入力はもう読まない
+        self._put_back(target)
+
+    def _draw_quads(
+        self,
+        program: Program,
+        definition: EffectDefinition,
+        effect: Effect,
+        frame: int,
+        fps: float,
+        target: Framebuffer,
+    ) -> None:
+        """CPU で作った表の四角を順に ``target`` へ重ね、先頭のバッファへ戻す
+
+        :meth:`_draw_pieces` と同じく、描いた後の先頭（``_front``）は変わらない
+        """
+        quads = definition.quads
+        assert quads is not None
+        x, y = self.width * 0.5, self.height * 0.5
+        content = self._content
+        table = quads.table(
+            definition.normalize(dict(effect.params)),
+            QuadMoment(
+                frame=frame,
+                fps=fps,
+                duration=self._duration,
+                scale=self.pixel_scale,
+                reach=math.hypot(
+                    max(abs(content[0] - x), abs(content[2] - x)),
+                    max(abs(content[1] - y), abs(content[3] - y)),
+                ),
+                half_width=x,
+                half_height=y,
+            ),
+        )
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+        for start in range(0, len(table), QUAD_BATCH):
+            batch = table[start : start + QUAD_BATCH]
+            program.set_vec4_array("u_quads", batch.reshape(-1, 4).tolist())
+            self._quad.draw_instanced(len(batch))
+        GL.glDisable(GL.GL_BLEND)
+        self._put_back(target, encoded=quads.encoded)
+
+    def _put_back(self, target: Framebuffer, *, encoded: bool = False) -> None:
+        """事前乗算で重ねた ``target`` を、ストレートアルファに戻して先頭のバッファへ書く
+
+        ``encoded`` は重ねた値が sRGB で符号化した物か（リニアへ戻す）
+        """
+        # 読み終えた入力のバッファへ書く 入力はもう読まない
         self._buffers[self._front].bind(clear=(0.0, 0.0, 0.0, 0.0))
         self._blit.use()
         self._blit.set_bool("u_premultiplied", True)
-        self._blit.set_bool("u_decode", False)
+        self._blit.set_bool("u_decode", encoded)
         self._blit.set_vec4("u_rect", FULL_RECT)
         self._blit.set_bool("u_flip", False)
         self._blit.bind_texture("u_texture", target.color)
@@ -1114,6 +1173,31 @@ class EffectProcessor:
             self._exact[3] + top,
         )
 
+    def _clocks(
+        self, definition: EffectDefinition, effect: Effect, frame: int, fps: float
+    ) -> Mapping[str, Sequence[tuple[float, ...]]]:
+        """時刻から倍精度で出しておく数（:attr:`EffectDefinition.clock`） 無いエフェクトは空"""
+        if definition.clock is None:
+            return {}
+        numbers = {
+            spec.name: spec.scaled_at(
+                spec.coerce(effect.params.get(spec.name)), frame, self.pixel_scale
+            )
+            for spec in definition.parameters
+            if isinstance(spec, TrackSpec)
+        }
+        # シェーダが画面の画素へ戻すとき（scenery_half）と同じ下限で割る
+        scale = max(self.pixel_scale, 1e-4)
+        return definition.clock(
+            numbers,
+            ClockMoment(
+                frame=frame,
+                time=frame / fps if fps else 0.0,
+                width=self.width / scale,
+                height=self.height / scale,
+            ),
+        )
+
     def _set_parameters(
         self, program: Program, definition: EffectDefinition, effect: Effect, frame: int
     ) -> None:
@@ -1232,9 +1316,11 @@ class EffectProcessor:
         compiled: _Compiled | None = None
         if definition is not None and definition.fragment_shader is not None:
             try:
-                vertex = (
-                    VERTEX_SHADER if definition.pieces is None else definition.pieces.vertex_shader
-                )
+                vertex = VERTEX_SHADER
+                if definition.pieces is not None:
+                    vertex = definition.pieces.vertex_shader
+                elif definition.quads is not None:
+                    vertex = definition.quads.vertex_shader.replace("QUAD_BATCH", str(QUAD_BATCH))
                 compiled = _Compiled(
                     definition=definition,
                     program=Program(vertex, definition.fragment_shader),

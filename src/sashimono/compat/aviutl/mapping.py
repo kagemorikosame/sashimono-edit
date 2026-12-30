@@ -11,7 +11,7 @@ AviUtl のオブジェクトは「中身 1 つ + フィルタの列」ででき�
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from fractions import Fraction
@@ -84,11 +84,20 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects.definition import EffectDefinition, registry
+from sashimono.effects.edges import CAMERA_DISTANCE
 from sashimono.effects.manner import AVIUTL, AVIUTL_TREMBLE, MANNER
 from sashimono.effects.optics import MAX_PARTICLES
+from sashimono.effects.particle_output import (
+    MAX_DRAWN,
+    PARTICLE_OUTPUT,
+    drawn_at_head,
+    drawn_range,
+    highest_rate,
+)
 from sashimono.effects.region import FEATHER_ASPECT_LIMIT, PARTIAL_FILTER
 from sashimono.effects.scenery import (
     CLOUDS,
+    EACH_SCALE,
     FLARE,
     LENS_FLARE,
     RAIN,
@@ -96,6 +105,7 @@ from sashimono.effects.scenery import (
     SNOW,
     VIGNETTE,
     WATER,
+    is_light,
 )
 from sashimono.effects.sources import (
     CAMERA,
@@ -352,6 +362,7 @@ _SCENERY_ITEMS: dict[str, tuple[SourceDefinition, dict[str, str]]] = {
             "形状": "detail",
             "変化速度": "change_speed",
             "解像度": "resolution",
+            "位置補正": "position",
         },
     ),
     "水面": (
@@ -366,6 +377,7 @@ _SCENERY_ITEMS: dict[str, tuple[SourceDefinition, dict[str, str]]] = {
             "波紋速度": "ripple_speed",
             "水平境界ぼかし": "horizon_blur",
             "解像度": "resolution",
+            "位置補正": "position",
         },
     ),
     "フレア": (
@@ -394,19 +406,49 @@ _SCENERY_ITEMS: dict[str, tuple[SourceDefinition, dict[str, str]]] = {
             "光芒変化速度": "ray_change",
             "虹輪強さ": "ring_strength",
             "虹輪拡大率": "ring_scale",
+            "虹輪開閉率": "ring_open",
+            "虹輪数": "ring_count",
             "光輪強さ": "halo_strength",
             "光輪拡大率": "halo_scale",
             "点滅": "blink",
+            "光芒拡大率": "ray_scale",
+            "形状角度": "halo_angle",
         },
     ),
     "走査線": (SCANLINES, {"濃さ": "strength", "ライン幅": "line_width", "間隔補正": "gap"}),
 }
 
-#: 風景の生成物の項目のうち、こちらに無い物と、AviUtl2 の既定の値（既定のままなら絵は合う）
-#: 既定から動かした物だけを記録に残す 既定の値は AviUtl2 v2.1.6a が保存した .aup2 から取った
-_SCENERY_FIXED: dict[str, dict[str, str]] = {
-    "雪": {"形状": "円", "単一オブジェクト化": "0"},
-    "雨": {"単一オブジェクト化": "0"},
+#: 風景の生成物の、選ぶ項目と入切の項目（AviUtl2 の項目名 → こちらの項目名）
+_SCENERY_SHAPES: dict[str, tuple[str, str]] = {"雪": ("形状", "shape")}
+_SCENERY_SHAPES["レンズフレア"] = ("形状", "halo_shape")
+
+#: 粒と光輪の形の名前（AviUtl2 の表示名 → こちらの値）
+_GRAIN_SHAPES: dict[str, str] = {
+    "円": "circle",
+    "四角形": "square",
+    "三角形": "triangle",
+    "六角形": "hexagon",
+    "星型": "star",
+}
+
+#: 光輪をスクリーンで重ねるか 名前の片仮名は半角（保存した .aup2 のとおり）
+_HALO_SCREEN = "光輪ｽｸﾘｰﾝ合成"
+
+#: 切ると、描画の拡大率と回転が粒 1 つずつに効く項目
+_AS_ONE_OBJECT = "単一オブジェクト化"
+_GRAINS = ("雪", "雨")
+
+#: 粒 1 つずつの大きさの欄が持てる範囲（%）
+_EACH_SCALES = (1.0, 1000.0)
+
+#: 下の絵へ光を足す生成物
+_LIGHTS = ("フレア", "レンズフレア")
+
+#: AviUtl2 の物だけ写す項目と、その既定の値 AviUtl1 の物は測っていないので前の読み方のまま、
+#: 既定から動かした時に数える 当てると、今まで読めていた .exo の絵が開き直すだけで変わる
+_SCENERY_MEASURED: dict[str, dict[str, str]] = {
+    "雪": {"形状": "円", _AS_ONE_OBJECT: "0"},
+    "雨": {_AS_ONE_OBJECT: "0"},
     "雲": {"位置補正": "25"},
     "水面": {"位置補正": "25"},
     "レンズフレア": {
@@ -415,10 +457,8 @@ _SCENERY_FIXED: dict[str, dict[str, str]] = {
         "虹輪数": "1",
         "形状角度": "20",
         "形状": "円",
-        "光輪ｽｸﾘｰﾝ合成": "0",
+        _HALO_SCREEN: "0",
     },
-    # 光の強さ は一様な灰の上で 100 まで上げても明るさが変わらなかった（#595 の gvg07）
-    "周辺ボケ光量": {"光の強さ": "8"},
 }
 
 #: 組み込みのシーンチェンジのうち、場面切り替えの切り替え方でそのまま描ける物
@@ -448,6 +488,15 @@ def _flip(value: float) -> float:
 def _toward_down(value: float) -> float:
     """AviUtl2 の出力方向（0 が真下・90 が左）を、粒の放つ角度（90 が真下・180 が左）へ"""
     return 90.0 + value
+
+
+def _turns_per_second(value: float) -> float:
+    """AviUtl2 の パーティクル出力 の回転速度（1 秒の回転の数）を、度/秒 へ
+
+    範囲は ±10 回転 外の値は範囲へ収めてから動かしていた（``-90,45`` の動きは -10 から 10 への
+    動きと同じ速さの並びになった #595 の ``vpt_across``）
+    """
+    return min(max(value, -10.0), 10.0) * 360.0
 
 
 def _rest(value: float) -> float:
@@ -1483,13 +1532,48 @@ def map_objects(
         # 非表示のレイヤーの物は効かない 写せない所は、表示へ戻す時のために数えておく
         if control is not None and obj.layer not in hidden:
             controls.append(control)
-    return with_sound_controls(
-        mapped,
-        controls,
-        log,
-        fps=float(rate.fps),
-        off_target=frozenset((obj.layer, obj.start) for obj in objects if not obj.group_target),
-    )
+    off_target = frozenset((obj.layer, obj.start) for obj in objects if not obj.group_target)
+    _note_blurred_lights(mapped, log, hidden, off_target)
+    return with_sound_controls(mapped, controls, log, fps=float(rate.fps), off_target=off_target)
+
+
+def _note_blurred_lights(
+    mapped: Sequence[MappedObject],
+    log: CompatibilityReport,
+    hidden: frozenset[int],
+    off_target: frozenset[tuple[int, int]],
+) -> None:
+    """グループ制御に積んだ モーションブラー が掛かる光を記録する
+
+    描く側はグループに積んだ効果を光に当てない（``engine/render/groups.py``） AviUtl2 でも
+    ほかの効果は効かないが、これだけは直に積んだ時と同じだけ光を明るくした（#595 の
+    ``fad_by_group_motion_*``） 光を 1 つずつ写す所からはグループが見えないので、ここで数える
+    """
+    groups = [
+        item
+        for item in mapped
+        if item.clip.is_group
+        and item.layer not in hidden
+        and any(effect.enabled and effect.kind == "motion_blur" for effect in item.clip.effects)
+    ]
+    if not groups:
+        return
+    for item in mapped:
+        clip = item.clip
+        if not is_light(clip) or (item.layer, clip.timeline_start) in off_target:
+            continue
+        for group in groups:
+            assert group.clip.source is not None
+            reach = group.clip.source.params.get(GROUP_LAYERS)
+            if (
+                isinstance(reach, int)
+                and group.layer < item.layer
+                and (reach == 0 or item.layer - group.layer <= reach)
+                and group.clip.timeline_start < clip.timeline_end
+                and clip.timeline_start < group.clip.timeline_end
+            ):
+                log.note_missing(f"{item.kind}に掛かるグループ制御のモーションブラー")
+                break
 
 
 def _bends(control: SoundControl | None) -> bool:
@@ -1684,6 +1768,24 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
             at_head = False
             grid = _split_grid(entry, points, log)
             continue
+        if entry.name == _PARTICLE_OUTPUT and _measured(entry):
+            # 位置も粒ごとに生まれた時の値で決まるので、置く所（変形）へは渡さない 渡すと、
+            # 放つ所を動かしたときに、もう放った粒まで一緒に動く
+            seed = (obj.layer * 1009 + obj.start) % 100000
+            effects.append(
+                _measured_particles(
+                    entry,
+                    points,
+                    log,
+                    seed,
+                    duration=obj.duration,
+                    fps=float(rate.fps),
+                    # 前のフィルタは絵を広げうるので、図形をそのまま放つ時だけ大きさが分かる
+                    reach=None if effects else _shape_reach(source),
+                )
+            )
+            blend = _blend_of(entry, log)
+            continue
         if entry.name == _PARTICLE_OUTPUT:
             # 置き方の 1 つ 位置だけを置く所へ、粒の動きは粒のエフェクトへ分ける
             # 拡大率と回転角は粒 1 つずつの物なので、置く所（全体を拡大・回す）へは渡さない
@@ -1706,6 +1808,11 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
                 convert=lambda value: 1.0 - value / 100.0,
             )
             blend = _blend_of(entry, log)
+            if content.name in _LIGHTS and blend == "normal" and _measured(content):
+                # 光は 合成モード が通常でも下の絵へ足される（灰 128 の上で、黒の上の値が
+                # そのまま足された #595 の wfl_gray wlf_gray0）
+                # 光輪だけをスクリーンにしても、下の絵とは足した方が近い（差 0.72 と 3.37）
+                blend = "add"
             if entry.name == _PLAYBACK_DRAW and with_sound:
                 heard_effects.extend(_playback_sound(entry, points, log))
             elif entry.name == _PLAYBACK_DRAW and kind == _SCENE and _measured(entry):
@@ -1774,6 +1881,15 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
     if (
         placement is not None
         and source is not None
+        and content.name in _GRAINS
+        and _measured(content)
+        and _is_off(content.params.get(_AS_ONE_OBJECT, "0"))
+    ):
+        source, placement = _grain_by_grain(content, source, placement, log)
+
+    if (
+        placement is not None
+        and source is not None
         and source.params.get("shape") == "motion_trail"
     ):
         # 移動軌跡は自分の位置の**動き**をたどって線を引く 位置は図形へ渡し、
@@ -1783,6 +1899,16 @@ def _map_object(obj: ExoObject, rate: FrameRate, log: CompatibilityReport) -> Ma
             "pos_y", placement["pos_y"]
         )
         placement = {**placement, "pos_x": AnimatedValue(0.0), "pos_y": AnimatedValue(0.0)}
+
+    if content.name in _LIGHTS and _measured(content):
+        # AviUtl2 の光は、積んだフィルタを通らずに直に下の絵へ描かれる 透明度・フェード・
+        # 拡大率・ぼかし・単色化・震える など 18 種を積んでも絵は同じだった（#595 の
+        # fad_by_*） 切って残すと、同じ絵のまま、積んであった物も見える
+        if any(effect.enabled and effect.kind == "motion_blur" for effect in effects):
+            # これだけは光を重ね描きして明るくした（頭のコマは弱く、次のコマから一定）
+            # 重ね方の決まりが分からない
+            log.note_missing(f"{content.name}に積んだモーションブラー")
+        effects = [replace(effect, enabled=False) for effect in effects]
 
     # 位置・拡大・回転は変形エフェクトへ AviUtl では描画設定だが、こちらでは
     # クリップの持ち物ではないので、同じ見た目になるエフェクトへ写す
@@ -2180,8 +2306,13 @@ def _drawn(
         for axis, names in enumerate(group):
             if key in names:
                 lines = tuple(raw(each) for each in group)
+                own = lines[axis]
+                if entry.name != _BASIC_OUTPUT:
+                    # 行が抜けていても、組の軸は 3 つ 2 軸の組と見ると補間移動の形が変わる
+                    # （:func:`~sashimono.compat.aviutl.motion._hokan_partners`）
+                    lines = tuple("0" if line is None else line for line in lines)
                 return animated_value(
-                    lines[axis],
+                    own,
                     points=points,
                     log=log,
                     label=label or f"描画設定の {key}",
@@ -2349,13 +2480,14 @@ def _axis_group(
     """``key`` の属する X Y Z の組の行の並びと、その中で何番目かと、組の項目の名前
 
     組でなければ ``(None, 0, ())`` ``known`` はフィルタの決まった組（:data:`_FILTER_AXES`）
-    ``key`` がその中にあれば、書かれた軸の数によらず組にする 書かれていない軸は ``None``
+    ``key`` がその中にあれば、書かれた軸の数によらず 3 軸の組にする 書かれていない軸は 0
+    決まった組でなければ、書かれていない軸は ``None``（2 軸の組）
 
     AviUtl2 の 回転 と (回転) の付く移動方法は組の相手の値も使う（#606） 組は名前の頭か末尾の
     X Y Z だけが違う項目（``中心X`` ``中心Y`` ``中心Z`` ``X軸回転`` ``Y軸回転`` ``Z軸回転``）
     """
     if key in known:
-        return tuple(params.get(name) for name in known), known.index(key), known
+        return tuple(params.get(name, "0") for name in known), known.index(key), known
     if not key:
         return None, 0, ()
     for head, letter, tail in ((key[:-1], key[-1], ""), ("", key[0], key[1:])):
@@ -2881,6 +3013,20 @@ def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: Compatibility
     )
     definition = registry.require(PARTIAL_FILTER)
 
+    def place(key: str, convert: Callable[[float], float] | None = None) -> AnimatedValue:
+        # X と Y は組で動く AviUtl1 は測っていないので、前のまま 1 行ずつ読む
+        group, axis, members = _axis_group(entry.params, key) if _measured(entry) else (None, 0, ())
+        return animated_value(
+            entry.params.get(key),
+            points=points,
+            log=log,
+            label=f"部分フィルタの {key}" if key == "Y" else f"{entry.name}の{key}",
+            convert=convert,
+            group=group,
+            axis=axis,
+            labels=tuple(f"{entry.name}の{member}" for member in members),
+        )
+
     def kept(value: AnimatedValue) -> ParamInput:
         # 数で渡すと、作る所が項目の範囲（なじませ幅は 1000 まで）へ収める AviUtl1 は測って
         # いないので、前のまま収めた値にする AviUtl2 は収めない値で絵が合った
@@ -2888,10 +3034,8 @@ def _partial_filter(entry: ExoEntry, points: tuple[int, ...], log: Compatibility
 
     return definition.create(
         shape=shape,
-        center_x=track("X", 0.0),
-        center_y=animated_value(
-            entry.params.get("Y"), points=points, log=log, label="部分フィルタの Y", convert=_flip
-        ),
+        center_x=place("X"),
+        center_y=place("Y", _flip),
         region_width=kept(width),
         region_height=kept(height),
         rotation=track("回転", 0.0),
@@ -2968,14 +3112,6 @@ def _equal_setting(value: str, expected: str) -> bool:
         return value.strip() == expected
 
 
-def _note_fixed(entry: ExoEntry, log: CompatibilityReport) -> None:
-    """こちらに無い項目を、AviUtl2 の既定から動かしたときだけ記録する"""
-    for name, expected in _SCENERY_FIXED.get(entry.name, {}).items():
-        value = entry.params.get(name)
-        if value is not None and not _equal_setting(value, expected):
-            log.note_missing(f"{entry.name}の項目: {name}")
-
-
 def _scenery(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> GeneratedSource:
     """雪・雨・雲・水面・フレア・レンズフレア・走査線を風景の生成物へ（#595）
 
@@ -2984,6 +3120,12 @@ def _scenery(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport)
     """
     definition, names = _SCENERY_ITEMS[entry.name]
     track = _tracks_of(entry, points, log)
+    measured = _measured(entry)
+    held = {} if measured else _SCENERY_MEASURED.get(entry.name, {})
+    for name, expected in held.items():
+        if not _equal_setting(entry.params.get(name, expected), expected):
+            log.note_missing(f"{entry.name}の項目: {name}")
+    names = {key: name for key, name in names.items() if key not in held}
     values: dict[str, ParamInput] = {}
     for source_name, name in names.items():
         spec = definition.spec(name)
@@ -3003,9 +3145,64 @@ def _scenery(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport)
     for color_name in ("色", "光芒色"):
         if color_name in entry.params:
             values["color"] = _color(entry.params[color_name])
-    _note_fixed(entry, log)
-    _note_dropped(entry, {*names, "色", "光芒色", *_SCENERY_FIXED.get(entry.name, {})}, log)
+    handled = {*names, *held, "色", "光芒色"}
+    if not measured:
+        _note_dropped(entry, handled, log)
+        return definition.create(**values)
+    if entry.name in _SCENERY_SHAPES:
+        key, name = _SCENERY_SHAPES[entry.name]
+        written = entry.params.get(key, "円").strip()
+        shape = _GRAIN_SHAPES.get(written)
+        if shape is None:
+            log.note_missing(f"{entry.name}の{key}: {written}")
+        values[name] = shape or "circle"
+        handled.add(key)
+    if entry.name in _GRAINS:
+        # 拡大率と回転の効かせ方だけを変えるので、置く所を読んでから当てる（_grain_by_grain）
+        handled.add(_AS_ONE_OBJECT)
+    if definition in (FLARE, LENS_FLARE):
+        values["manner"] = "aviutl"
+    if definition is LENS_FLARE:
+        values["halo_screen"] = not _is_off(entry.params.get(_HALO_SCREEN, "0"))
+        handled.add(_HALO_SCREEN)
+    _note_dropped(entry, handled, log)
     return definition.create(**values)
+
+
+def _grain_by_grain(
+    content: ExoEntry,
+    source: GeneratedSource,
+    placement: dict[str, AnimatedValue],
+    log: CompatibilityReport,
+) -> tuple[GeneratedSource, dict[str, AnimatedValue]]:
+    """雪と雨の描画の拡大率と回転を、粒 1 つずつの大きさと回転へ移す
+
+    AviUtl2 は 単一オブジェクト化 を切った既定で、粒を 1 つずつ別のオブジェクトとして描く
+    拡大率 50 で粒が半分になり、散らばる幅は変わらなかった（#595 の ``ysn_single0_zoom``）
+    変形のままにすると、画面いっぱいの雪が真ん中の四角に縮む
+    """
+    plain = dict(_PLACEMENT_DEFAULTS)
+    # 粒の側の欄は縦横比と奥行きを持たない 位置と一緒に動く物（中心）も分けられない
+    others = ("scale_y", "rotation_x", "rotation_y", "pos_z", *_ANCHORS)
+    moved = [placement[name] for name in ("scale", "rotation")]
+    if all(not v.is_animated and v.static == plain[n] for n, v in placement.items()):
+        return source, placement
+    # 雨は粒の大きさと向きで升目を決めるので、動かすと筋が跳ぶ
+    held = content.name == "雨" and any(value.is_animated for value in moved)
+    if held or any(
+        placement[name].is_animated or placement[name].static != plain[name] for name in others
+    ):
+        log.note_missing(f"{content.name}の項目: {_AS_ONE_OBJECT}（粒ごとの傾き・縦横比・動き）")
+        return source, placement
+    low, high = _range(placement["scale"])
+    if low < _EACH_SCALES[0] or high > _EACH_SCALES[1]:
+        # 粒の欄の範囲で切られる 黙って違う大きさで描かないよう記録する
+        log.note_missing(f"{content.name}の拡大率（粒ごとの大きさの範囲の外）")
+    source = source.with_param(EACH_SCALE, placement["scale"]).with_param(
+        "each_angle", placement["rotation"]
+    )
+    still = {name: AnimatedValue(plain[name]) for name in ("scale", "rotation")}
+    return source, {**placement, **still}
 
 
 def _particle_output(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> Effect:
@@ -3114,27 +3311,246 @@ def _particle_output(entry: ExoEntry, points: tuple[int, ...], log: Compatibilit
     )
 
 
+#: パーティクル出力の項目と、``particle_output`` の項目・AviUtl2 の既定の値
+_PARTICLE_TRACKS: dict[str, tuple[str, float]] = {
+    "出力頻度": ("rate", 20.0),
+    "出力速度": ("speed", 400.0),
+    "加速度": ("acceleration", 0.0),
+    "出力方向": ("emit_angle", 0.0),
+    "拡散角度": ("spread", 30.0),
+    "重力": ("gravity", 0.0),
+    "生存時間": ("lifetime", 0.0),
+    "出力終了調整": ("stop_before", 0.0),
+    "拡大率": ("size", 100.0),
+    "拡大速度": ("growth", 0.0),
+    "回転角": ("rotation", 0.0),
+    "透過率": ("transparency", 0.0),
+    "透過速度": ("fade_speed", 0.0),
+}
+
+_PARTICLE_CHECKS: dict[str, str] = {
+    "移動範囲の座標からランダムに出力": "random_place",
+    "出力方向の基準を移動方向にする": "follow_direction",
+    "回転角の基準を移動方向にする": "follow_rotation",
+    "3Dランダム回転": "tumble",
+}
+
+
+def _measured_particles(
+    entry: ExoEntry,
+    points: tuple[int, ...],
+    log: CompatibilityReport,
+    seed: int,
+    *,
+    duration: int,
+    fps: float,
+    reach: float | None,
+) -> Effect:
+    """AviUtl2 の パーティクル出力 を ``particle_output`` へ（#595 の ``xpt`` から ``vpt``）
+
+    項目は名前を付け替えるだけ 動き方は :mod:`sashimono.effects.particle_output` が持つ
+    合成モード は粒どうしには効かず、重ね終えた絵を下へ混ぜるときに効いた（半分透けた粒を
+    重ねて 13 通りを測った）ので、クリップの合成に写す
+    """
+    track = _tracks_of(entry, points, log)
+    values: dict[str, ParamInput] = {
+        name: track(key, default) for key, (name, default) in _PARTICLE_TRACKS.items()
+    }
+    values["emitter_x"] = _drawn(entry, "X", points, log)
+    values["emitter_y"] = _drawn(entry, "Y", points, log, convert=_flip)
+    values["emitter_z"] = _drawn(entry, "Z", points, log)
+    values["spin"] = animated_value(
+        entry.params.get("回転速度"),
+        points=points,
+        log=log,
+        label=f"{entry.name}の回転速度",
+        convert=_turns_per_second,
+    )
+    for key, name in _PARTICLE_CHECKS.items():
+        values[name] = not _is_off(entry.params.get(key, "0"))
+    for key, (name, _) in _PARTICLE_TRACKS.items():
+        # 1e100 のような数は描く側が既定へ戻す 黙って戻すと、書いた数と違う絵の訳が分からない
+        if _as_drawn(values, name) != _range(values[name]):
+            log.note_missing(f"{entry.name}の{key}（桁外れに大きい数は既定の値で描く）")
+    # 描く側は上限を越えた古い粒を描かないので、黙って消さずに記録する
+    if _most_particles(values, duration, fps, reach) > MAX_DRAWN:
+        log.note_missing(
+            f"{entry.name}の同時に居る粒の数（上限 {MAX_DRAWN} を超えた古い粒は描かない）"
+        )
+    handled = {"X", "Y", "Z", "Group", "回転速度", "合成モード"}
+    handled |= {*_PARTICLE_TRACKS, *_PARTICLE_CHECKS}
+    _note_dropped(entry, handled, log)
+    return registry.require(PARTICLE_OUTPUT).create(**values, seed=float(seed))
+
+
+#: 粒が画面の外へ出切ったと言うための、画面の広さ（一辺） 読み込む時には置く先の画面が
+#: 分からないので、8K より広く取る 狭く見ると、大きい画面で記録が漏れる
+_WIDEST_SCREEN = 8192.0
+
+
+def _most_particles(
+    values: Mapping[str, ParamInput], duration: int, fps: float, reach: float | None
+) -> float:
+    """``particle_output`` が 1 枚で描く粒の、これより多くはならない数
+
+    放つ期間と寿命だけで、描く側（:class:`~sashimono.effects.particle_output._Births`）と同じく
+    粒 0 と寿命ちょうどの粒も入れて数える それより短く居ると見てよいのは、画面の外へ出たまま
+    戻らないと言える時だけ（:func:`_gone_after`） 速さから見積もると、止まる粒や打ち消し合う
+    粒が上限を越えても、記録も無く古い方から消える
+    """
+    stop = values["stop_before"]
+    assert isinstance(stop, AnimatedValue)
+    # 終わりの 出力終了調整 秒は放たない
+    emitting = min((duration - 1) / fps, duration / fps - drawn_at_head("stop_before", stop))
+    shortest, longest = _as_drawn(values, "lifetime")
+    stay = _gone_after(values, reach)
+    if shortest > 0.0:
+        stay = min(stay, longest)
+    most = min(max(_as_drawn(values, "rate")[1], 0.0), highest_rate(duration, fps))
+    if emitting < 0.0 or most <= 0.0:
+        return 0.0
+    # 描く側の端数の幅（1e-6）より広く取る
+    found = most * (min(stay, emitting) + 1e-5) + 1e-5
+    # 有限の頻度でも、桁外れに大きいと掛けて無限大になる 整数にする所で例外が出ると、
+    # そのファイルの読み込みが丸ごと止まる
+    return math.floor(found) + 1 if math.isfinite(found) else math.inf
+
+
+def _as_drawn(values: Mapping[str, ParamInput], name: str) -> tuple[float, float]:
+    """描く側が使う値の幅 見積もりはどの項目もここから読む
+
+    生の値で見ると、描く側が既定へ戻す桁外れの数で、描く数と見積もりが食い違う
+    """
+    value = values[name]
+    assert isinstance(value, AnimatedValue)
+    return drawn_range(name, value)
+
+
+def _gone_after(values: Mapping[str, ParamInput], reach: float | None) -> float:
+    """生まれてからこの秒数を過ぎた粒は画面に掛からない、と言える秒数 言えなければ無限大
+
+    ``reach`` は粒の絵の、中心から一番遠い所までの長さ 分からなければ ``None`` で、いつも無限大
+    速さ・加速度・重力は生まれた時の値のまま動くので、その幅の一番遅い組で見る
+    """
+    names = ("speed", "acceleration", "gravity", "size", "growth", "emitter_x", "emitter_y")
+    spans = {name: _as_drawn(values, name) for name in (*names, "emitter_z")}
+    if reach is None or any(not abs(end) < 1e8 for span in spans.values() for end in span):
+        return math.inf
+    if spans["growth"][1] > 0.0:
+        # 育つ粒は、中心が遠くへ行っても縁が画面に残りうる
+        return math.inf
+    radius = reach * max(spans["size"][1], 0.0) * 0.01
+    near, far = spans["emitter_z"]
+    if near - radius <= -0.9 * CAMERA_DISTANCE:
+        # カメラの近くをまたぐ粒は、どこにあっても描かれうる
+        return math.inf
+    # 奥の粒ほど、画面の中央へ寄って見える
+    wide = math.sqrt(0.5) * _WIDEST_SCREEN * max(1.0 + (far + radius) / CAMERA_DISTANCE, 1.0)
+    edge = wide + 1.5 * radius
+    edge += math.hypot(*(max(map(abs, spans[name])) for name in ("emitter_x", "emitter_y")))
+
+    (slow, fast), (weak, strong) = spans["speed"], spans["acceleration"]
+    pull = max(map(abs, spans["gravity"]))
+    down = (
+        0.0
+        if spans["gravity"][0] <= 0.0 <= spans["gravity"][1]
+        else min(map(abs, spans["gravity"]))
+    )
+    # (初めの速さ, 加速度) の下の端 重力は、放つ向きの動きを一番じゃまする向きと見る
+    # 先頭の 1 つは縦だけを見て、放つ向きの動きが重力を一番じゃますると見た物
+    ways = [(-max(abs(slow), abs(fast)), down - max(abs(weak), abs(strong)))]
+    if values["follow_direction"] is not True:
+        # 動く向きに合わせる物は、放つ所が止まっていると放つ向きが無く、その場に残る
+        ways += [(slow, weak - pull), (-fast, -strong - pull)]
+    found = math.inf
+    for speed, push in ways:
+        if speed >= 0.0 and push >= 0.0:
+            if speed > 0.0 or push > 0.0:
+                # 下の式の分子を有理化した形 加速度がごく小さいと、下の式は根と speed が同じ
+                # 数になって 0 秒と出て、上限を越える粒が 1 粒と見積もられる
+                root = math.sqrt(speed * speed + 2.0 * push * edge)
+                found = min(found, 2.0 * edge / (root + speed))
+        elif push > 0.0:
+            # speed t + push t^2 / 2 が edge を最後に越える時 この先は増え続ける
+            found = min(found, (math.sqrt(speed * speed + 2.0 * push * edge) - speed) / push)
+    return found
+
+
 def _peak(value: AnimatedValue) -> float:
-    """動く値のいちばん大きい所
+    """動く値のいちばん大きい所 :func:`_range` の上の端"""
+    return _range(value)[1]
+
+
+#: 絵が 幅 と 高さ の枠の中に収まる図形 ほかは画面の大きさや点・音で広がりが決まるか（背景・線・
+#: 集中線・移動軌跡・星空・音声波形）、割合の項目で枠の外へ伸びる（矢印・スーパーフォーミュラ）
+_BOXED_SHAPES = frozenset(
+    {
+        "rect",
+        "rounded",
+        "ellipse",
+        "triangle",
+        "pentagon",
+        "hexagon",
+        "star",
+        "inscribed_triangle",
+        "fan",
+    }
+)
+
+#: 図形を絵の中央からずらす項目
+_SHAPE_SHIFTS = ("pos_x", "pos_y")
+
+
+def _shape_reach(source: GeneratedSource | None) -> float | None:
+    """図形の絵の、中心から一番遠い所までの長さ（多めに見る） 寸法から言えなければ ``None``
+
+    短く見ると、まだ画面に掛かる粒を出て行った物と数え、上限で切れた記録が漏れる
+    """
+    if source is None or source.kind != "shape":
+        return None
+    if source.params.get("shape") not in _BOXED_SHAPES:
+        return None
+    still = AnimatedValue(0.0)
+    if source.params.get("line_align") != "inside" and source.params.get("line_width") != still:
+        # 輪郭の中央に引く線は、太さの分だけ枠の外へ出る
+        return None
+    if any(source.params.get(name, still) != still for name in _SHAPE_SHIFTS):
+        return None
+    sizes = [source.params.get(name) for name in ("width", "height")]
+    if not all(isinstance(size, AnimatedValue) for size in sizes):
+        return None
+    return math.hypot(*(_range(size)[1] for size in sizes if isinstance(size, AnimatedValue))) + 8.0
+
+
+def _range(value: ParamInput) -> tuple[float, float]:
+    """動く値のいちばん小さい所と大きい所
 
     補間移動 のベジェはキーの値の外へ出る（``400,399,0`` でも 600F は 440 ほど） キーの値だけ
     見ると、その行き過ぎで超える数を見落とす 曲線の山は :meth:`AnimatedValue.bounds` が式から
     出す フレームごとに ``at`` で引くと、長い尺や中間点の多い物（反復移動で 3601 キー）で
     読み込みが返らなくなる
     """
+    assert isinstance(value, AnimatedValue)
     if not value.is_animated:
-        return value.static
+        return value.static, value.static
     keys = value.keyframes
-    return value.bounds(keys[0].frame, keys[-1].frame)[1]
+    # 粒はフレームの間にも生まれる
+    return value.bounds(keys[0].frame, keys[-1].frame, between=True)
 
 
 def _vignette(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport) -> Effect:
-    """周辺ボケ光量 を ``vignette`` へ 一様な灰と市松の絵の上で測った（#595 の gvg01〜gvg07）"""
+    """周辺ボケ光量 を ``vignette`` へ（#595 の ``gvg`` ``xvg`` ``yvg`` ``uvg`` ``svg``）
+
+    AviUtl1 の物は測っていないので前の効き方のまま読み、光の強さ は動かした時だけ記録する
+    """
     track = _tracks_of(entry, points, log)
-    _note_fixed(entry, log)
+    measured = _measured(entry)
+    strength = entry.params.get("光の強さ")
+    if not measured and strength is not None and not _equal_setting(strength, "8"):
+        log.note_missing(f"{entry.name}の項目: 光の強さ")
     _note_dropped(
         entry,
-        {"ボケ", "光量", "半径", "境界", "色ずれ量", "縦横比補正", *_SCENERY_FIXED[entry.name]},
+        {"ボケ", "光量", "半径", "境界", "色ずれ量", "縦横比補正", "光の強さ"},
         log,
     )
     return registry.require(VIGNETTE).create(
@@ -3144,6 +3560,8 @@ def _vignette(entry: ExoEntry, points: tuple[int, ...], log: CompatibilityReport
         boundary=track("境界", 150.0),
         color_shift=track("色ずれ量", 0.0),
         aspect=not _is_off(entry.params.get("縦横比補正", "0")),
+        manner="aviutl" if measured else "native",
+        light_power=track("光の強さ", 8.0) if measured else 8.0,
     )
 
 

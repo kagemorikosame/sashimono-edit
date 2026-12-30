@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import math
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -295,6 +296,31 @@ class TestInterpolatedMove:
         across = _animated(params["pos_x"])
         for at, x in ((10, -219.0), (25, -26.0), (40, 0.0), (50, 0.0)):
             assert float(across.at(at)) == pytest.approx(x, abs=1.0)
+
+    def test_a_pair_of_turning_rows_shares_its_pace(self) -> None:
+        # 部分フィルタの X と Y を 補間移動(回転) にした道筋（opf21 opf22 で AviUtl2 に描かせた
+        # 四角の真ん中を読んだ） 相手を見ずに読むと、X で 22・Y で 32 画素ずれた所を通る
+        x, y = "-500,500,0", "0,300,-300"
+        turning = "補間移動(回転),0"
+        both = [f"{x},{turning}", f"{y},{turning}"]
+        mixed = [f"{x},補間移動,0", f"{y},{turning}"]
+        at = (6, 12, 18, 24, 30)
+        measured = (
+            (both, (-116.0, 266.0, 478.0, 498.0, 441.0), (146.0, 274.0, 311.0, 254.5, 162.0)),
+            # 移動方法の違う行は、相手を見ずに 1 行ずつ決まる
+            (mixed, (-106.0, 287.0, 487.0, 483.0, 419.0), (129.0, 242.0, 297.0, 277.0, 193.0)),
+        )
+        for group, xs, ys in measured:
+            for axis, seen in enumerate((xs, ys)):
+                value = animated_value(
+                    group[axis],
+                    points=(0, 20, 59),
+                    log=CompatibilityReport(),
+                    label="部分フィルタ",
+                    group=group,
+                    axis=axis,
+                )
+                assert [value.at(frame) for frame in at] == pytest.approx(seen, abs=0.6)
 
     def test_a_flat_segment_stays_flat(self) -> None:
         # AviUtl2 は値の同じ区間で 1 画素も動かなかった 曲線にすると行き過ぎて戻る
@@ -773,11 +799,15 @@ class TestTurnedEdges:
         assert any("焼く点が多すぎる" in entry for entry in report.lines())
 
 
-def _in_budget(room: int | None, body: str) -> tuple[MappedObject, CompatibilityReport, BakeTally]:
+def _in_budget(
+    room: int | None, body: str, *, generation: int = 2
+) -> tuple[MappedObject, CompatibilityReport, BakeTally]:
     """1 つのオブジェクトを、焼く枠 ``room`` の読み込みとして写す"""
     report = CompatibilityReport()
+    parsed = parse_exo(body).objects[0]
+    entries = tuple(replace(entry, generation=generation) for entry in parsed.entries)
     with bake_budget(room) as tally:
-        item = map_object(parse_exo(body).objects[0], RATE, report=report)
+        item = map_object(replace(parsed, entries=entries), RATE, report=report)
     assert item is not None
     return item, report, tally
 
@@ -1068,7 +1098,8 @@ class TestObjectBaking:
             "出力頻度=20\n生存時間=1,5,反復移動,0|15\n出力速度=400,800,反復移動,0|15\n"
             "重力=0,50,反復移動,0|15\n"
         )
-        item, report, tally = _in_budget(room, body)
+        # 先頭の値で止めるのは AviUtl1 の物だけ AviUtl2 の物は生まれた時の値を全部使う
+        item, report, tally = _in_budget(room, body, generation=1)
         assert len(_param(item, "pos_x").keyframes) == (3 if kept else 0)
         assert tally.stopped == (0 if kept else 1)
         assert tally.baked == (3 if kept else 0)
@@ -1174,16 +1205,31 @@ class TestObjectBaking:
         )
 
     def test_still_segments_are_not_counted_as_added_points(self) -> None:
-        # 0,0,1 は始めの区間が止まったまま、次の区間が 1 本のベジェで、足すキーは無い 止まった
-        # 区間のキーまで数えると、枠が残り 1 で直線になり、フレーム 40 が 0.193 から 0.333 へ
+        # 0,0,1 は始めの区間が止まったまま、足すキーは次の区間を区切った分だけ 止まった
+        # 区間のキーまで数えると、ちょうどの枠で直線になり、フレーム 40 が 0.210 から 0.333 へ
         # 変わった（PR #669 の CodeRabbit の指摘）
         report = CompatibilityReport()
-        with bake_budget(0) as tally:
-            value = animated_value("0,0,1,補間移動,0", points=(0, 30, 60), log=report, label="X")
+
+        def read() -> AnimatedValue:
+            return animated_value("0,0,1,補間移動,0", points=(0, 30, 60), log=report, label="X")
+
+        added = len(read().keyframes) - 3
+        with bake_budget(added) as tally:
+            value = read()
         assert any(keyframe.control_points is not None for keyframe in value.keyframes)
-        assert float(value.at(40)) == pytest.approx(0.193, abs=0.01)
+        assert float(value.at(40)) == pytest.approx(0.210, abs=0.002)
         assert not report.missing
         assert tally.left == 0
+
+    @pytest.mark.parametrize("size", [0.01, 1.0, 20.0, 600.0])
+    def test_a_small_curve_is_as_close_as_a_large_one(self, size: float) -> None:
+        """差の上限を画素で決めたままだと、秒や倍率の項目が粗い曲線になる 音量フェード の
+        イン 0.20,0.90,0.40 で音の大きさが AviUtl2 から 0.039 ずれた"""
+        line = ",".join(str(part * size) for part in (0.2, 0.9, 0.4)) + ",補間移動,0"
+        value = animated_value(line, points=(0, 10, 29), log=CompatibilityReport(), label="イン")
+        wanted = [self._formula((0.2, 0.9, 0.4), (0, 10, 29), frame) for frame in range(30)]
+        gaps = [abs(value.at(f) / size - number) for f, number in enumerate(wanted)]
+        assert max(gaps) <= 0.7 / 500
 
     def test_dropped_pieces_still_spend_the_curve_room(self) -> None:
         # 枠に入らずに捨てた区切りも、確かめた手間は補間移動の枠から引く 引かないと、次の行や

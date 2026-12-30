@@ -148,7 +148,8 @@ DEFAULTS: dict[str, list[str]] = {
         形状角度="20.00",
         形状="円",
         光芒色="ffffff",
-        光輪ｽｸﾘｰﾝ合成="0",
+        # 名前付きの引数で書くと、Python が半角の片仮名を全角へ直してしまい、別の項目になる
+        **{"光輪ｽｸﾘｰﾝ合成": "0"},
     ),
     "走査線": filter_block("走査線", 濃さ="40.0", ライン幅="2.0", 間隔補正="0.0", 色="000000"),
     "周辺ボケ光量": filter_block(
@@ -225,6 +226,10 @@ DEFAULTS: dict[str, list[str]] = {
     "単色化": filter_block("単色化", 強さ="100.0", 色="ff0000", 輝度を保持する="0"),
     "ぼかし": filter_block("ぼかし", 範囲="20", 縦横比="0.00", 光の強さ="0.0", サイズ固定="0"),
 }
+
+
+#: 風景の生成物と周辺ボケ光量
+SCENERY = ("雪", "雨", "雲", "水面", "フレア", "レンズフレア", "走査線", "周辺ボケ光量")
 
 
 def generator(name: str, **changes: str) -> list[str]:
@@ -577,6 +582,79 @@ def probes(folder: Path) -> tuple[Probe, ...]:
         )
     )
 
+    # 中間点のある 補間移動
+    for name, changes in (
+        ("opf12_size_curve", {"サイズ": "200,700,300,補間移動,0"}),
+        ("opf13_blur_curve", {"サイズ": "400", "ぼかし": "0,100,20,補間移動,0"}),
+        ("opf14_aspect_curve", {"サイズ": "400", "縦横比": "-50.00,50.00,0.00,補間移動,0"}),
+        (
+            "opf15_all_curve",
+            {
+                "サイズ": "200,700,300,補間移動,0",
+                "ぼかし": "0,60,10,補間移動,0",
+                "縦横比": "-50.00,50.00,0.00,補間移動,0",
+                "マスクの種類": "四角形",
+            },
+        ),
+        (
+            "opf16_place_curve",
+            {"サイズ": "300", "X": "-500,500,0,補間移動,0", "Y": "0,300,-300,補間移動,0"},
+        ),
+    ):
+        bent = [[HEADER, "#frames=0,20,59"], partial(**changes), DEFAULTS["単色化"]]
+        found.append(Probe(name, (under, bent), MOVING))
+    # 組の相手も動くとき X と Y だけの組と、Z もある組 回る移動方法も見る
+    both = {"X": "-500,500,0,補間移動,0", "Y": "0,300,-300,補間移動,0"}
+    ways = {
+        "opf17_place_spin": {"X": "0,200,回転,0", "Y": "0,100,回転,0"},
+        "opf18_place_turn": {"X": "-300,300,直線移動(回転),0", "Y": "0,200,直線移動(回転),0"},
+        "opf19_place_x_only": {"X": both["X"]},
+        "opf21_place_curve_turn": {
+            "X": "-500,500,0,補間移動(回転),0",
+            "Y": "0,300,-300,補間移動(回転),0",
+        },
+        "opf22_place_mixed": {"X": both["X"], "Y": "0,300,-300,補間移動(回転),0"},
+        "opf20_place_flags": {"X": both["X"], "Y": "0,300,-300,補間移動,3"},
+    }
+    curved = [HEADER, "#frames=0,20,59"]
+    for name, changes in ways.items():
+        begin = curved if "補間移動" in changes["X"] else [HEADER, "#frames=0,59"]
+        block = [begin, partial(サイズ="300", **changes), DEFAULTS["単色化"]]
+        found.append(Probe(name, (under, block), MOVING))
+    shape = square(100)
+    buffer = _with(DEFAULTS["フレームバッファ"], フレームバッファをクリア="1")
+    placed = _with(DEFAULTS["基本出力"], **both)
+    found.append(Probe("cur01_basic_output", ([shape, draw()], [curved, buffer, placed]), MOVING))
+    laid = _with(DEFAULTS["パーティクル出力"], **both, 出力速度="0.0", 出力頻度="10.0")
+    found.append(Probe("cur02_particles", ([curved, square(40), laid],), MOVING))
+    # 描く側の粒の上限（4096）を越える数 AviUtl2 がどの粒を残すかを、道筋の跡の長さで見る
+    for name, changes in (
+        ("cap01_many", {}),
+        ("cap02_stopped", {"出力終了調整": "3.0"}),
+        ("cap03_wide", {"出力頻度": "100.0"}),
+    ):
+        crowd = {"X": "-900,900,直線移動,0", "出力速度": "0.0", "出力頻度": "2000.0", **changes}
+        block = [square(4), _with(DEFAULTS["パーティクル出力"], **crowd)]
+        found.append(Probe(name, (block,), 240))
+    no_z = [line for line in _with(draw(), **both) if not line.startswith("Z=")]
+    found.append(Probe("cur03_no_z", ([curved, shape, no_z],), MOVING))
+    # 項目の行を 1 つも書かない物 既定の並びを書いた物と同じ絵になるかで、省略の値を見る
+    bare = {name: [DEFAULTS[name], [DEFAULTS[name][0]]] for name in SCENERY}
+    for index, (name, forms) in enumerate(bare.items()):
+        for form, lines in zip(("full", "bare"), forms, strict=True):
+            # 走査線は黒い線 黒の上では、省略の値が違っても差が見えない
+            seen = name in ("周辺ボケ光量", "走査線")
+            below = (under,) if seen else ()
+            found.append(Probe(f"omt{index:02d}_{form}", (*below, [lines, draw()]), STILL))
+    for form, lines in (
+        ("full", DEFAULTS["パーティクル出力"]),
+        ("bare", [DEFAULTS["パーティクル出力"][0]]),
+    ):
+        found.append(Probe(f"omt08_{form}", ([square(40), lines],), 120))
+    masked = DEFAULTS["部分フィルタ"]
+    for form, lines in (("full", masked), ("bare", [masked[0]])):
+        found.append(Probe(f"omt09_{form}", (under, [lines, DEFAULTS["単色化"]]), STILL))
+
     # --- 画像合成(オブジェクト) ---
     def blend(**changes: str) -> list[str]:
         return _with(DEFAULTS["画像合成(オブジェクト)"], **changes)
@@ -713,6 +791,581 @@ def probes(folder: Path) -> tuple[Probe, ...]:
     return tuple(found)
 
 
+def rest_probes(folder: Path) -> tuple[Probe, ...]:
+    """#652 で数えて残した項目を 1 つずつ既定から動かす（風景・周辺ボケ光量・パーティクル出力）"""
+    checker = (folder / "checker.png").resolve()
+    tile = (folder / "tile.png").resolve()
+    found: list[Probe] = []
+
+    def add(name: str, *layers: list[list[str]], length: int = STILL) -> None:
+        found.append(Probe(name, layers, length))
+
+    # --- 雲と水面の 位置補正 ---
+    for name, head, still in (
+        ("雲", "xcl", {"速度": "0.0", "変化速度": "0.0"}),
+        ("水面", "xwt", {"速度": "0.0", "波紋速度": "0"}),
+    ):
+        for value in (0, 50, 100):
+            add(f"{head}_pos{value}", [generator(name, 位置補正=str(value), **still), draw()])
+    # --- 雪と雨の 形状 と 単一オブジェクト化 ---
+    few = {"個数": "150.0", "サイズ": "60.0", "速度": "0.0", "ゆらぎ幅": "0.0", "奥行き": "2.0"}
+    for index, shape in enumerate(("円", "四角形", "三角形", "六角形", "星型")):
+        add(f"xsn_shape{index}", [generator("雪", 形状=shape, **few), draw()])
+    line = {"個数": "150.0", "速度": "0.0", "方向": "0.0", "拡散": "0.0"}
+    for name, head, values in (("雪", "xsn", few), ("雨", "xrn", line)):
+        for single_one in ("0", "1"):
+            snow = generator(name, 単一オブジェクト化=single_one, **values)
+            add(f"{head}_single{single_one}", [snow, draw()])
+            add(f"{head}_single{single_one}_zoom", [snow, draw(x=300.0, zoom=50.0)])
+            add(f"{head}_single{single_one}_blur", [snow, DEFAULTS["ぼかし"], draw()])
+    # --- レンズフレア 1 つの部品だけを光らせる ---
+    quiet = {"点滅": "0.00", "光芒変化速度": "0.0"}
+    rays = {**quiet, "虹輪強さ": "0.00", "光輪強さ": "0.00"}
+    ring = {**quiet, "光芒強さ": "0.00", "光輪強さ": "0.00", "虹輪強さ": "1.00"}
+    halo = {**quiet, "光芒強さ": "0.00", "虹輪強さ": "0.00", "光輪強さ": "1.00"}
+    for name, part, changes in (
+        ("xlf_rays_base", rays, {}),
+        ("xlf_rays_scale0", rays, {"光芒拡大率": "0.0"}),
+        ("xlf_rays_scale1", rays, {"光芒拡大率": "1.0"}),
+        ("xlf_rays_scale2", rays, {"光芒拡大率": "2.0"}),
+        ("xlf_rays_scale4", rays, {"光芒拡大率": "4.0"}),
+        ("xlf_ring_base", ring, {}),
+        ("xlf_ring_open0", ring, {"虹輪開閉率": "0.0"}),
+        ("xlf_ring_open05", ring, {"虹輪開閉率": "0.5"}),
+        ("xlf_ring_open2", ring, {"虹輪開閉率": "2.0"}),
+        ("xlf_ring_open4", ring, {"虹輪開閉率": "4.0"}),
+        ("xlf_ring_two", ring, {"虹輪数": "2"}),
+        ("xlf_ring_four", ring, {"虹輪数": "4"}),
+        ("xlf_halo_base", halo, {}),
+        ("xlf_halo_square", halo, {"形状": "四角形", "形状角度": "0.00"}),
+        ("xlf_halo_square30", halo, {"形状": "四角形", "形状角度": "30.00"}),
+        ("xlf_halo_six", halo, {"形状": "六角形"}),
+        ("xlf_halo_tri", halo, {"形状": "三角形", "形状角度": "0.00"}),
+        ("xlf_halo_star", halo, {"形状": "星型", "形状角度": "0.00"}),
+        ("xlf_halo_screen", halo, {"光輪ｽｸﾘｰﾝ合成": "1"}),
+    ):
+        add(name, [generator("レンズフレア", **{**part, **changes}), draw()])
+    for on in ("0", "1"):
+        lens = generator("レンズフレア", **{**halo, "光輪ｽｸﾘｰﾝ合成": on})
+        add(f"xlf_screen{on}_over", [image(checker), draw()], [lens, draw()])
+    # --- 周辺ボケ光量 の 光の強さ ぼけを大きくして明るい所の広がりを見る ---
+    for power in ("0.0", "8.0", "30.0", "60.0"):
+        bokeh = generator(
+            "周辺ボケ光量", ボケ="400.0", 光量="0.0", 半径="50.0", 境界="50.0", 光の強さ=power
+        )
+        add(f"xvg_power{power[:-2]}", [image(checker), draw()], [bokeh, draw()])
+
+    # --- パーティクル出力 1 つずつ動かす 粒を 1 列に並べて、生まれた後の動きを読む ---
+    def particles(**changes: str) -> list[str]:
+        line_up = {"拡散角度": "0.00", "出力頻度": "10.0"}
+        return _with(DEFAULTS["パーティクル出力"], **{**line_up, **changes})
+
+    slide = {"X": "-600.00,600.00,直線移動,0"}
+    random_place = "移動範囲の座標からランダムに出力"
+    follow = "出力方向の基準を移動方向にする"
+    turn = "回転角の基準を移動方向にする"
+    for name, changes in (
+        ("base", {}),
+        ("accel", {"加速度": "400.0"}),
+        ("brake", {"加速度": "-600.0"}),
+        ("alpha", {"透過率": "50.00"}),
+        ("fade", {"透過速度": "80.00"}),
+        ("fade_life", {"透過速度": "80.00", "生存時間": "0.5"}),
+        ("grow", {"拡大速度": "100.000"}),
+        ("shrink", {"拡大速度": "-80.000"}),
+        ("angle", {"回転角": "30.00"}),
+        ("spin", {"回転速度": "90.00"}),
+        ("spin_angle", {"回転速度": "90.00", "回転角": "20.00"}),
+        ("end", {"生存時間": "0.5", "出力終了調整": "0.3"}),
+        ("end_only", {"出力終了調整": "0.5"}),
+        ("z", {"Z": "500.00"}),
+        ("z_moves", {"Z": "0.00,1000.00,直線移動,0"}),
+        ("x_moves", slide),
+        ("x_random", {**slide, random_place: "1", "出力頻度": "60.0", "出力速度": "0.0"}),
+        ("x_follow", {**slide, follow: "1"}),
+        ("x_turn", {**slide, turn: "1"}),
+        ("diagonal_follow", {**slide, "Y": "-300.00,300.00,直線移動,0", follow: "1"}),
+        ("diagonal_turn", {**slide, "Y": "-300.00,300.00,直線移動,0", turn: "1"}),
+        ("turn_still", {"出力方向": "30.00", turn: "1"}),
+        ("random3d", {"3Dランダム回転": "1", "出力速度": "900.0"}),
+        ("speed_moves", {"出力速度": "100.0,800.0,直線移動,0"}),
+        ("way_moves", {"出力方向": "0.00,180.00,直線移動,0"}),
+        ("zoom_moves", {"拡大率": "50.000,200.000,直線移動,0"}),
+        ("alpha_moves", {"透過率": "0.00,100.00,直線移動,0"}),
+        ("gravity", {"重力": "400.00", "出力方向": "90.00"}),
+        ("gravity_moves", {"重力": "0.00,800.00,直線移動,0", "出力方向": "90.00"}),
+        ("accel_moves", {"加速度": "0.0,800.0,直線移動,0"}),
+        ("life_moves", {"生存時間": "0.2,1.0,直線移動,0"}),
+        ("rate_moves", {"出力頻度": "5.0,40.0,直線移動,0"}),
+        ("angle_moves", {"回転角": "0.00,180.00,直線移動,0"}),
+        ("spin_moves", {"回転速度": "0.00,360.00,直線移動,0"}),
+    ):
+        add(f"xpt_{name}", [square(40), particles(**changes)], length=MOVING)
+    slow = {"出力速度": "100.0", "出力頻度": "10.0"}
+    add("xpt_order", [image(tile), particles(**slow)], length=MOVING)
+    for index, mode in enumerate(("通常", "加算", "乗算", "スクリーン")):
+        # 下に灰の板を敷き、粒どうしの重なりと下の絵との重なりを分けて見る
+        add(
+            f"xpt_blend{index}",
+            [square(500, "404040"), draw()],
+            [square(120, "808080"), particles(**slow, 合成モード=mode)],
+            length=MOVING,
+        )
+    return tuple(found)
+
+
+def dots_png(width: int = 1920, height: int = 1080) -> bytes:
+    """暗い灰の上に離れた白い点 ぼけの広がりと、明るい所の残り方を 1 つの点の形で読む"""
+    pixels = np.full((height, width, 3), 40, np.uint8)
+    for y in range(60, height, 120):
+        for x in range(60, width, 120):
+            pixels[y - 4 : y + 4, x - 4 : x + 4] = 255
+    return base._png(width, height, b"".join(b"\x00" + row.tobytes() for row in pixels))
+
+
+def second_rest_probes(folder: Path) -> tuple[Probe, ...]:
+    """1 回目の測りで決めきれなかった所 粒を 1 つずつ離して置き、向きと時刻を読む"""
+    dots = (folder / "dots.png").resolve()
+    found: list[Probe] = []
+
+    def add(name: str, *layers: list[list[str]], length: int = STILL) -> None:
+        found.append(Probe(name, layers, length))
+
+    def particles(**changes: str) -> list[str]:
+        line_up = {"拡散角度": "0.00", "出力頻度": "10.0"}
+        return _with(DEFAULTS["パーティクル出力"], **{**line_up, **changes})
+
+    def triangle(size: int) -> list[str]:
+        return _with(square(size), 図形の種類="三角形")
+
+    # 放つ所を横へ動かし、速さ 0 で置いて行く 粒が重ならないので 1 つずつ読める
+    laid = {"X": "-700.00,700.00,直線移動,0", "出力速度": "0.0"}
+    rise = {"X": "-600.00,600.00,直線移動,0", "Y": "300.00,-300.00,直線移動,0"}
+    turn = "回転角の基準を移動方向にする"
+    follow = "出力方向の基準を移動方向にする"
+    random_place = "移動範囲の座標からランダムに出力"
+    for name, shape, length, changes in (
+        ("tri", triangle(80), MOVING, {**laid}),
+        ("tri_angle", triangle(80), MOVING, {**laid, "回転角": "30.00"}),
+        ("tri_turn", triangle(80), MOVING, {**laid, turn: "1"}),
+        (
+            "tri_turn_back",
+            triangle(80),
+            MOVING,
+            {**laid, "X": "700.00,-700.00,直線移動,0", turn: "1"},
+        ),
+        ("tri_turn_rise", triangle(80), MOVING, {**laid, **rise, turn: "1", "回転角": "20.00"}),
+        ("tri_angle_moves", triangle(80), MOVING, {**laid, "回転角": "0.00,180.00,直線移動,0"}),
+        ("tri_spin_moves", triangle(80), MOVING, {**laid, "回転速度": "0.00,360.00,直線移動,0"}),
+        ("fade_moves", square(40), MOVING, {**laid, "透過速度": "0.00,100.00,直線移動,0"}),
+        ("grow_moves", square(40), MOVING, {**laid, "拡大速度": "0.000,200.000,直線移動,0"}),
+        ("zoom_grow", square(40), MOVING, {**laid, "拡大率": "50.000", "拡大速度": "100.000"}),
+        ("alpha_fade", square(40), MOVING, {**laid, "透過率": "50.00", "透過速度": "50.00"}),
+        ("random3d", square(28), 120, {**laid, "出力頻度": "20.0", "3Dランダム回転": "1"}),
+        (
+            "random3d_spin",
+            square(80),
+            MOVING,
+            {**laid, "3Dランダム回転": "1", "回転速度": "180.00"},
+        ),
+        ("brake", square(20), 120, {"加速度": "-400.0", "X": "-700.00,700.00,直線移動,0"}),
+        ("rate_moves", square(8), MOVING, {"出力頻度": "5.0,40.0,直線移動,0"}),
+        ("rate_drop", square(8), MOVING, {"出力頻度": "40.0,0.0,直線移動,0"}),
+        (
+            "return",
+            square(20),
+            120,
+            {**laid, "出力方向": "180.00", "出力速度": "1600.0", "重力": "1600.00"},
+        ),
+        (
+            "all_forces",
+            square(20),
+            MOVING,
+            {"出力方向": "90.00", "加速度": "400.0", "重力": "400.00"},
+        ),
+        ("spread", square(8), 120, {"拡散角度": "60.00", "出力頻度": "60.0"}),
+        ("random_xy", square(8), MOVING, {**laid, **rise, random_place: "1", "出力頻度": "60.0"}),
+        ("follow_45", square(20), MOVING, {**rise, follow: "1", "出力方向": "45.00"}),
+        ("z_zoom", square(40), MOVING, {**laid, "Z": "-500.00", "Y": "200.00"}),
+    ):
+        add(f"ypt_{name}", [shape, particles(**changes)], length=length)
+    # 前の半分だけ動いて止まる 止まった間の向きの基準を見る
+    stops = {"X": "-300.00,300.00,300.00,直線移動,0", follow: "1", "出力速度": "300.0"}
+    add(
+        "ypt_follow_stops",
+        [[HEADER, "#frames=0,30,59"], square(20), particles(**stops)],
+        length=MOVING,
+    )
+
+    # --- 雪と雨の 単一オブジェクト化 描画の拡大と回転が粒ごとか、全体か ---
+    snow = {"個数": "60.0", "サイズ": "80.0", "速度": "0.0", "ゆらぎ幅": "0.0", "奥行き": "1.0"}
+    rain = {"個数": "60.0", "方向": "0.0", "拡散": "0.0", "奥行き": "0.0", "速度": "2.0"}
+    for name, head, values in (
+        ("雪", "ysn", {**snow, "形状": "四角形"}),
+        ("雨", "yrn", rain),
+    ):
+        for single_one in ("0", "1"):
+            block = generator(name, 単一オブジェクト化=single_one, **values)
+            turned = _with(draw(), Z軸回転="30.00")
+            add(f"{head}_single{single_one}", [block, draw()])
+            add(f"{head}_single{single_one}_zoom", [block, draw(zoom=50.0)])
+            add(f"{head}_single{single_one}_turn", [block, turned])
+    # --- レンズフレアの残り ---
+    quiet = {"点滅": "0.00", "光芒変化速度": "0.0", "光芒強さ": "0.00"}
+    ring = {**quiet, "光輪強さ": "0.00", "虹輪強さ": "1.00"}
+    for name, changes in (
+        ("ylf_ring_open1", {"虹輪開閉率": "1.0"}),
+        ("ylf_ring_open15", {"虹輪開閉率": "1.5"}),
+        ("ylf_ring_open3", {"虹輪開閉率": "3.0"}),
+        ("ylf_ring_three", {"虹輪数": "3"}),
+        ("ylf_ring_eight", {"虹輪数": "8"}),
+        ("ylf_glow", {"虹輪強さ": "0.00"}),
+        ("ylf_glow_scale15", {"虹輪強さ": "0.00", "光芒拡大率": "1.5"}),
+        ("ylf_glow_scale3", {"虹輪強さ": "0.00", "光芒拡大率": "3.0"}),
+    ):
+        add(name, [generator("レンズフレア", **{**ring, **changes}), draw()])
+    # --- 周辺ボケ光量 の 光の強さ 暗くせず（光量 100）、点のぼけだけを見る ---
+    for blur in ("60.0", "300.0"):
+        for power in ("0.0", "8.0", "30.0", "60.0"):
+            bokeh = generator(
+                "周辺ボケ光量", ボケ=blur, 光量="100.0", 半径="50.0", 境界="50.0", 光の強さ=power
+            )
+            add(f"yvg_{blur[:-2]}_{power[:-2]}", [image(dots), draw()], [bokeh, draw()])
+    return tuple(found)
+
+
+def third_rest_probes() -> tuple[Probe, ...]:
+    """3D の回転速度と、重なった粒の合成モード・端数の時刻に生まれた粒"""
+    found: list[Probe] = []
+    laid = {
+        "X": "-700.00,700.00,直線移動,0",
+        "出力速度": "0.0",
+        "拡散角度": "0.00",
+        "出力頻度": "10.0",
+    }
+    triangle = _with(square(80), 図形の種類="三角形")
+    turning = {**laid, "3Dランダム回転": "1", "出力頻度": "20.0"}
+    for name, shape, length, changes in (
+        ("spin10", square(28), 120, {**turning, "回転速度": "10.00"}),
+        ("spin45", square(28), 120, {**turning, "回転速度": "45.00"}),
+        ("spin90", square(28), 120, {**turning, "回転速度": "90.00"}),
+        ("spin_angle", square(28), 120, {**turning, "回転角": "30.00"}),
+        ("fraction", square(20), 120, {**laid, "出力頻度": "7.0", "出力速度": "200.0"}),
+        ("fade_back", square(40), MOVING, {**laid, "透過率": "80.00", "透過速度": "-200.00"}),
+        ("shrink", triangle, MOVING, {**laid, "拡大速度": "-200.000"}),
+    ):
+        block = _with(DEFAULTS["パーティクル出力"], **changes)
+        found.append(Probe(f"zpt_{name}", ([shape, block],), length))
+    # 半分透けた粒を重ね、粒どうしと下の板への重なりを合成モードごとに読む
+    slow = {"出力速度": "100.0", "出力頻度": "10.0", "拡散角度": "0.00", "透過率": "40.00"}
+    modes = ("通常", "加算", "減算", "乗算", "スクリーン", "オーバーレイ", "比較(明)", "比較(暗)")
+    for index, mode in enumerate((*modes, "輝度", "色差", "陰影", "明暗", "差分")):
+        block = _with(DEFAULTS["パーティクル出力"], **slow, 合成モード=mode)
+        layers = ([square(500, "406080"), draw()], [square(120, "a08040"), block])
+        found.append(Probe(f"zpt_mode{index}", layers, 30))
+    return tuple(found)
+
+
+def faded_light_probes() -> tuple[Probe, ...]:
+    """透明度を付けたフレアとレンズフレア 光の量をそのまま割らない所を、部品ごとに離して読む"""
+    found: list[Probe] = []
+
+    def add(name: str, *layers: list[list[str]]) -> None:
+        found.append(Probe(f"fad_{name}", layers, STILL))
+
+    # 光を 2 枚重ねる 何も無い所の 2 枚目は不透明度で止まり、黒を先に敷いた時より暗い
+    black = [_with(square(1080, "000000"), 縦横比="0.00"), draw()]
+    for kind, name in (("flare", "フレア"), ("lens", "レンズフレア")):
+        still = {"点滅": "0.00"} | ({"光芒変化速度": "0.0"} if kind == "lens" else {})
+        light = [generator(name, **still), draw()]
+        add(f"twice_{kind}_bare", light, light)
+        add(f"twice_{kind}_black", black, light, light)
+
+    none = {"点滅": "0.00", "光芒変化速度": "0.0", "光芒強さ": "0.00"}
+    none |= {"虹輪強さ": "0.00", "光輪強さ": "0.00"}
+    empty = {**none, "光芒拡大率": "0.0"}
+    # 色の分かっている平らな四角 20 個 明るさと透明度だけの関係がそのまま読める
+    box = {**empty, "光輪強さ": "1.00", "光輪拡大率": "0.3", "形状": "四角形", "形状角度": "0.00"}
+    lens = {
+        "lens": {"点滅": "0.00", "光芒変化速度": "0.0"},
+        "box": box,
+        "weak": {**box, "光輪強さ": "0.50"},
+        "ring": {**empty, "虹輪強さ": "1.00", "虹輪開閉率": "1.5"},
+        "core": none,
+        "rays": {**none, "光芒強さ": "0.50"},
+    }
+    still = {"点滅": "0.00", "光芒変化速度": "0.0"}
+    flare = {
+        "flare": still,
+        "round": {**still, "光芒強さ": "0.00", "水平光芒": "0.0"},
+        "streak": {**still, "光芒強さ": "0.00"},
+    }
+    parts = {name: generator("レンズフレア", **values) for name, values in lens.items()}
+    parts |= {name: generator("フレア", **values) for name, values in flare.items()}
+    for faded in ("0.00", "10.00", "25.00", "50.00", "75.00", "90.00"):
+        for name, block in parts.items():
+            add(f"{name}_{faded[:-3]}", [block, _with(draw(), 透明度=faded)])
+    # 芯だけが曲線で減る 曲線を細かく読むため、芯を大きくして透明度を 5 ずつ動かす
+    wide = generator("レンズフレア", **{**none, "サイズ": "900.0"})
+    wide_flare = generator("フレア", **{**flare["round"], "サイズ": "900.0", "光芒色": "ffffff"})
+    for name, block in (("wide", wide), ("wideflare", wide_flare)):
+        for percent in range(0, 80, 5):
+            add(f"{name}_{percent}", [block, _with(draw(), 透明度=f"{percent}.00")])
+    # 下の絵と、透明度の掛け方 どれも同じ形に減るかを見る
+    plate = [_with(square(1080, "808080"), 縦横比="0.00"), draw()]
+    for name in ("box", "lens"):
+        block = parts[name]
+        half = _with(draw(), 透明度="50.00")
+        add(f"{name}_plate", plate, [block, half])
+        add(f"{name}_plate_add", plate, [block, _with(half, 合成モード="加算")])
+        add(f"{name}_add", [block, _with(half, 合成モード="加算")])
+    # 筋の減り方 サイズを変えると筋の長さと太さも変わるので、サイズは既定のままにする
+    line = {**flare["streak"], "光芒色": "ffffff"}
+    for percent in range(0, 60, 5):
+        block = _with(draw(), 透明度=f"{percent}.00")
+        add(f"line_{percent}", [generator("フレア", **line), block])
+    for size in ("100.0", "600.0"):
+        add(f"line_size{size[:-2]}", [generator("フレア", **{**line, "サイズ": size}), draw()])
+    # 後ろのフィルタ・台本・グループ制御・部分フィルタ・置き方が光に効くか
+    # 光に効かない物があるので、ふつうの四角を対にして書き方が正しい事も確かめる
+    bright = [_with(square(1080, "606060"), 縦横比="0.00"), draw()]
+    shown = {"square": square(300), "lens": parts["lens"], "flare": parts["flare"]}
+    clear = filter_block("透明度", 透明度="50.00")
+    pieces = {
+        "none": [],
+        "clear": [clear],
+        "fade": [filter_block("フェード", イン="0.20", アウト="0.00")],
+        "zoom": [filter_block("拡大率", 拡大率="50.000")],
+        "blur": [filter_block("ぼかし", 範囲="60", 縦横比="0.00")],
+        "mono": [DEFAULTS["単色化"]],
+        "clip": [filter_block("クリッピング", 上="500", 下="0", 左="0", 右="0")],
+        "shake": [filter_block("震える", 振幅="200.0", 角度="40.0", 間隔="0.0")],
+    }
+    more = {**base.FIFTH_DEFAULTS, **base.SIXTH_DEFAULTS}
+    others = (
+        *("縁取り", "グロー", "発光", "色ずれ", "極座標変換", "ノイズ", "振動", "砕け散る"),
+        *("オフスクリーン描画", "簡易変形", "マスク", "モーションブラー", "点滅"),
+    )
+    pieces |= {f"more{index:02d}": [more[key]] for index, key in enumerate(others)}
+    pieces["shadow"] = [filter_block("ドロップシャドウ", X="40", Y="40", 濃さ="100.0", 拡散="0")]
+    pieces["invert"] = [_with(more["反転"], 上下反転="1", 輝度反転="1")]
+    pieces["split"] = [filter_block("オブジェクト分割", 横分割数="4", 縦分割数="4")]
+    placing = {
+        "half": _with(draw(), 透明度="50.00"),
+        "moved": _with(draw(), X="300.00"),
+        "small": _with(draw(), 拡大率="50.000"),
+        "turned": _with(draw(), Z軸回転="30.00"),
+    }
+    groups = {
+        "clear": [generator("グループ制御"), clear],
+        "mono": [generator("グループ制御"), DEFAULTS["単色化"]],
+        "motion": [generator("グループ制御"), more["モーションブラー"]],
+        "moved": [generator("グループ制御", X="300.00")],
+        "small": [generator("グループ制御", 拡大率="50.000")],
+        "turned": [generator("グループ制御", Z軸回転="30.00")],
+    }
+    for name, block in shown.items():
+        for key, filters in pieces.items():
+            add(f"by_{key}_{name}", bright, [block, *filters, draw()])
+        for key, placed in placing.items():
+            add(f"by_draw_{key}_{name}", bright, [block, placed])
+        for key, group in groups.items():
+            add(f"by_group_{key}_{name}", bright, group, [block, draw()])
+        area = _with(DEFAULTS["部分フィルタ"], サイズ="400")
+        add(f"by_area_{name}", bright, [block, draw()], [area, DEFAULTS["単色化"]])
+    return tuple(found)
+
+
+def fourth_rest_probes(folder: Path) -> tuple[Probe, ...]:
+    """レンズフレアの虹輪と光輪を光芒なしで離して読む 下の絵への重ね方と、止まる道筋の粒も見る"""
+    dots = (folder / "dots.png").resolve()
+    found: list[Probe] = []
+
+    def add(name: str, *layers: list[list[str]], length: int = STILL) -> None:
+        found.append(Probe(name, layers, length))
+
+    # 光芒拡大率 0 で芯が消えるので、輪だけが黒の上に残る
+    alone = {"点滅": "0.00", "光芒変化速度": "0.0", "光芒強さ": "0.00", "光芒拡大率": "0.0"}
+    halo = {**alone, "虹輪強さ": "0.00", "光輪強さ": "1.00"}
+    small = {**halo, "光輪拡大率": "0.3"}
+    boxes = {"形状": "四角形", "形状角度": "0.00"}
+    ring = {**alone, "光輪強さ": "0.00", "虹輪強さ": "1.00", "虹輪開閉率": "1.5"}
+    for name, changes in (
+        ("wlf_box_small", {**small, **boxes}),
+        ("wlf_circle_small", small),
+        ("wlf_circle", halo),
+        ("wlf_box_near", {**small, **boxes, "方向X": "175.0", "方向Y": "150.0"}),
+        ("wlf_box_flat", {**small, **boxes, "方向X": "600.0", "方向Y": "0.0"}),
+        ("wlf_box_size", {**small, **boxes, "サイズ": "460.0"}),
+        ("wlf_box_weak", {**small, **boxes, "光輪強さ": "0.15"}),
+        ("wlf_box_color", {**small, **boxes, "光芒色": "ff8000"}),
+        ("wlf_ring", ring),
+        ("wlf_ring_still", {**ring, "方向X": "0.0", "方向Y": "0.0"}),
+        ("wlf_ring_far", {**ring, "方向X": "600.0", "方向Y": "0.0"}),
+        ("wlf_ring_size", {**ring, "サイズ": "400.0"}),
+        ("wlf_ring_scale", {**ring, "虹輪拡大率": "2.0"}),
+        ("wlf_ring_weak", {**ring, "虹輪強さ": "0.60"}),
+        ("wlf_ring_color", {**ring, "光芒色": "ff8000"}),
+    ):
+        add(name, [generator("レンズフレア", **changes), draw()])
+    # 灰の板に重ねて、足すのか上に載せるのかを分ける
+    gray = [_with(square(1080, "808080"), 縦横比="0.00"), draw()]
+    for on in ("0", "1"):
+        lens = generator("レンズフレア", **{**halo, "光輪ｽｸﾘｰﾝ合成": on})
+        add(f"wlf_gray{on}", gray, [lens, draw()])
+    few = {"個数": "150.0", "サイズ": "60.0", "速度": "0.0", "ゆらぎ幅": "0.0", "奥行き": "2.0"}
+    for name, head, values in (
+        ("レンズフレア", "wlf", {}),
+        ("フレア", "wfl", {"点滅": "0.00"}),
+        ("雪", "wsn", few),
+        ("雲", "wcl", {}),
+        ("水面", "wwt", {}),
+    ):
+        block = generator(name, **values)
+        add(f"{head}_black", [block, draw()])
+        add(f"{head}_gray", gray, [block, draw()])
+    # 明るい板の上で、足した光がどこで白に止まるか 半分透けた光と、合成モードを選んだ物も見る
+    for level in ("404040", "c0c0c0", "e6e6e6"):
+        plate = [_with(square(1080, level), 縦横比="0.00"), draw()]
+        for name, head, values in (
+            ("レンズフレア", "blf", {"点滅": "0.00", "光芒変化速度": "0.0"}),
+            ("フレア", "bfl", {"点滅": "0.00"}),
+        ):
+            block = generator(name, **values)
+            add(f"{head}_{level}", plate, [block, draw()])
+            add(f"{head}_{level}_half", plate, [block, _with(draw(), 透明度="50.00")])
+            add(f"{head}_{level}_add", plate, [block, _with(draw(), 合成モード="加算")])
+    add("blf_black", [generator("レンズフレア", 点滅="0.00", 光芒変化速度="0.0"), draw()])
+    add("bfl_black", [generator("フレア", 点滅="0.00"), draw()])
+    for blur, power in (("60.0", "100.0"), ("60.0", "15.0"), ("150.0", "30.0"), ("150.0", "0.0")):
+        bokeh = generator(
+            "周辺ボケ光量", ボケ=blur, 光量="100.0", 半径="50.0", 境界="50.0", 光の強さ=power
+        )
+        add(f"wvg_{blur[:-2]}_{power[:-2]}", [image(dots), draw()], [bokeh, draw()])
+    # 前の半分だけ動いて止まる道筋（中間点を真ん中に打つ）
+    header = [HEADER, "#frames=0,60,119"]
+    laid = {"出力速度": "0.0", "拡散角度": "0.00"}
+    stops = {**laid, "X": "-600.00,600.00,600.00,直線移動,0"}
+    waits = {**laid, "X": "-600.00,-600.00,600.00,直線移動,0", "出力頻度": "60.0"}
+    slowly = {**laid, "X": "-600.00,-300.00,600.00,直線移動,0", "出力頻度": "60.0"}
+    headed = "回転角の基準を移動方向にする"
+    anywhere = "移動範囲の座標からランダムに出力"
+    triangle = _with(square(80), 図形の種類="三角形")
+    for name, shape, changes in (
+        ("turn_stops", triangle, {**stops, headed: "1", "出力頻度": "10.0"}),
+        ("random_waits", square(2), {**waits, anywhere: "1"}),
+        ("random_slowly", square(2), {**slowly, anywhere: "1"}),
+    ):
+        block = _with(DEFAULTS["パーティクル出力"], **changes)
+        add(f"wpt_{name}", [header, shape, block], length=120)
+    return tuple(found)
+
+
+def spin_probes() -> tuple[Probe, ...]:
+    """回転速度 が 1 秒に何度か 三角形で向きを読む 出力頻度を変えて、頻度に比例するかも見る
+
+    四角は 90 度で元に戻るので、10 倍の速さで回っていても見分けられなかった
+    """
+    laid = {"X": "-700.00,700.00,直線移動,0", "出力速度": "0.0", "拡散角度": "0.00"}
+    triangle = _with(square(80), 図形の種類="三角形")
+    found: list[Probe] = []
+    for name, changes in (
+        ("rate10", {"回転速度": "12.00", "出力頻度": "10.0"}),
+        ("rate5", {"回転速度": "12.00", "出力頻度": "5.0"}),
+        ("rate15", {"回転速度": "12.00", "出力頻度": "15.0"}),
+        ("back", {"回転速度": "-12.00", "出力頻度": "10.0", "回転角": "20.00"}),
+        ("one", {"回転速度": "1.00", "出力頻度": "10.0"}),
+        ("three", {"回転速度": "3.00", "出力頻度": "10.0"}),
+        ("slow", {"回転速度": "0.00,4.00,直線移動,0", "出力頻度": "10.0"}),
+        ("tumble_slow", {"回転速度": "2.00", "出力頻度": "10.0", "3Dランダム回転": "1"}),
+        # 範囲（±10 回転）の外の値 両端を範囲へ収めてから動かしている
+        ("down", {"回転速度": "360.00,0.00,直線移動,0", "出力頻度": "10.0"}),
+        ("half", {"回転速度": "100.00,50.00,直線移動,0", "出力頻度": "10.0"}),
+        ("across", {"回転速度": "-90.00,45.00,直線移動,0", "出力頻度": "10.0"}),
+        ("tumble5", {"回転速度": "12.00", "出力頻度": "5.0", "3Dランダム回転": "1"}),
+        ("tumble15", {"回転速度": "12.00", "出力頻度": "15.0", "3Dランダム回転": "1"}),
+    ):
+        block = _with(DEFAULTS["パーティクル出力"], **{**laid, **changes})
+        shape = square(80) if name.startswith("tumble") else triangle
+        found.append(Probe(f"vpt_{name}", ([shape, block],), 120))
+    return tuple(found)
+
+
+def bokeh_probes(folder: Path) -> tuple[Probe, ...]:
+    """周辺ボケ光量 のぼけの広がりと、ぼかした絵と元の絵の混ざり方 点と市松で読む"""
+    pictures = {"dots": dots_png(), "chk": checker_png()}
+    found: list[Probe] = []
+    for kind, blur, light, radius, boundary, power in (
+        ("dots", 30, 100, 50, 50, 30),
+        ("dots", 100, 100, 50, 50, 30),
+        ("dots", 200, 100, 50, 50, 30),
+        ("dots", 400, 100, 50, 50, 30),
+        ("dots", 150, 0, 50, 50, 30),
+        ("dots", 150, 50, 50, 50, 30),
+        ("dots", 150, 100, 50, 50, 5),
+        ("dots", 150, 100, 0, 200, 0),
+        ("dots", 150, 100, 0, 0, 0),
+        ("dots", 150, 100, 20, 200, 0),
+        ("dots", 150, 100, 100, 100, 0),
+        ("chk", 60, 100, 50, 50, 0),
+        ("chk", 60, 0, 50, 50, 0),
+        ("chk", 150, 100, 50, 50, 0),
+        ("chk", 150, 100, 50, 50, 30),
+        ("chk", 400, 100, 50, 50, 0),
+        ("chk", 150, 100, 0, 0, 60),
+    ):
+        path = folder / f"{kind}.png"
+        path.write_bytes(pictures[kind])
+        bokeh = generator(
+            "周辺ボケ光量",
+            ボケ=f"{blur}.0",
+            光量=f"{light}.0",
+            半径=f"{radius}.0",
+            境界=f"{boundary}.0",
+            光の強さ=f"{power}.0",
+        )
+        name = f"uvg_{kind}_{blur}_{light}_{radius}_{boundary}_{power}"
+        found.append(Probe(name, ([image(path), draw()], [bokeh, draw()]), 4))
+    return tuple(found)
+
+
+def dimming_probes(folder: Path) -> tuple[Probe, ...]:
+    """周辺ボケ光量 の暗くなり方・範囲の形・色のずれ 半径 0 境界 0 は画面の全部が周辺"""
+    pictures = {"dots": dots_png(), "chk": checker_png(), "flat": flat_png()}
+    whole = {"半径": "0.0", "境界": "0.0", "光の強さ": "0.0"}
+    wide = {"縦横比補正": "1"}
+    found: list[Probe] = []
+    for name, kind, changes in (
+        *(
+            (f"light{light}_{kind}", kind, {**whole, "ボケ": "0.0", "光量": f"{light}.0"})
+            for light in (0, 20, 50, 70, 80, 90, 95)
+            for kind in ("dots", "chk")
+        ),
+        *(
+            (f"shift{shift}", "dots", {**whole, "光量": "100.0", "ボケ": blur, "色ずれ量": shift})
+            for shift, blur in (
+                ("50.0", "0.0"),
+                ("100.0", "0.0"),
+                ("100.0", "60.0"),
+                ("50.0", "60.0"),
+                ("100.0", "150.0"),
+            )
+        ),
+        ("hard", "flat", {"光量": "0.0", "半径": "80.0", "境界": "0.0"}),
+        ("hard_wide", "flat", {"光量": "0.0", "半径": "80.0", "境界": "0.0", **wide}),
+        ("soft_wide", "flat", {"光量": "0.0", "半径": "50.0", "境界": "50.0", **wide}),
+        ("broad", "flat", {"光量": "0.0", "半径": "150.0", "境界": "200.0"}),
+        ("soft_wider", "flat", {"光量": "0.0", "半径": "50.0", "境界": "200.0", **wide}),
+        ("soft_edge", "flat", {"光量": "0.0", "半径": "50.0", "境界": "100.0"}),
+    ):
+        path = folder / f"{kind}.png"
+        path.write_bytes(pictures[kind])
+        blur = "" if "ボケ" not in changes else f"_{changes['ボケ'][:-2]}"
+        bokeh = generator("周辺ボケ光量", **changes)
+        found.append(Probe(f"svg_{name}{blur}", ([image(path), draw()], [bokeh, draw()]), 4))
+    return tuple(found)
+
+
 def chosen(found: tuple[Probe, ...], only: str, *, crashing: bool) -> tuple[Probe, ...]:
     if not crashing:
         found = tuple(probe for probe in found if not probe.name.startswith(CRASHING))
@@ -727,7 +1380,18 @@ def command_build(work: Path, only: str, *, crashing: bool) -> int:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "checker.png").write_bytes(checker_png())
     (folder / "flat.png").write_bytes(flat_png())
-    picked = chosen(probes(folder), only, crashing=crashing)
+    (folder / "tile.png").write_bytes(base.checker_png(100, 50))
+    (folder / "dots.png").write_bytes(dots_png())
+    every = probes(folder) + rest_probes(folder) + second_rest_probes(folder)
+    every += (
+        third_rest_probes()
+        + fourth_rest_probes(folder)
+        + faded_light_probes()
+        + spin_probes()
+        + bokeh_probes(folder)
+        + dimming_probes(folder)
+    )
+    picked = chosen(every, only, crashing=crashing)
     if not picked:
         for stale in ("compare.aup2", "manifest.json"):
             (work / stale).unlink(missing_ok=True)
