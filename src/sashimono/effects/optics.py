@@ -405,13 +405,14 @@ float fine_height(vec2 uv) {
 vec3 fine_lit(vec3 under, vec3 light, float k) {
     int count = fine_count();
     float strength = surface_scale / u_pixel_scale;
-    float heights[10][10];
+    // 10 行 10 列を 1 本に並べる 配列の配列は GLSL 4.30 からで、macOS（4.10）では組めない（#678）
+    float heights[100];
     for (int y = 0; y < count + 2; ++y) {
         for (int x = 0; x < count + 2; ++x) {
             // 四隅は傾きに使わない
             if ((x == 0 || x == count + 1) && (y == 0 || y == count + 1)) continue;
             vec2 offset = (vec2(float(x - 1), float(y - 1)) + 0.5) / float(count) - 0.5;
-            heights[y][x] = fine_height(v_uv + offset / u_size);
+            heights[y * 10 + x] = fine_height(v_uv + offset / u_size);
         }
     }
     vec3 sum = vec3(0.0);
@@ -421,8 +422,8 @@ vec3 fine_lit(vec3 under, vec3 light, float k) {
             vec2 offset = (vec2(float(x - 1), float(y - 1)) + 0.5) / float(count) - 0.5;
             float weight = clamp(measure_at(v_uv + offset / u_size) + 0.5, 0.0, 1.0);
             if (weight <= 0.0) continue;
-            float gx = (heights[y][x + 1] - heights[y][x - 1]) * 0.5;
-            float gy = (heights[y + 1][x] - heights[y - 1][x]) * 0.5;
+            float gx = (heights[y * 10 + x + 1] - heights[y * 10 + x - 1]) * 0.5;
+            float gy = (heights[y * 10 + x + 10] - heights[y * 10 + x - 10]) * 0.5;
             vec3 normal = normalize(vec3(-gx * strength, -gy * strength, 1.0));
             sum += lit_color(under, shade(normal, light, k)) * weight;
             taken += weight;

@@ -141,8 +141,7 @@ class OffscreenGLContext:
             return
         if not self._context.create():
             raise GLContextError(
-                f"OpenGL {REQUIRED_GL_NAME} "
-                "のコンテキストを作れない GPU ドライバを確認すること"
+                f"OpenGL {REQUIRED_GL_NAME} のコンテキストを作れない GPU ドライバを確認すること"
             )
         self._require_usable_gl()
         self._created = True

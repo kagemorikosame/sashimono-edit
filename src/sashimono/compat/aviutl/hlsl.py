@@ -85,7 +85,9 @@ _FUNCTIONS = {
 #: HLSL から移した本文にだけ許す拡張 求める OpenGL を 4.1 へ下げる前（#678）は GLSL 4.30 で
 #: 組んでいたので、スカラーの成分の繰り返し（``x.xxx``）・波かっこの初期値・配列の配列を使う台本が
 #: 通っていた 4.10 の決まりだけにすると、今まで描けていた台本が Windows でも描けなくなる
-#: ``enable`` は拡張の無い機械（macOS）では警告だけで、その書き方を使わない台本はそのまま通る
+#: ``enable`` は拡張の無い機械（macOS）では警告だけになる そこでも通るよう、よく出る書き方は
+#: :func:`_plain_glsl` が 4.10 の形へ書き換える 書き換えられない物（配列の配列など）は macOS だけ
+#: 通らず、ほかの通らない HLSL と同じく理由が互換性レポートに残る
 _EXTENSIONS = """#extension GL_ARB_shading_language_420pack : enable
 #extension GL_ARB_arrays_of_arrays : enable"""
 
@@ -216,6 +218,7 @@ def translate_pixel_shader(hlsl: str, entry: str) -> PixelShader:
     for hlsl_name, glsl_name in _FUNCTIONS.items():
         body = re.sub(rf"\b{hlsl_name}\s*\(", f"{glsl_name}(", body)
     body = _FLOAT_SUFFIX.sub(lambda match: match.group(0)[:-1], body)
+    spreads, body = _plain_glsl(body)
 
     declared = "\n".join(f"uniform sampler2D {textures[index]};" for index in sorted(textures))
     source = "\n".join(
@@ -225,7 +228,7 @@ def translate_pixel_shader(hlsl: str, entry: str) -> PixelShader:
             "out vec4 frag_color;",
             declared,
             uniforms,
-            _HELPERS,
+            _HELPERS + spreads,
             body,
             "void main() {",
             setup,
@@ -247,6 +250,111 @@ def translate_pixel_shader(hlsl: str, entry: str) -> PixelShader:
 def _strip_comments(text: str) -> str:
     text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
     return re.sub(r"//[^\n]*", "", text)
+
+
+#: 同じ成分を 2 つ以上並べる読み（``a.xxx``） スカラーにも使えるのは GLSL 4.20 から
+_SPREAD = re.compile(r"\.(x{2,4}|r{2,4})\b")
+
+#: 波かっこの初期値（``float w[3] = {…}`` と ``float2 v = {…}``） GLSL は 4.20 から
+#: 入れ子の波かっこ（配列の配列）は 4.10 に無いので触らない
+_BRACE_VALUE = re.compile(
+    r"\b(float|int|uint|bool|[iub]?vec[234])(\s+\w+\s*)(\[[^\]]*\]\s*)?=\s*\{([^{}]*)\}"
+)
+
+#: 小数の ``const`` 初期値に計算した値を置けるのは GLSL 4.20 から 整数の物は配列の長さに
+#: 使われうるので残す
+_CONST_FLOAT = re.compile(r"\bconst\s+(?=(?:float|vec[234])\b)")
+
+#: 関数の名前ではない語 ``return (a).xxx`` の ``return`` を呼び出しと取り違えない
+_NOT_A_CALL = ("return", "else", "if", "case")
+
+
+def _plain_glsl(body: str) -> tuple[str, str]:
+    """GLSL 4.20 からの書き方を 4.10 の形へ直す 返すのは足す関数の宣言と、直した本文
+
+    macOS の OpenGL は 4.1 までで、:data:`_EXTENSIONS` の拡張も無い（#678） 型を調べずに
+    済ませるため、成分の繰り返しは型ごとに重ねた関数の呼び出しにして GLSL に選ばせる
+    """
+    body = _BRACE_VALUE.sub(_brace_value, body)
+    # 関数の中だけ 外の const は 4.10 でも定数の値しか置けず、外すと意味が変わりうる
+    pieces: list[str] = []
+    done = 0
+    for match in _CONST_FLOAT.finditer(body):
+        if body.count("{", 0, match.start()) > body.count("}", 0, match.start()):
+            pieces.append(body[done : match.start()])
+            done = match.end()
+    body = "".join(pieces) + body[done:]
+
+    widths: set[int] = set()
+    while (spread := _SPREAD.search(body)) is not None:
+        start = _operand_start(body, spread.start())
+        operand = body[start : spread.start()]
+        if not operand:
+            raise HlslError(f"成分の読み {spread.group(0)} の左が読めない")
+        width = len(spread.group(1))
+        widths.add(width)
+        body = f"{body[:start]}_spread{width}({operand}){body[spread.end() :]}"
+    return "".join(_spread_functions(width) for width in sorted(widths)), body
+
+
+def _brace_value(match: re.Match[str]) -> str:
+    kind, name, length, values = match.groups()
+    # 終わりの余分な , は波かっこでだけ許される
+    inner = values.strip().removesuffix(",")
+    return f"{kind}{name}{length or ''}= {kind}{'[]' if length else ''}({inner})"
+
+
+def _operand_start(body: str, end: int) -> int:
+    """``end`` の手前で終わる式（``a``・``c.a``・``0.5``・``f(x)[0]``・``(a + b)``）の始まり"""
+    cursor = end
+    after_index = False
+    while True:
+        run = cursor
+        while run > 0 and (body[run - 1].isalnum() or body[run - 1] in "_."):
+            run -= 1
+        word = body[run:cursor]
+        closes = run > 0 and body[run - 1] in ")]"
+        first = cursor == end
+        if not closes or not (word.startswith(".") or (not word and (first or after_index))):
+            return run
+        opening = _opening(body, run - 1)
+        after_index = body[run - 1] == "]"
+        cursor = opening
+        if not after_index:
+            # 呼び出しの名前と括弧の間には空白を置ける（``f (x).xxx``）
+            named = opening
+            while named > 0 and body[named - 1].isspace():
+                named -= 1
+            called = re.search(r"[A-Za-z_]\w*$", body[:named])
+            if called is None or called.group(0) in _NOT_A_CALL:
+                return opening
+            cursor = named
+
+
+def _opening(body: str, closing: int) -> int:
+    """``closing`` の閉じ括弧と組になる開き括弧の位置"""
+    depth = 0
+    for index in range(closing, -1, -1):
+        if body[index] in ")]":
+            depth += 1
+        elif body[index] in "([":
+            depth -= 1
+            if depth == 0:
+                return index
+    raise HlslError("括弧が閉じていない")
+
+
+def _spread_functions(width: int) -> str:
+    """最初の成分を ``width`` 個並べる関数 スカラーとベクトルの型ごとに重ねる"""
+    lines = []
+    for scalar, vector in (("float", "vec"), ("int", "ivec"), ("uint", "uvec"), ("bool", "bvec")):
+        for size in (1, 2, 3, 4):
+            kind = scalar if size == 1 else f"{vector}{size}"
+            first = "v" if size == 1 else "v.x"
+            lines.append(
+                f"{vector}{width} _spread{width}({kind} v) {{ return {vector}{width}({first}); }}\n"
+            )
+    return "".join(lines)
 
 
 #: 移した入口の名前 HLSL の名前のままだと、``main`` という登録名で GLSL の ``main`` と重なる
