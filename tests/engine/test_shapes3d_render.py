@@ -698,11 +698,16 @@ _FAR_AWAY = [
 
 # 斜めの面の奥行き 9 ちょうどは、限りの線が真ん中の画素の縁（x 320）を通るので、どちらに付くかは
 # GPU の塗り分けの決まりで変わる（Mesa だけ板と立体が分かれた） 斜めは 9.01 と 8.99 だけ見る
-_NEAR_CASES: list[tuple[float, float, float, bool | None]] = [
-    (0.0, 0.0, 9.0, True),
-    (0.0, 0.0, 9.01, True),
-    (0.0, 0.0, 8.99, False),
-    *((turn, -turn, ahead, None) for turn in (30.0, -50.0) for ahead in (9.01, 8.99)),
+# 写る・消えるは AviUtl2 v2.1.6a に赤い四角を描かせた絵の値（x 314 と 326 の画素）
+# カメラへ正対する面（tilt が -turn）は、面の全部がいっぺんに写るか消える 傾いた面は、
+# カメラに近い左だけが限りより手前に入って消える
+_NEAR_CASES: list[tuple[float, float, float, tuple[bool, bool]]] = [
+    (0.0, 0.0, 9.0, (True, True)),
+    (0.0, 0.0, 9.01, (True, True)),
+    (0.0, 0.0, 8.99, (False, False)),
+    *((turn, -turn, 9.01, (True, True)) for turn in (30.0, -50.0)),
+    *((turn, -turn, 8.99, (False, False)) for turn in (30.0, -50.0)),
+    *((turn, turn, ahead, (False, True)) for turn in (30.0, -50.0) for ahead in (9.01, 8.99)),
 ]
 
 
@@ -715,7 +720,7 @@ def test_a_shape_at_the_aviutl2_near_limit_matches_a_picture(
     turn: float,
     tilt: float,
     ahead: float,
-    shown: bool | None,
+    shown: tuple[bool, bool],
 ) -> None:
     # 壊れると、AviUtl2 と同じ効き方の手前の限りちょうどの面が、板では写るのに立体だけ単精度の
     # 丸めで消える（高さ 360 視野角 90 の限りは 9 カメラ Z -37.7 で起きた PR #670 の CodeRabbit）
@@ -752,8 +757,5 @@ def test_a_shape_at_the_aviutl2_near_limit_matches_a_picture(
             picture = renderer.render(0).astype(np.int16)
         finally:
             renderer.close()
-        seen.append(_at(picture, 320, 180)[0] > 200)
-    # 斜めの面は傾きで真ん中の奥行きが前後するので、写るかどうかは決めず板と立体をそろえるだけ
-    assert seen[0] == seen[1]
-    if shown is not None:
-        assert seen == [shown, shown]
+        seen.append(tuple(bool(_at(picture, column, 180)[0] > 200) for column in (314, 326)))
+    assert seen == [shown, shown]
