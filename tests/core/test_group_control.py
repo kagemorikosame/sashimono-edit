@@ -10,6 +10,9 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
+from sashimono.core.commands import Document, SetClipProperty
 from sashimono.core.io.serialize import load_project, save_project
 from sashimono.core.model import (
     GROUP_KIND,
@@ -133,3 +136,50 @@ def test_as_one_is_off_by_default_and_survives_saving(tmp_path: Path) -> None:
     path = tmp_path / "まとめる.sme"
     save_project(project, path)
     assert group_as_one(load_project(path).timeline.tracks[0].clips[0])
+
+
+def _off(clip: Clip) -> Clip:
+    return replace(clip, group_target=False)
+
+
+def test_a_clip_off_target_is_not_moved_but_still_counts() -> None:
+    # 外した物が動くと、AviUtl2 で止まっていた絵が読み込むとずれる 本数に数えないと、
+    # 今度は 1 本先の物まで動く（gxt03）
+    tracks = _layers(g := _group(layers=2), _off(_text()), _text(), _text())
+    assert controlling_groups(tracks, tracks[1].id, 0) == []
+    assert _ids(controlling_groups(tracks, tracks[2].id, 0)) == [g.id]
+    assert controlling_groups(tracks, tracks[3].id, 0) == []
+
+
+def test_an_inner_group_off_target_stops_the_outer_one() -> None:
+    # 外したグループの受け持つ物まで外のグループが動かすと、中身だけが外の動きに付いて行く
+    # （gxt01 gxt11） 内のグループが届かない物は、外のグループが直に動かす（gxt02）
+    tracks = _layers(outer := _group(layers=0), inner := _off(_group(layers=1)), _text(), _text())
+    assert controlling_groups(tracks, tracks[1].id, 0) == []
+    assert _ids(controlling_groups(tracks, tracks[2].id, 0)) == [inner.id]
+    assert _ids(controlling_groups(tracks, tracks[3].id, 0)) == [outer.id]
+
+
+def test_a_group_that_is_not_drawn_does_not_stop_the_outer_one() -> None:
+    # 非表示にした「外したグループ」で止めると、目を閉じただけで外のグループの動きまで消える
+    tracks = _layers(outer := _group(layers=0), _off(_group(layers=1)), _text())
+    drawn = {tracks[0].id, tracks[2].id}
+    assert _ids(controlling_groups(tracks, tracks[2].id, 0, drawn=drawn)) == [outer.id]
+
+
+def test_the_setting_goes_through_a_command_and_survives_saving(tmp_path: Path) -> None:
+    # 取り消せないと外した後に戻せず、保存で消えると開き直した時に動き出す
+    tracks = _layers(_group(), text := _text())
+    base = Project.create(ProjectSettings(layer_mode=LayerMode.MIXED))
+    project = base.with_timeline(replace(base.timeline, tracks=tracks))
+    document = Document(project)
+    document.execute(SetClipProperty(text.id, "group_target", False))
+    path = tmp_path / "外した.sme"
+    save_project(document.project, path)
+    loaded = load_project(path)
+    assert loaded.timeline.tracks[1].clips[0].group_target is False
+    assert loaded.timeline.tracks[0].clips[0].group_target is True
+    document.undo()
+    assert document.project == project
+    with pytest.raises(ValueError):
+        SetClipProperty(text.id, "group_target", 0).apply(project)

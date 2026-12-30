@@ -87,7 +87,7 @@ _DEFAULTS: dict[str, tuple[tuple[str, float | bool | str], ...]] = {
         ("move_to_pivot", False),
     ),
     VOLUME_EFFECT_KIND: (("volume", 100.0), ("pan", 0.0)),
-    FADE_EFFECT_KIND: (("fade_in", 0.0), ("fade_out", 0.0)),
+    FADE_EFFECT_KIND: (("fade_in", 0.0), ("fade_out", 0.0), ("manner", "native")),
 }
 
 

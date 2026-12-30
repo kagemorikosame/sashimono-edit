@@ -1296,6 +1296,23 @@ class InspectorPanel(QWidget):
                 clip.clip_to_below,
                 resettable=True,
             )
+        if not (clip.is_filter or clip.is_camera or clip.is_transition):
+            # グループ制御そのものにも出す（入れ子の内側を外せる） フィルタ・カメラ制御・
+            # 場面切り替えはもともとグループ制御に動かされない
+            self._clip_check(
+                section,
+                clip,
+                "group_target",
+                tr_later("グループの対象"),
+                clip.group_target,
+                tooltip=tr(
+                    "外すと、グループ制御の位置・拡大・回転・不透明度・エフェクトを受けません"
+                    "（対象レイヤー数には数えます） 「1 枚の絵として扱う」グループ制御と"
+                    "カメラ制御には、外しても入ります"
+                ),
+                resettable=True,
+                default=True,
+            )
         if self._native_capable(clip):
             # 前の版で置いた物は画面に収めて描いている 見た目を変えずに開くため、勝手には
             # 切り替えない 本人が素材の画素の大きさ（YMM4 の拡大率 100%）へ揃えたいときの道
@@ -1371,20 +1388,21 @@ class InspectorPanel(QWidget):
         *,
         tooltip: str = "",
         resettable: bool = False,
+        default: bool = False,
     ) -> None:
-        """クリップ自身の入り切り ``resettable`` なら名前のダブルクリックで切る（初期値）
+        """クリップ自身の入り切り ``resettable`` なら名前のダブルクリックで ``default`` へ戻す
 
         「画素で置く」は戻せる項目にしない 置いたときの値（入）と前の版の値（切）が
         違い、どちらが初期値かが決まらない
         """
-        editor = create_editor(CheckSpec(name, label, False))
+        editor = create_editor(CheckSpec(name, label, default))
         editor.setObjectName(f"clip_{name}")
         editor.setToolTip(tooltip)
         editor.set_value(value)
         editor.value_changed.connect(
             lambda state: self._emit(SetClipProperty(clip.id, name, bool(state)))
         )
-        reset = (lambda: self._reset_clip(clip, name, False, label)) if resettable else None
+        reset = (lambda: self._reset_clip(clip, name, default, label)) if resettable else None
         section.add_row(tr(label), editor, reset=self._if_resettable(reset) if reset else None)
         self._refreshers.append(lambda current: editor.set_value(bool(getattr(current, name))))
         self._focus_owners[("clip", name)] = editor

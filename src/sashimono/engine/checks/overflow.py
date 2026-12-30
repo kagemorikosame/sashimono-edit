@@ -1,7 +1,7 @@
 """字幕（テキストのクリップ）が画面からはみ出す所を拾う（#337）
 
 絵の画素からは、どの字が切れたのかが分からない（字が画面の外にあれば絵に出ないので）
-プレビューの外枠と同じ計算（:func:`~sashimono.engine.render.outline.clip_outline`）で、
+プレビューの外枠と同じ計算（:func:`~sashimono.engine.render.placement.placed_outline`）で、
 見えている字の範囲が画面のどこへ来るかを求め、画面（と余白）の外へ出る分を測る
 
 1 本のクリップを全部のコマで測ると、長い字幕の多い作品で遅い 頭と終わりのコマと、
@@ -12,16 +12,15 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from fractions import Fraction
 
-from sashimono.core.model import Clip, Project, Timeline, Track, controlling_groups
+from sashimono.core.model import Clip, PictureWalk, Project, Timeline, Track
 from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.core.timebase import seconds_to_frame
 from sashimono.engine.checks.scan import TEXT_OVERFLOW, CheckLimits, Run
-from sashimono.engine.render.groups import grouped
-from sashimono.engine.render.outline import Point, clip_outline
+from sashimono.engine.render.placement import canvas_map, placed_outline, walk_of
+from sashimono.engine.render.plane_map import PlaneMap
 from sashimono.engine.render.renderer import FrameRenderer
 
 __all__ = ["SAMPLE_SECONDS", "OverflowScan"]
@@ -60,31 +59,6 @@ def _is_text(clip: Clip) -> bool:
     return clip.source is not None and clip.source.kind == "text" and clip.enabled
 
 
-def _same(point: Point) -> Point:
-    return point
-
-
-def _bilinear(
-    corners: tuple[Point, Point, Point, Point],
-    canvas: tuple[int, int],
-    place: Callable[[Point], Point],
-) -> Callable[[Point], Point]:
-    """シーンの絵の中の点を、外側の画面の点へ写す関数
-
-    ``corners`` はシーンの絵の四隅（左上・右上・右下・左下）が行き着いた所 配置（移動・拡大・
-    回転）は形を保つので、左上からの 2 辺の割合で写せば中の点も同じ所へ行く
-    外側がさらにシーンの中なら ``place`` でもう 1 段外へ写す
-    """
-    width, height = max(canvas[0], 1), max(canvas[1], 1)
-    (x0, y0), (x1, y1), _, (x3, y3) = corners
-
-    def mapped(point: Point) -> Point:
-        u, v = point[0] / width, point[1] / height
-        return place((x0 + u * (x1 - x0) + v * (x3 - x0), y0 + u * (y1 - y0) + v * (y3 - y0)))
-
-    return mapped
-
-
 def _text_of(clip: Clip) -> str:
     source = clip.source
     if source is None:
@@ -107,6 +81,8 @@ class OverflowScan:
         self._seen: dict[str, _Seen] = {}
         #: 測るコマ → そのコマで測る字幕と、置いたシーン（中の字幕はそのコマで探す）
         self._plan: dict[int, list[tuple[Track, Clip]]] = {}
+        #: 測っている 1 コマの間だけ使い回す、段を答える係 （タイムライン, 中の時刻, 深さ）ごと
+        self._walks: dict[tuple[int, int, int], PictureWalk] = {}
         step = max(1, round(float(project.rate.fps) * SAMPLE_SECONDS))
         timeline = project.timeline
         for track in timeline.active_picture_tracks():
@@ -177,10 +153,35 @@ class OverflowScan:
 
     def measure(self, renderer: FrameRenderer, frame: int, canvas: tuple[int, int]) -> None:
         """``frame`` で測る字幕を測る ``canvas`` はレンダラの合成の大きさ"""
+        # 係は時刻で替わる 前のコマの分を残すと、長い作品で測った時刻の数だけ溜まる
+        self._walks.clear()
         for track, clip in self._plan.get(frame, ()):
             self._measure(
-                renderer, self._project.timeline, track, clip, frame, frame, canvas, _same, (), 0
+                renderer,
+                self._project.timeline,
+                track,
+                clip,
+                frame,
+                frame,
+                canvas,
+                PlaneMap.identity(),
+                (),
+                0,
             )
+
+    def _walk(self, timeline: Timeline, local: int, depth: int) -> PictureWalk:
+        """``timeline`` の ``local`` のコマの係 字幕ごとに作ると、同じ分け方を字幕の数だけ繰り返す
+
+        覚えるのはタイムラインの中の分け方だけ 置いたシーンの配置（``place``）は含まないので、同じ
+        シーンを 2 か所に置いても、それぞれの所で測れる（#679 の審査）
+        """
+        # タイムラインは作品が持ち続けるので、測る間に番号が別の物へ使い回されることは無い
+        key = (id(timeline), local, depth)
+        walk = self._walks.get(key)
+        if walk is None:
+            walk = walk_of(self._project, timeline, local, depth=depth)
+            self._walks[key] = walk
+        return walk
 
     def _measure(
         self,
@@ -191,7 +192,7 @@ class OverflowScan:
         local: int,
         frame: int,
         canvas: tuple[int, int],
-        place: Callable[[Point], Point],
+        place: PlaneMap,
         scenes: tuple[str, ...],
         depth: int,
     ) -> None:
@@ -201,19 +202,24 @@ class OverflowScan:
         外側のクリップの配置（位置・大きさ・回転・グループ制御）で動かした所で測る
         レンダラと同じく、シーンは画面と同じ大きさの絵に描いてから 1 本のクリップとして置く
         """
-        shown = self._grouped(timeline, track, clip, local)
+        stages = self._walk(timeline, local, depth).stages(track.id)
+        if not stages:
+            return
         if clip.scene_id is not None:
             scene = self._project.find_scene(clip.scene_id)
-            if scene is None or depth >= MAX_SCENE_DEPTH:
+            # まとめた絵の中に置いたシーンは、まとめた段の数だけ深い所で描く
+            drawn_at = depth + len(stages) - 1
+            if scene is None or drawn_at >= MAX_SCENE_DEPTH:
                 return
-            corners = self._scene_corners(shown, local, canvas)
-            if corners is None:
+            inside = canvas_map(self._project, stages, local, canvas)
+            if inside is None:
                 return
             inner_frame = seconds_to_frame(
                 clip.picture_time(local - clip.timeline_start, self._project.rate),
                 self._project.rate,
             )
-            outer = _bilinear(corners, canvas, place)
+
+            outer = inside.then(place)
             for inner_track in scene.timeline.active_picture_tracks():
                 inner = inner_track.clip_at(inner_frame)
                 if inner is None or not inner.enabled:
@@ -231,45 +237,22 @@ class OverflowScan:
                         canvas,
                         outer,
                         (*scenes, str(clip.id)),
-                        depth + 1,
+                        drawn_at + 1,
                     )
             return
         extent = renderer.content_extent(clip, local)
         if extent is None:
             return
-        outline = clip_outline(self._project, shown, local, canvas=canvas, extent=extent)
+        outline = placed_outline(self._project, clip, stages, local, canvas=canvas, extent=extent)
         if outline is None:
             return
-        points = [place(point) for point in outline.corners]
+        # カメラの後ろへ回った隅は画面の無限遠へ伸び、はみ出しの量を決められない
+        points = [at for point in outline.corners if (at := place.apply(point)) is not None]
+        if len(points) < len(outline.corners):
+            return
         xs = [point[0] for point in points]
         ys = [point[1] for point in points]
         self._note(clip, frame, (min(xs), min(ys), max(xs), max(ys)), canvas, scenes)
-
-    def _scene_corners(
-        self, clip: Clip, local: int, canvas: tuple[int, int]
-    ) -> tuple[Point, Point, Point, Point] | None:
-        """置いたシーンの絵（画面いっぱい）の四隅が、外側のどこへ来るか
-
-        外枠の計算はシーンのクリップには枠を出さない（掴んで動かさない）ので、同じ配置を持つ
-        画面いっぱいの絵として測る レンダラの ``_draw_nested`` も画面いっぱいに置いてから掛ける
-        """
-        width, height = canvas
-        stand_in = replace(clip, scene_id=None, media_id=None)
-        box = (0.0, 0.0, float(width), float(height))
-        outline = clip_outline(
-            self._project, stand_in, local, canvas=canvas, extent=(box, (width, height))
-        )
-        return None if outline is None else outline.corners
-
-    def _grouped(self, timeline: Timeline, track: Track, clip: Clip, frame: int) -> Clip:
-        """グループ制御で動かした後のクリップ プレビューの外枠と同じ当て方"""
-        drawn = {item.id for item in timeline.active_picture_tracks()}
-        groups = [
-            (group_track, group)
-            for group_track, group in controlling_groups(timeline.picture_tracks(), track.id, frame)
-            if group_track.id in drawn
-        ]
-        return grouped(clip, groups, frame)
 
     def _note(
         self,

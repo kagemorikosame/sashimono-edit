@@ -497,7 +497,7 @@ def place(
             log.note_missing("YMM4 の音声トラックの選択（AudioTrackIndex）")
         if _is_sound(item, known):
             # 音だけの素材を読む動画アイテムでも、止めるのは絵だけ 音のクリップには持たせない
-            heard = replace(placed, hold_at=None, native_size=False)
+            heard = replace(placed, hold_at=None, native_size=False, group_target=True)
             if linked is not None:
                 # 動画を指すときに 0 番のまま鳴らすと、映像のストリームを音として読みに行く
                 heard = replace(heard, stream_index=linked.audio_streams[0].index)
@@ -577,6 +577,8 @@ def _split_sound(
         # 効かない「絵を止める」が出る
         hold_at=None,
         native_size=False,
+        # 音はグループ制御に動かされない 持たせると、効かない設定のために新しい版で書く
+        group_target=True,
         id=new_clip_id(),
     )
     return picture, sound
@@ -607,7 +609,7 @@ def _layer_clip(
     """
     if _is_sound(item, known) or (item.kind == "音声ファイル" and item.clip.source is None):
         # 分ける方式の音声トラックのクリップと同じ物 止めるのは絵だけなので hold_at は持たない
-        heard = replace(placed, hold_at=None, native_size=False)
+        heard = replace(placed, hold_at=None, native_size=False, group_target=True)
         stream = heard_stream(linked, item.audio_track, log)
         sound = with_fixed_items(_with_audio_effects(heard, item), sound=True)
         if stream is not None:

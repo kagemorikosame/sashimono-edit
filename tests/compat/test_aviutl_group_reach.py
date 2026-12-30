@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from random import Random
 from typing import Any
 
 import numpy as np
@@ -16,8 +17,23 @@ import pytest
 
 from sashimono.compat.aviutl import motion
 from sashimono.compat.aviutl.aup2 import Aup2Project, parse_aup2
-from sashimono.compat.aviutl.exo import LAYER_LIMIT, ExoParseError, load_exo, parse_exo
-from sashimono.compat.aviutl.group_reach import SoundControl, _window, with_sound_controls
+from sashimono.compat.aviutl.exo import (
+    LAYER_LIMIT,
+    ExoEntry,
+    ExoObject,
+    ExoParseError,
+    load_exo,
+    parse_exo,
+)
+from sashimono.compat.aviutl.group_reach import (
+    COMPOSITE,
+    GROUP_CONTROL,
+    REACH_KEY,
+    SoundControl,
+    _window,
+    still_in_composites,
+    with_sound_controls,
+)
 from sashimono.compat.aviutl.mapping import map_exo, map_object, map_objects
 from sashimono.compat.aviutl.motion import BakeTally, animated_value, bake_budget, is_curved
 from sashimono.compat.aviutl.report import CompatibilityReport
@@ -34,13 +50,17 @@ from sashimono.core.model import (
     Keyframe,
     LayerMode,
     MediaItem,
+    PictureWalk,
     Project,
     ProjectSettings,
+    Track,
     TrackKind,
+    moved_by,
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.engine.audio.mixer import _apply_effects
+from sashimono.engine.shapes3d import stands_in_3d
 
 RATE = FrameRate(30)
 SAMPLES = 48000 // 30
@@ -978,11 +998,357 @@ class TestPictureGroup:
         assert self._reaches(items) == [1, 1]
         assert missing == ["AviUtl の数として読めない値: グループ制御の対象レイヤー数"]
 
-    def test_an_object_off_target_is_counted_without_the_line(self) -> None:
-        # 届く数を読めない物として外すと、外したはずの物が動く理由が残らない
-        bare = _picture_group(1).replace("\n対象レイヤー数=1", "")
-        _, missing = _items(parse_aup2(_text((0, FULL, (bare,)), (3, FULL, (SHAPE,)), off=(1,))))
-        assert missing == ["グループ制御の対象から外したオブジェクト（外せずに動く）"]
+    def test_an_object_off_target_is_read(self) -> None:
+        """印を捨てると、AviUtl2 で止めてあった物がグループと一緒に動く（gxt03）"""
+        items, missing = _items(
+            parse_aup2(_text((0, FULL, (_picture_group(0),)), (3, FULL, (SHAPE,)), off=(1,)))
+        )
+        assert [item.clip.group_target for item in items] == [True, False]
+        assert not missing
+
+    def test_the_mark_reaches_the_project(self) -> None:
+        # 置く側でクリップを組み直すので、印を写し忘れると読み込んだ作品では動き出す
+        document = parse_aup2(_text((0, FULL, (_picture_group(0),)), (1, FULL, (SHAPE,)), off=(1,)))
+        project = Project.create(ProjectSettings(layer_mode=LayerMode.MIXED))
+        for command in map_exo(document.root.as_exo(), project, report=CompatibilityReport()):
+            project = command.apply(project)
+        clips = [clip for track in project.timeline.tracks for clip in track.clips]
+        assert sorted(clip.group_target for clip in clips) == [False, True]
+
+    def test_what_no_group_moves_is_not_marked(self) -> None:
+        # 音やフィルタにまで印を付けると、絵も音も同じなのに 0.2.9 で開けない版になる
+        items, _ = _items(
+            parse_aup2(
+                _text(
+                    (0, FULL, ("音声ファイル\nファイル=a.wav", "音声再生")),
+                    (1, FULL, ("部分フィルタ\nサイズ=100", "単色化\n強さ=100")),
+                    off=(0, 1),
+                )
+            )
+        )
+        assert items
+        assert all(item.clip.group_target for item in items)
+        # 画像合成の中のグループの後ろにある音も同じ
+        items, _ = _items(
+            parse_aup2(
+                _text(
+                    (0, FULL, ("画像合成(オブジェクト)\n対象レイヤー数=0",)),
+                    (1, FULL, (_picture_group(0),)),
+                    (2, FULL, ("音声ファイル\nファイル=a.wav", "音声再生")),
+                )
+            )
+        )
+        assert items[-1].clip.group_target
+
+    @pytest.mark.parametrize(("reach", "held"), [(0, True), (1, False)])
+    def test_a_group_inside_a_composite_moves_nothing(self, reach: int, held: bool) -> None:
+        """AviUtl2 の画像合成の中では、グループ制御は何も動かさなかった（gxt12〜gxt16）
+
+        画像合成が届かない物には普通に効く（gxt17） 外し過ぎると動くはずの物が止まる
+        """
+        composite = f"画像合成(オブジェクト)\n対象レイヤー数={reach}"
+        items, missing = _items(
+            parse_aup2(
+                _text(
+                    (0, FULL, (composite,)),
+                    (1, FULL, (_picture_group(1),)),
+                    (2, FULL, (SHAPE,)),
+                )
+            )
+        )
+        assert items[-1].clip.group_target is not held
+        assert not missing
+
+    @staticmethod
+    def _moving(*blocks: tuple[str, ...], off: tuple[int, ...] = ()) -> tuple[list[int], list[str]]:
+        """最後の物を動かすグループ（まとめた絵を介す物も）の順番と、記録"""
+        document = parse_aup2(_text(*((n, FULL, block) for n, block in enumerate(blocks)), off=off))
+        items, missing = _items(document)
+        tracks = [Track(TrackKind.MIXED, str(n), (item.clip,)) for n, item in enumerate(items)]
+        moving = moved_by(PictureWalk(tracks, tracks, 0, stands=stands_in_3d).stages(tracks[-1].id))
+        return [n for n, item in enumerate(items) if item.clip.id in moving], missing
+
+    @pytest.mark.parametrize(
+        ("reach", "near", "off", "moving"),
+        [
+            # gxu01・gxu02・gxu03 合成の外の図形には、合成が届くグループの奥からの動きも届く
+            (1, 0, (), [1, 2]),
+            (2, 0, (), [1, 2]),
+            (3, 0, (), [0]),
+            # gxu07 奥のグループが手前のグループにだけ届く
+            (2, 1, (), [1, 2]),
+            # gxu08・gxu09 元のファイルで外した物はそのまま残す
+            (2, 0, (2,), [2]),
+            (2, 0, (1,), [1, 2]),
+        ],
+    )
+    def test_a_group_half_inside_a_composite_passes_the_motion_on(
+        self, reach: int, near: int, off: tuple[int, ...], moving: list[int]
+    ) -> None:
+        """合成の中のグループ自身まで対象から外すと、合成の外の図形が奥のグループの動きを失う"""
+        found, missing = self._moving(
+            (f"画像合成(オブジェクト)\n対象レイヤー数={reach}",),
+            (_picture_group(near),),
+            (_picture_group(0),),
+            (SHAPE,),
+            off=off,
+        )
+        assert found == moving
+        assert not missing
+
+    @pytest.mark.parametrize(
+        ("reaches", "wanted"),
+        [
+            # gxu15・gxu24 手前のすべてを集める合成も、内の合成の届く先で終わる
+            ((0, 1), (2, 1)),
+            ((0, 1, 1), (3, 2, 1)),
+            # gxu18・gxu25 内の合成までしか届かなくても、内の合成の集める物は入る
+            ((1, 0), (0, 0)),
+            ((1, 1), (2, 1)),
+            # 届かない合成どうしは変えない
+            ((1, None, 1), (1, 1)),
+        ],
+    )
+    def test_nested_composites_end_together(
+        self, reaches: tuple[int | None, ...], wanted: tuple[int, ...]
+    ) -> None:
+        """そろえないと、内の合成だけが絵を失って中の物が素のまま出るか、外の物まで集める"""
+        blocks = [
+            (SHAPE,) if reach is None else (f"画像合成(オブジェクト)\n対象レイヤー数={reach}",)
+            for reach in reaches
+        ]
+        document = parse_aup2(
+            _text(*((n, FULL, block) for n, block in enumerate([*blocks, (SHAPE,), (SHAPE,)])))
+        )
+        items, missing = _items(document)
+        found = [
+            item.clip.source.params[GROUP_LAYERS]
+            for item in items
+            if item.clip.is_group and item.clip.source
+        ]
+        assert tuple(found) == wanted
+        assert not missing
+
+    def test_a_nested_composite_for_a_moment_is_counted(self) -> None:
+        # そろえると内の合成の無い間の絵まで変わる そのまま残して、違う理由を記録に出す
+        items, missing = _items(
+            parse_aup2(
+                _text(
+                    (0, FULL, ("画像合成(オブジェクト)\n対象レイヤー数=0",)),
+                    (1, (0, 9), ("画像合成(オブジェクト)\n対象レイヤー数=1",)),
+                    (2, FULL, (SHAPE,)),
+                )
+            )
+        )
+        assert items[0].clip.source is not None
+        assert items[0].clip.source.params[GROUP_LAYERS] == 0
+        assert missing == ["入れ子の画像合成(オブジェクト)（内の合成の届く先が時刻で違う）"]
+
+    @pytest.mark.parametrize(
+        ("later", "reach", "counted"),
+        [
+            # 前半は 2 段まで、後半は 4 段まで 前半だけが外の合成の書かれた数と同じ
+            ([(1, (15, 29), 3)], 2, True),
+            # 全部の時間で同じ所まで届けば、2 つに分かれていてもそろえる
+            ([(1, (15, 29), 1)], 2, False),
+            # 切れ目から見える、さらに手前の合成
+            ([(2, (15, 29), 3)], 2, True),
+            # 切れ目があっても、書かれた数と同じなら違いは無い
+            ([], 2, False),
+        ],
+    )
+    def test_every_inner_composite_in_time_is_looked_at(
+        self, later: list[tuple[int, tuple[int, int], int]], reach: int, counted: bool
+    ) -> None:
+        """1 つ目の内の合成だけで決めると、後半の違いを数えずに違う絵で読む（#679 の審査）"""
+        blend = "画像合成(オブジェクト)\n対象レイヤー数="
+        items, missing = _items(
+            parse_aup2(
+                _text(
+                    (0, FULL, (f"{blend}2",)),
+                    (1, (0, 14), (f"{blend}1",)),
+                    *((layer, span, (f"{blend}{layers}",)) for layer, span, layers in later),
+                    (6, FULL, (SHAPE,)),
+                )
+            )
+        )
+        assert items[0].clip.source is not None
+        assert items[0].clip.source.params[GROUP_LAYERS] == reach
+        assert bool(missing) is counted
+
+    @pytest.mark.parametrize("outside", [1, 3])
+    def test_an_unsettled_reach_is_passed_outward(self, outside: int) -> None:
+        """内の書かれた数を届く先と見て外を縮めると、後半にレイヤー 5・6 の物が外の絵から落ち、
+        合成されずに素のまま出る 記録にも出ないので、理由が分からない（#679 の審査）"""
+        blend = "画像合成(オブジェクト)\n対象レイヤー数="
+        report = CompatibilityReport()
+        document = parse_aup2(
+            _text(
+                *((layer, FULL, (f"{blend}0",)) for layer in range(outside)),
+                (outside, FULL, (f"{blend}2",)),
+                (outside + 1, (0, 14), (f"{blend}1",)),
+                (outside + 1, (15, 29), (f"{blend}3",)),
+                (outside + 3, FULL, (SHAPE,)),
+                (outside + 4, FULL, (SHAPE,)),
+            )
+        )
+        items = map_objects(document.root.as_exo(), RATE, report=report)
+        assert self._reaches(items) == [*[0] * outside, 2, 1, 3]
+        # 決められなかった合成ごとに数える 1 件にまとめると、直す所が 1 つに見える
+        assert dict(report.missing) == {
+            "入れ子の画像合成(オブジェクト)（内の合成の届く先が時刻で違う）": outside + 1
+        }
+
+    def test_a_moving_reach_inside_leaves_the_outer_composite(self) -> None:
+        # 内の届く先は動く数の先頭の値で止めて写す それを本当の届く先と見て外を縮めると、
+        # 動いた先の物が外の絵から落ちる
+        blend = "画像合成(オブジェクト)\n対象レイヤー数="
+        items, missing = _items(
+            parse_aup2(
+                _text(
+                    (0, FULL, (f"{blend}0",)),
+                    (1, FULL, (f"{blend}1,4,直線移動,0",)),
+                    (2, FULL, (SHAPE,)),
+                    (4, FULL, (SHAPE,)),
+                )
+            )
+        )
+        assert self._reaches(items) == [0, 1]
+        assert "入れ子の画像合成(オブジェクト)（内の合成の届く先が時刻で違う）" in missing
+
+    def test_marks_match_the_plain_definition(self) -> None:
+        """絞り方を間違えると、合成の中の物が動き出すか、外の物まで止まる 読み込みは止まらず、
+        絵だけが変わるので、乱数の並びで全部の組を比べた答えと突き合わせる"""
+        line = "画像合成(オブジェクト)の中のグループ制御（合成が時間の一部だけ 中の動きを止めない）"
+        names = [COMPOSITE, COMPOSITE, GROUP_CONTROL, GROUP_CONTROL, "図形", "図形", "カメラ制御"]
+        random = Random(679)
+        marked = partly = filmed = 0
+        for _ in range(600):
+            objects = []
+            for index in range(random.randint(4, 16)):
+                start = random.randint(0, 20)
+                end = start + random.randint(0, 25)
+                name = random.choice(names)
+                params = {REACH_KEY: str(random.randint(0, 4))}
+                objects.append(
+                    ExoObject(
+                        index=index,
+                        layer=random.randint(0, 8),
+                        start=start,
+                        end=end,
+                        group_target=random.random() < 0.8,
+                        entries=(ExoEntry(name, params, generation=2),),
+                    )
+                )
+            hidden = frozenset(random.sample(range(9), random.randint(0, 2)))
+            shown = [obj for obj in objects if obj.layer not in hidden]
+
+            def holds(outer: ExoObject, inner: ExoObject) -> bool:
+                reach, distance = int(outer.entries[0].params[REACH_KEY]), inner.layer - outer.layer
+                return (
+                    distance > 0
+                    and (reach == 0 or distance <= reach)
+                    and outer.start <= inner.end
+                    and inner.start <= outer.end
+                )
+
+            composites = [obj for obj in shown if obj.entries[0].name == COMPOSITE]
+            groups = [obj for obj in shown if obj.entries[0].name == GROUP_CONTROL]
+            expected, uneven = set(), False
+            for obj in shown:
+                if not obj.group_target or obj in groups:
+                    continue
+                for composite in composites:
+                    if holds(composite, obj) and any(
+                        composite.layer < group.layer
+                        and holds(group, obj)
+                        and group.start <= composite.end
+                        and composite.start <= group.end
+                        and max(composite.start, group.start, obj.start)
+                        <= min(composite.end, group.end, obj.end)
+                        for group in groups
+                    ):
+                        if composite.start <= obj.start and obj.end <= composite.end:
+                            expected.add((max(1, obj.layer), obj.start))
+                        else:
+                            uneven = True
+            cameras = [obj for obj in shown if obj.entries[0].name == "カメラ制御"]
+            camera = any(holds(composite, obj) for composite in composites for obj in cameras)
+            report = CompatibilityReport()
+            assert still_in_composites(objects, report, hidden) == expected
+            assert (line in report.missing) is uneven
+            assert any("中のカメラ制御" in told for told in report.missing) is camera
+            marked, partly, filmed = marked + bool(expected), partly + uneven, filmed + camera
+        # 何も当たらない並びばかりなら、比べたことにならない
+        assert min(marked, partly, filmed) > 50
+
+    def test_a_group_that_comes_last_still_marks(self) -> None:
+        # 時間の頭だけを見て手前のグループを決めると、後から始まるグループが合成の中の物を動かす
+        items, missing = _items(
+            parse_aup2(
+                _text(
+                    (0, (0, 4), (_picture_group(0),)),
+                    (1, FULL, ("画像合成(オブジェクト)\n対象レイヤー数=0",)),
+                    (2, (10, 29), (_picture_group(0),)),
+                    (3, FULL, (SHAPE,)),
+                )
+            )
+        )
+        assert not items[-1].clip.group_target
+        assert not missing
+
+    @pytest.mark.parametrize("near", [True, False])
+    def test_many_composites_do_not_multiply_the_groups(self, near: bool) -> None:
+        """物と合成の組ごとに全部のグループを見ると、100 個ずつで 100 万回になり、数百個ずつの
+        作品は読み込みが数秒止まる 時間は機械で揺れるので、レイヤーの番号を読んだ回数で見る"""
+        count = 100
+        asked = 0
+
+        class Counted(ExoObject):
+            def __getattribute__(self, name: str) -> object:
+                nonlocal asked
+                asked += name == "layer"
+                return super().__getattribute__(name)
+
+        def made(layer: int, start: int, end: int, name: str, reach: int) -> ExoObject:
+            entry = ExoEntry(name, {REACH_KEY: str(reach)}, generation=2)
+            return Counted(index=0, layer=layer, start=start, end=end, entries=(entry,))
+
+        # グループ制御が図形より手前にある並びと、間にあっても対象レイヤー数が足りない並び
+        layers = range(2, 2 + count) if near else range(500, 500 + count)
+        objects = [
+            *(made(1, at * 10, at * 10 + 9, COMPOSITE, 0) for at in range(count)),
+            *(made(layer, 0, count * 10, GROUP_CONTROL, 1) for layer in layers),
+            *(made(200 + at, 0, count * 10, "図形", 0) for at in range(count)),
+        ]
+        still_in_composites(objects, CompatibilityReport())
+        assert asked <= 20 * count * count
+
+    @pytest.mark.parametrize(("reach", "counted"), [(0, True), (1, True), (None, False)])
+    def test_a_camera_inside_a_composite_is_counted(self, reach: int | None, counted: bool) -> None:
+        """AviUtl2 は中のカメラで外の物だけを撮った（gxu20・gxu27） 黙って読むと、向きの違う
+        絵になった理由が分からない 合成の届かないカメラまで数えると、直せない物として出る"""
+        blend = "画像合成(オブジェクト)\n対象レイヤー数="
+        blocks = [("カメラ制御",), (SHAPE,)]
+        blocks = [(f"{blend}{reach}",), *blocks] if reach is not None else [*blocks, (f"{blend}0",)]
+        _, missing = self._moving(*blocks)
+        assert any("中のカメラ制御" in line for line in missing) is counted
+
+    def test_a_composite_for_a_moment_is_counted(self) -> None:
+        # 黙って外すと、合成の無い間も止まる 外さずに残す分は、違う理由を記録に出す
+        items, missing = _items(
+            parse_aup2(
+                _text(
+                    (0, (0, 9), ("画像合成(オブジェクト)\n対象レイヤー数=0",)),
+                    (1, FULL, (_picture_group(1),)),
+                    (2, FULL, (SHAPE,)),
+                )
+            )
+        )
+        assert items[-1].clip.group_target
+        assert missing == [
+            "画像合成(オブジェクト)の中のグループ制御（合成が時間の一部だけ 中の動きを止めない）"
+        ]
 
     def test_a_composite_without_the_line_takes_everything(self) -> None:
         # 1 と読むと、2 本目からの絵が重ねた 1 枚の外に残る（oic00）
@@ -1005,11 +1371,11 @@ class TestPictureGroup:
         assert self._reaches(items) == [1, 1]
 
     @pytest.mark.parametrize("line", ["1,1,直線移動,8|obj.frame", "1,2,直線移動,0"])
-    def test_a_moving_reach_still_counts_the_object_off_target(self, line: str) -> None:
-        # 広げないグループも先頭の値の分は動かす 並びごと外すと、外したはずの物が動く理由が残らない
+    def test_a_moving_reach_still_leaves_out_the_object(self, line: str) -> None:
+        # 広げないグループも先頭の値の分は動かす そこで印を落とすと、外したはずの物が動く
         group = _picture_group(1).replace("対象レイヤー数=1", f"対象レイヤー数={line}")
-        _, missing = _items(parse_aup2(_text((0, FULL, (group,)), (1, FULL, (SHAPE,)), off=(1,))))
-        assert "グループ制御の対象から外したオブジェクト（外せずに動く）" in missing
+        items, _ = _items(parse_aup2(_text((0, FULL, (group,)), (1, FULL, (SHAPE,)), off=(1,))))
+        assert not items[-1].clip.group_target
 
     def test_three_levels_are_followed(self) -> None:
         # 1 段しか広げないと、一番外のグループを動かしても中の絵が付いて来ない
@@ -1027,18 +1393,6 @@ class TestPictureGroup:
         assert missing == [
             "入れ子のグループ制御（内のグループが時間の一部だけ 外の動きを写さない）"
         ]
-
-    @pytest.mark.parametrize(("layers", "counted"), [(1, False), (2, True)])
-    def test_an_object_off_target_is_counted_when_reached(self, layers: int, counted: bool) -> None:
-        # 届かない物まで数えると直す所の無い記録が残り、届く物を数えないと余計に動く理由が分からない
-        text = _text(
-            (0, FULL, (_picture_group(layers),)),
-            (1, FULL, (SHAPE,)),
-            (2, FULL, (SHAPE,)),
-            off=(2,),
-        )
-        _, missing = _items(parse_aup2(text))
-        assert bool(missing) == counted
 
     def test_depth_of_a_group_is_not_counted(self) -> None:
         """Z は写っていて絵も合う（ogr05） 数えると、直っている所を直しに行く"""
@@ -1204,3 +1558,16 @@ def test_the_import_plays_the_group_in_the_old_format(mode: str, tmp_path: Path)
     (clip,) = clips
     assert _levels(clip)[15, 0] == 0.5
     assert project_version(project) == FORMAT_VERSION == 10
+
+
+@pytest.mark.parametrize(("fade", "manner"), [("0.30", "aviutl"), ("0.00", "native")])
+def test_only_a_fade_that_goes_out_takes_the_aviutl_manner(fade: str, manner: str) -> None:
+    """消えるフェードを標準で写すと最後の 1 フレームに音が残る 消さない物まで AviUtl2 の
+    効き方にすると、同じ音なのに 0.2.9 で開けない版になる"""
+    body = f"音量フェード\nイン=0.20\nアウト={fade}"
+    (item,), missing = _items(
+        parse_aup2(_text((0, FULL, ("音声ファイル\nファイル=a.wav", body, "音声再生"))))
+    )
+    assert not missing
+    (effect,) = (e for e in item.clip.effects if e.kind == "audio_fade")
+    assert effect.params["manner"] == manner

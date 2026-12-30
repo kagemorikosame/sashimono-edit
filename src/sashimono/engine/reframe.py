@@ -36,12 +36,13 @@ from sashimono.core.model import (
     MediaId,
     MediaItem,
     ParamValue,
+    PictureWalk,
     Project,
     SceneId,
     Timeline,
     Track,
     TrackKind,
-    group_reaches,
+    moved_by,
 )
 from sashimono.core.reframe import (
     CENTER,
@@ -69,6 +70,7 @@ from sashimono.engine.cache.screen_analyzer import ScreenState
 from sashimono.engine.gpu import fit_placement
 from sashimono.engine.render.outline import has_outline, media_pixel_size, transform_values
 from sashimono.engine.scenes import SceneSignal
+from sashimono.engine.shapes3d import stands_in_3d
 from sashimono.engine.subject import SUBJECT_SECONDS, with_faces
 from sashimono.engine.vision.report import ScreenReport
 
@@ -978,11 +980,76 @@ def _moved(value: ParamValue | None, still: float) -> bool:
     return _static(value, still) != still
 
 
+class _BackgroundMovers:
+    """グループ制御の配置が、描く時に背景のどれかを動かすかを答える係
+
+    対象から外した背景は直には動かないが、まとめた 1 枚の絵に入っていれば絵ごと動く 段は描く側と
+    同じ物（:class:`PictureWalk`）でたどる 掛かる物が替わるのはどれかのクリップの頭か
+    終わりだけなので、背景のある時間の、その頭と終わりで見る
+    無効やミュートの物は後で戻せるので、グループ制御と背景は有効と見て、描く物の並びと全部の
+    並びの両方で数える
+
+    有効なグループ制御の答えは 1 度にまとめて出す 1 つずつ全部の時刻をたどると、グループの数と
+    切れ目の数の掛け算になり、字幕の多い作品の作り替えが何十秒も止まる
+    """
+
+    def __init__(self, timeline: Timeline, backgrounds: set[ClipId]) -> None:
+        self._order = timeline.picture_tracks()
+        self._kept = {track.id for track in timeline.active_picture_tracks()}
+        self._backgrounds = backgrounds
+        self._enabled: frozenset[ClipId] | None = None
+
+    def moves(self, group: Clip) -> bool:
+        if not group.enabled:
+            # 有効と見るのは聞かれた物だけ ほかの無効の物まで有効にすると、動きを止める物が増える
+            return group.id in self._found(group)
+        if self._enabled is None:
+            self._enabled = self._found(None)
+        return group.id in self._enabled
+
+    def _found(self, revived: Clip | None) -> frozenset[ClipId]:
+        """背景を動かすグループ制御 ``revived`` は無効でも有効と見る物"""
+        wake = self._backgrounds | ({revived.id} if revived is not None else set())
+        order = [
+            replace(
+                track,
+                clips=tuple(
+                    replace(clip, enabled=True) if not clip.enabled and clip.id in wake else clip
+                    for clip in track.clips
+                ),
+            )
+            for track in self._order
+        ]
+        drawn = [order]
+        if len(self._kept) < len(order):
+            drawn.append([track for track in order if track.id in self._kept])
+        found: set[ClipId] = set()
+        # 終わりも見る 途中で外のグループを止めていた物が終わると、そこから掛かり始める
+        marks = {
+            mark
+            for track in order
+            for clip in track.clips
+            for mark in (clip.timeline_start, clip.timeline_end)
+            if revived is None or revived.timeline_start <= mark < revived.timeline_end
+        }
+        for mark in sorted(marks):
+            shown = [
+                track.id
+                for track in order
+                if (clip := track.clip_at(mark)) is not None and clip.id in self._backgrounds
+            ]
+            if not shown:
+                continue
+            for tracks in drawn:
+                walk = PictureWalk(order, tracks, mark, stands=stands_in_3d)
+                for track_id in shown:
+                    found |= moved_by(walk.stages(track_id))
+        return frozenset(found)
+
+
 def _group_commands(
-    timeline: Timeline,
-    track: Track,
     group: Clip,
-    backgrounds: set[ClipId],
+    movers: _BackgroundMovers,
     window: CropWindow,
 ) -> list[Command]:
     """グループ制御の配置 受け持つ物と同じく、縦の画面の同じ割合の所へ置き直す
@@ -1004,15 +1071,7 @@ def _group_commands(
     params = effect.params
     if not any(_moved(params.get(name), still) for name, still in _GROUP_MOVES.items()):
         return []
-    pictures = timeline.picture_tracks()
-    reached = [
-        clip
-        for other in pictures
-        if group_reaches(pictures, track.id, group, other.id)
-        for clip in other.clips
-        if clip.overlaps(group.timeline_start, group.timeline_end)
-    ]
-    if any(clip.id in backgrounds for clip in reached):
+    if movers.moves(group):
         raise ReframeError(
             f"グループ制御 {group.id} が背景の動画や画像を位置や回転で動かしています 縦の枠は"
             "背景のクリップの位置で合わせるので、グループの動きと重ねると枠がずれます"
@@ -1135,12 +1194,12 @@ def plan_reframe(
                 locked.append(track.name)
             plan.commands.extend(_in(scene_id, commands))
             plan.overlays.append(str(clip.id))
-        background_ids = {tracker.picture.clip.id for tracker in trackers}
+        movers = _BackgroundMovers(timeline, {tracker.picture.clip.id for tracker in trackers})
         for track in timeline.tracks:
             for clip in track.clips:
                 if not clip.is_group:
                     continue
-                commands = _group_commands(timeline, track, clip, background_ids, window)
+                commands = _group_commands(clip, movers, window)
                 if not commands:
                     continue
                 if track.locked:

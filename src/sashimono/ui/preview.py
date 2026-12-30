@@ -24,14 +24,13 @@ from sashimono.core.model import (
     ClipId,
     EffectId,
     MediaId,
+    PictureStage,
+    PictureWalk,
     Project,
     Track,
-    controlling_camera,
-    controlling_groups,
 )
 from sashimono.effects.scenery import PREVIEW_RAIN_PASSES
 from sashimono.engine.cache.proxy import ProxyStore
-from sashimono.engine.camera3d import camera_view, flat_effects, plane_option
 from sashimono.engine.gpu import CurrentGLContext, fit_placement
 from sashimono.engine.render import (
     DEFAULT_DECODE_THREADS,
@@ -53,17 +52,15 @@ from sashimono.engine.render.backdrop import (
     hex_rgb,
 )
 from sashimono.engine.render.background import BackgroundPrefetch
-from sashimono.engine.render.groups import grouped
 from sashimono.engine.render.outline import (
     Outline,
     Point,
     canvas_scale,
-    clip_outline,
     has_outline,
     is_generated,
-    seen_by_camera,
 )
-from sashimono.engine.render.region_outline import RegionFrame, region_effects, region_frame
+from sashimono.engine.render.placement import placed_outline, placed_region, walk_of
+from sashimono.engine.render.region_outline import RegionFrame, region_effects
 from sashimono.ui.camera_handles import (
     camera_commands,
     camera_start,
@@ -236,6 +233,8 @@ class PreviewWidget(QOpenGLWidget):
         super().__init__(parent)  # type: ignore[arg-type]
         self._project = project
         self._frame = 0
+        #: 最後に外枠を求めた時の作品・コマ・カメラを通すかと、その時の段を答える係
+        self._walk: tuple[Project, int, bool, PictureWalk] | None = None
         self._quality = FULL_QUALITY
         self._renderer: FrameRenderer | None = None
         #: プレビュー用の控えの置き場 **書き出しには渡さない**
@@ -941,7 +940,9 @@ class PreviewWidget(QOpenGLWidget):
         if outline is None:
             return None
         start = start_values(clip, self._frame - clip.timeline_start)
-        if self._camera_of(clip) is not None:
+        stages = self._stages(clip)
+        if len(stages) > 1 or any(stage.camera or stage.groups for stage in stages):
+            # グループ制御やまとめた絵が拡大・回転していても、画面のずれは X・Y とそのまま合わない
             found = self._camera_alignment(clip, start, outline, anchor)
             if found is None:
                 return None
@@ -961,7 +962,7 @@ class PreviewWidget(QOpenGLWidget):
     def _camera_alignment(
         self, clip: Clip, start: dict[str, float], outline: Outline, anchor: str
     ) -> dict[str, float] | None:
-        """カメラで撮った ``clip`` を ``anchor`` へ寄せる X と Y（#592）
+        """カメラやグループ制御を通した ``clip`` を ``anchor`` へ寄せる X と Y（#592）
 
         写した枠の画面の上のずれを、そのまま X・Y へ足すと、カメラの遠さや向きの分だけ寄せ過ぎ・
         寄せ足りなくなる（遠くの物は画面の 1 画素が X の 2 にも 3 にもなる #653 の CodeRabbit）
@@ -1081,84 +1082,35 @@ class PreviewWidget(QOpenGLWidget):
         extent = self._extent_of(clip)
         if is_generated(clip) and extent is None:
             return None
-        shown = self._grouped(clip)
-        outline = clip_outline(
-            self._project, shown, self._frame, canvas=self.canvas_size(), extent=extent
-        )
-        if outline is not None and shown is not clip:
-            # グループ制御で動かした物の枠は、描いた所に出す ただ掴んで動かすのはクリップ自身の
-            # 配置なので、グループで拡大・回転していると指と絵の動きが合わない 点線にして知らせる
-            outline = replace(outline, approximate=True)
-        camera = self._camera_of(clip)
-        if camera is not None:
-            return self._camera_outline(shown, camera, extent)
-        return outline
-
-    def _camera_of(self, clip: Clip) -> Clip | None:
-        """``clip`` を撮っているカメラ制御 正面から見る表示か、撮られていなければ ``None``"""
-        if not self._camera_view:
-            return None
-        timeline = self._project.timeline
-        located = timeline.locate_clip(clip.id)
-        if located is None:
-            return None
-        # 描く側と同じく、映るカメラだけを候補にする（本数は並びのまま数える） 近いカメラを
-        # 選んでから映るかを見ると、手前のミュートしたカメラが奥の撮るカメラを隠し、描いた絵と
-        # 違う平らな枠が出る
-        drawn = {track.id for track in timeline.active_picture_tracks()}
-        found = controlling_camera(
-            timeline.picture_tracks(), located[0].id, self._frame, drawn=drawn
-        )
-        return None if found is None else found[1]
-
-    def _camera_outline(
-        self,
-        clip: Clip,
-        camera: Clip,
-        extent: tuple[tuple[float, float, float, float], tuple[int, int]] | None,
-    ) -> Outline | None:
-        """カメラ制御で撮った ``clip`` の外枠 板を 3D に置いてカメラから写した形（#592）"""
-        if camera.source is None:
-            return None
-        flat, placing = flat_effects(clip.effects)
-        outline = clip_outline(
+        return placed_outline(
             self._project,
-            replace(clip, effects=flat),
+            clip,
+            self._stages(clip),
             self._frame,
             canvas=self.canvas_size(),
             extent=extent,
         )
-        if outline is None:
-            return None
-        local = self._frame - camera.timeline_start
-        view = camera_view(
-            camera.source.params,
-            local,
-            self._project.settings.resolution,
-            camera.effects,
-            rate=self._project.settings.frame_rate,
-            start=camera.timeline_start,
-        )
-        own = self._frame - clip.timeline_start
-        # カメラ制御オプションは描く側と同じく、固定の変形でない側に残っている物を見る
-        facing, _cull = plane_option(flat, own)
-        return seen_by_camera(outline, placing, own, view, self.canvas_size(), facing)
 
-    def _grouped(self, clip: Clip) -> Clip:
-        """グループ制御を当てた、描くときと同じクリップ 受け持つグループが無ければそのまま"""
-        located = self._project.timeline.locate_clip(clip.id)
-        if located is None:
-            return clip
+    def _stages(self, clip: Clip) -> tuple[PictureStage, ...]:
+        """いまのコマの ``clip`` の絵が通る段（グループ制御・まとめた 1 枚の絵・カメラ制御）
+
+        描く側と同じ分け方（:class:`~sashimono.core.model.PictureWalk`） 正面から見る表示なら
+        カメラ制御は無い物として通す
+
+        係は作品とコマが同じ間は使い回す 掴む時と磁石は映っている物すべての枠を続けて聞くので、
+        物ごとに作ると、入れ子の多い作品で押してから動き出すまでが止まる 作品は変えると別の物に
+        なるので、同じ物かだけを見れば、編集の後の古い答えは返らない
+        """
         timeline = self._project.timeline
-        drawn = {track.id for track in timeline.active_picture_tracks()}
-        groups = [
-            (track, group)
-            for track, group in controlling_groups(
-                timeline.picture_tracks(), located[0].id, self._frame
-            )
-            if track.id in drawn
-        ]
-        return grouped(clip, groups, self._frame)
+        located = timeline.locate_clip(clip.id)
+        if located is None:
+            return ()
+        project, frame, through_camera = self._project, self._frame, self._camera_view
+        kept = self._walk
+        if kept is None or kept[0] is not project or kept[1:3] != (frame, through_camera):
+            walk = walk_of(project, timeline, frame, through_camera=through_camera)
+            self._walk = kept = (project, frame, through_camera, walk)
+        return kept[3].stages(located[0].id)
 
     def _extent_of(
         self, clip: Clip
@@ -1186,10 +1138,11 @@ class PreviewWidget(QOpenGLWidget):
         if not effects:
             return None
         chosen = next((e for e in effects if e.id == self._region_effect), effects[0])
-        frame = region_frame(
+        frame = placed_region(
             self._project,
-            self._grouped(clip),
+            clip,
             chosen.id,
+            self._stages(clip),
             self._frame,
             canvas=self.canvas_size(),
             extent=self._extent_of(clip),

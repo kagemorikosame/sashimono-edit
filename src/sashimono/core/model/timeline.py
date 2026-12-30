@@ -8,7 +8,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator, Sequence
+from bisect import bisect_right
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from fractions import Fraction
@@ -36,15 +37,21 @@ __all__ = [
     "GROUP_AS_ONE",
     "GROUP_KIND",
     "GROUP_LAYERS",
+    "MAX_SCENE_DEPTH",
     "TRANSITION_KIND",
     "Clip",
+    "Composites",
     "GeneratedSource",
     "Marker",
+    "PictureStage",
+    "PictureWalk",
     "Timeline",
     "Track",
     "TrackKind",
+    "applied_groups",
     "camera_layers",
     "camera_reaches",
+    "composites",
     "controlling_camera",
     "controlling_groups",
     "default_track_name",
@@ -52,6 +59,7 @@ __all__ = [
     "group_as_one",
     "group_layers",
     "group_reaches",
+    "moved_by",
     "plays_sound",
 ]
 
@@ -97,6 +105,8 @@ GROUP_LAYERS = "layers"
 #: 1 枚に重ねてから、グループの配置・不透明度・エフェクトを掛ける（重なった半透明が透けない）
 #: 偽（既定）なら 1 本ずつに掛ける
 GROUP_AS_ONE = "as_one"
+#: シーンとまとめた絵の入れ子をたどる深さの上限 描画と音（MAX_SCENE_DEPTH）に揃える
+MAX_SCENE_DEPTH = 8
 
 #: 下のレイヤーのオブジェクトを 3D の空間へ置き、カメラから見た絵にまとめる生成オブジェクトの
 #: 種類（AviUtl2 のカメラ制御 #592） 自分では何も描かず、置いたトラックより手前（並びの後ろ）の
@@ -273,6 +283,10 @@ class Clip:
     #: 字幕から置いたテキストなら、その字幕の行（:class:`SubtitleOrigin`） 手で置いた物と
     #: 前の版で焼き込んだ物は ``None``
     subtitle_origin: SubtitleOrigin | None = None
+    #: グループ制御に動かされるか（AviUtl2 の見出しの ``group.control``） 偽でもレイヤーの本数には
+    #: 数える 1 枚の絵にまとめるグループ制御とカメラ制御には、偽でも入る
+    #: （:func:`controlling_groups`）
+    group_target: bool = True
 
     def __post_init__(self) -> None:
         if self.duration <= 0:
@@ -413,11 +427,15 @@ class Track:
         return self.clips[-1].timeline_end if self.clips else 0
 
     def clip_at(self, frame: int) -> Clip | None:
-        """``frame`` にあるクリップ 無ければ ``None``"""
-        for clip in self.clips:
-            if clip.contains(frame):
-                return clip
-        return None
+        """``frame`` にあるクリップ 無ければ ``None``
+
+        クリップは開始順で重ならないので二分探索で引く 先頭から舐めると、グループの受け持ちを
+        クリップの数だけ引く所（タイムラインの薄い色）が本数の 2 乗で重くなる
+        """
+        index = bisect_right(self.clips, frame, key=lambda clip: clip.timeline_start) - 1
+        if index < 0 or not self.clips[index].contains(frame):
+            return None
+        return self.clips[index]
 
     def find(self, clip_id: ClipId) -> Clip | None:
         for clip in self.clips:
@@ -664,7 +682,11 @@ def group_reaches(
 
 
 def controlling_groups(
-    tracks: Sequence[Track], track_id: TrackId, frame: int
+    tracks: Sequence[Track],
+    track_id: TrackId,
+    frame: int,
+    *,
+    drawn: Collection[TrackId] | None = None,
 ) -> list[tuple[Track, Clip]]:
     """``track_id`` のトラックの ``frame`` の絵を動かすグループ制御 近い物から
 
@@ -674,9 +696,21 @@ def controlling_groups(
     同じく呼ぶ側が外す（AviUtl は非表示のレイヤーも番号として数える）
     グループ制御がグループ制御を受け持つこともある（入れ子） 近い物から並べて返すので、
     呼ぶ側は近い物から順に当てる（内側のグループの動きを、外側のグループがさらに動かす）
+
+    対象から外したクリップ（:attr:`Clip.group_target` が偽）は何にも動かされない 外したグループ
+    制御の受け持つ物は、そのグループまでで止まり、さらに外のグループには動かされない AviUtl2 に
+    描かせると、外のグループの対象レイヤー数が手前のすべてでも、内のグループの分しか動かなかった
+    （#595 の ``gxt01``・``gxt02``・``gxt11``） 1 枚の絵にまとめるグループ制御が何を集めるかは、
+    ここではなく :func:`group_reaches` で決める 外した物も集めた絵に入った（``gxt05``〜``gxt07``）
+
+    ``drawn`` を渡すと、その中のトラックのグループ制御だけを見る（描く物 ミュートやソロで外れた
+    物を除く） 後から除くと、描かない「外したグループ制御」が外のグループの動きを止める
     """
     position = next((index for index, track in enumerate(tracks) if track.id == track_id), None)
     if position is None:
+        return []
+    own = tracks[position].clip_at(frame)
+    if own is not None and not own.group_target:
         return []
     found: list[tuple[Track, Clip]] = []
     for index in range(position - 1, -1, -1):
@@ -684,10 +718,248 @@ def controlling_groups(
         clip = track.clip_at(frame)
         if clip is None or not clip.enabled or not clip.is_group:
             continue
+        if drawn is not None and track.id not in drawn:
+            continue
         reach = group_layers(clip)
         if reach == 0 or position - index <= reach:
             found.append((track, clip))
+            if not clip.group_target:
+                break
     return found
+
+
+def applied_groups(
+    tracks: Sequence[Track],
+    track_id: TrackId,
+    frame: int,
+    drawn: Collection[TrackId],
+) -> list[tuple[Track, Clip]]:
+    """:func:`controlling_groups` のうち、絵 1 枚ずつに直に掛ける物 近い物から
+
+    1 枚の絵にまとめるグループ制御は除く それは集めた絵を置く段で掛かる（:class:`PictureWalk`）
+    """
+    return [
+        (group_track, group)
+        for group_track, group in controlling_groups(tracks, track_id, frame, drawn=drawn)
+        if not group_as_one(group)
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class Composites:
+    """1 枚の絵にまとめるグループ制御のトラックと、そこへ集めるトラック（:func:`composites`）"""
+
+    #: 実際に中を集めて描く物
+    members: dict[TrackId, tuple[Track, ...]]
+    #: カメラ制御が板に分ける時の組 平らな絵で立体になる物も、撮れば集めた絵を形に貼る
+    filmed: dict[TrackId, tuple[Track, ...]]
+    #: ``members`` のどれかに集めたトラック
+    held: frozenset[TrackId]
+    #: ``filmed`` のどれかに集めたトラック カメラ制御はこれを 1 本ずつには撮らない
+    held_filmed: frozenset[TrackId]
+
+
+def composites(
+    order: Sequence[Track],
+    tracks: Sequence[Track],
+    visible: Sequence[tuple[Track, Clip]],
+    frame: int,
+    *,
+    stands: Callable[[Clip], bool],
+) -> Composites:
+    """今回重ねる ``visible``（奥から）のうち、1 枚の絵にまとめる物が ``tracks`` から何を集めるか
+
+    奥のまとめに入ったグループ制御は、まとめた中で改めて数えるので、ここには出さない
+    ``order`` は本数を数える並び（描かない物も含む）
+
+    ``stands`` は立体（立方体など）として撮る物か 立体の効果を積んだグループ制御は、カメラ制御が
+    撮らなければ自分だけを立体にして描き、中を集めない 集めたことにすると、中の物を平らに描く
+    段で組が見つからずに止まる（#679 の審査） ``visible`` のカメラ制御は撮る物だけにしておく
+    """
+    places = {track.id: index for index, track in enumerate(order)}
+    cameras = {track.id for track, clip in visible if clip.is_camera}
+
+    def inside(track: Track, clip: Clip) -> tuple[Track, ...]:
+        own, reach = places.get(track.id), group_layers(clip)
+        if own is None:
+            return ()
+        return tuple(
+            other
+            for other in tracks
+            if (distance := places.get(other.id, own) - own) > 0
+            and (reach == 0 or distance <= reach)
+        )
+
+    filmed: dict[TrackId, tuple[Track, ...]] = {}
+    held_filmed: set[TrackId] = set()
+    members: dict[TrackId, tuple[Track, ...]] = {}
+    held: set[TrackId] = set()
+    for track, clip in visible:
+        if not clip.is_group or not group_as_one(clip):
+            continue
+        found: tuple[Track, ...] | None = None
+        shootable = track.id not in held_filmed
+        if shootable:
+            found = inside(track, clip)
+            filmed[track.id] = found
+            held_filmed.update(other.id for other in found)
+        if track.id in held:
+            continue
+        if stands(clip):
+            camera = controlling_camera(order, track.id, frame, drawn=cameras) if cameras else None
+            if not shootable or camera is None or camera[0].id in held:
+                continue
+        members[track.id] = found if found is not None else inside(track, clip)
+        held.update(other.id for other in members[track.id])
+    return Composites(members, filmed, frozenset(held), frozenset(held_filmed))
+
+
+@dataclass(frozen=True, slots=True)
+class PictureStage:
+    """絵を 1 度重ねるまでの置き方 1 枚の絵にまとめる物を介すと、段が増える"""
+
+    #: この段で置く絵 初めの段はクリップ自身、次からは集めた 1 枚の絵のグループ制御
+    track: Track
+    clip: Clip
+    #: 絵へ直に掛けるグループ制御 近い物から
+    groups: tuple[tuple[Track, Clip], ...]
+    #: 絵を撮るカメラ制御
+    camera: tuple[Track, Clip] | None
+
+
+class PictureWalk:
+    """1 つの時刻の絵が、画面に出るまでに通る段を答える係
+
+    直に掛かるグループ制御と、1 枚の絵を介して掛かる配置を分けて返す 対象から外した物も、
+    まとめた絵に入っていれば、まとめた絵ごと動く クリップに直に掛かる物だけを見ると、描いた絵と
+    外枠・はみ出し・作り替えの判定がずれる（#679 の審査） 描く側と同じ分け方
+    （:func:`composites`・:func:`applied_groups`・:func:`controlling_camera`）でたどる
+
+    同じ時刻のほかのトラックも聞くなら 1 つを使い回す まとめ方は時刻で決まり、トラックごとに
+    分け直すと、入れ子の多い作品で描き直しが止まる
+
+    ``order`` は本数を数える並び、``tracks`` はそのうち描く物（ミュートとソロを通した物）
+    ``stands`` は :func:`composites` と同じ
+    ``draws`` は重ねに入るか（:meth:`Project.draws_clip` 省けば有効な物すべて）
+    ``through_camera`` は正面から見る表示なら偽 ``depth`` は ``tracks`` を重ねる入れ子の深さ
+    """
+
+    def __init__(
+        self,
+        order: Sequence[Track],
+        tracks: Sequence[Track],
+        frame: int,
+        *,
+        stands: Callable[[Clip], bool],
+        draws: Callable[[Track, Clip], bool] | None = None,
+        through_camera: bool = True,
+        depth: int = 0,
+    ) -> None:
+        self._order = order
+        self._tracks = tuple(tracks)
+        self._frame = frame
+        self._stands = stands
+        self._draws = draws
+        self._through_camera = through_camera
+        self._depth = depth
+        self._levels: dict[TrackId | None, _Level] = {}
+        self._stages: dict[tuple[TrackId | None, TrackId], PictureStage | None] = {}
+
+    def _level(self, holder: TrackId | None, tracks: tuple[Track, ...], depth: int) -> _Level:
+        """``holder`` のまとめた絵（``None`` なら画面）に重ねる物の分け方"""
+        found = self._levels.get(holder)
+        if found is not None:
+            return found
+        filming = self._through_camera and depth < MAX_SCENE_DEPTH
+        visible = [
+            (track, clip)
+            for track in tracks
+            if (clip := track.clip_at(self._frame)) is not None
+            and clip.enabled
+            and (filming or not clip.is_camera)
+            and (self._draws is None or self._draws(track, clip))
+        ]
+        groups = composites(self._order, tracks, visible, self._frame, stands=self._stands)
+        level = _Level(
+            shown={track.id: (track, clip) for track, clip in visible},
+            groups=groups,
+            holders={other.id: held for held, inside in groups.members.items() for other in inside},
+            cameras=frozenset(track.id for track, clip in visible if clip.is_camera),
+            drawn=frozenset(track.id for track in tracks),
+        )
+        self._levels[holder] = level
+        return level
+
+    def _stage(self, holder: TrackId | None, level: _Level, here: TrackId) -> PictureStage | None:
+        key = (holder, here)
+        if key in self._stages:
+            return self._stages[key]
+        entry = level.shown.get(here)
+        stage = None
+        if entry is not None:
+            track, clip = entry
+            # 下の絵へ掛ける物（フィルタ・場面切り替え）には、グループ制御もカメラ制御も掛からない
+            over = clip.is_filter or clip.is_transition
+            stage = PictureStage(
+                track=track,
+                clip=clip,
+                groups=()
+                if over
+                else tuple(applied_groups(self._order, here, self._frame, level.drawn)),
+                camera=None if over else self._camera(level, here),
+            )
+        self._stages[key] = stage
+        return stage
+
+    def _camera(self, level: _Level, here: TrackId) -> tuple[Track, Clip] | None:
+        if not level.cameras or here in level.groups.held_filmed:
+            return None
+        found = controlling_camera(self._order, here, self._frame, drawn=level.cameras)
+        if found is None or found[0].id in level.groups.held:
+            # 別のまとめた絵に入ったカメラは、その絵の外の物を撮らない 奥のカメラの範囲は
+            # 切るので、除いてから選び直すと、描く側が撮らない物を撮ったことになる
+            return None
+        return found
+
+    def stages(self, track_id: TrackId) -> tuple[PictureStage, ...]:
+        """``track_id`` のトラックの絵が通る段 内側から 描かれなければ空"""
+        found: list[PictureStage] = []
+        holder: TrackId | None = None
+        tracks, depth = self._tracks, self._depth
+        while True:
+            level = self._level(holder, tracks, depth)
+            outer = level.holders.get(track_id)
+            stage = self._stage(holder, level, track_id if outer is None else outer)
+            if stage is None or (outer is not None and depth >= MAX_SCENE_DEPTH):
+                # 描かない物に置き方は無い 途中まで見つけた外の段だけを返すと、別の絵の枠になる
+                # 深さの上限では、描く側はまとめる物も中の物も描かずに返す
+                return ()
+            found.append(stage)
+            if outer is None:
+                return tuple(reversed(found))
+            holder, tracks, depth = outer, level.groups.members[outer], depth + 1
+
+
+@dataclass(frozen=True, slots=True)
+class _Level:
+    """:class:`PictureWalk` が覚える、1 回の重ねの分け方"""
+
+    shown: dict[TrackId, tuple[Track, Clip]]
+    groups: Composites
+    #: 集めたトラック → 集めるグループ制御のトラック
+    holders: dict[TrackId, TrackId]
+    cameras: frozenset[TrackId]
+    drawn: frozenset[TrackId]
+
+
+def moved_by(stages: Iterable[PictureStage]) -> frozenset[ClipId]:
+    """``stages`` の絵を動かすグループ制御 まとめた絵を介して掛かる物も含む"""
+    found: set[ClipId] = set()
+    for number, stage in enumerate(stages):
+        found.update(group.id for _, group in stage.groups)
+        if number > 0:
+            found.add(stage.clip.id)
+    return frozenset(found)
 
 
 def camera_layers(clip: Clip) -> int:

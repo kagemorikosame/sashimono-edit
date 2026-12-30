@@ -39,6 +39,7 @@ from sashimono.effects.limiter import (
     limit,
     limiter_history,
 )
+from sashimono.effects.manner import MANNER, manner_spec
 from sashimono.effects.spec import TrackSpec
 
 __all__ = ["DENOISE_KIND", "LIMITER_KIND", "AudioContext", "register_audio_effects"]
@@ -72,6 +73,8 @@ class AudioContext:
     #: 途中の結果（リバーブの元の音の周波数）を置いておく入れ物 呼ぶ側が 1 組ごとに渡す
     #: ``None`` なら置かない
     shared: dict[str, object] | None = field(default=None, compare=False)
+    #: 映像の 1 フレームの長さ（サンプル） 0 なら数えない
+    frame_samples: float = 0.0
 
 
 def _volume(samples: np.ndarray, values: dict[str, float], _context: AudioContext) -> np.ndarray:
@@ -98,8 +101,11 @@ def _fade(samples: np.ndarray, values: dict[str, float], context: AudioContext) 
     if fade_in > 0.0:
         gain = np.minimum(gain, index / fade_in)
     if fade_out > 0.0:
-        left = context.duration - index
-        gain = np.minimum(gain, left / fade_out)
+        end = float(context.duration)
+        if values.get(MANNER, 0.0) > 0.0:
+            # AviUtl2 は最後のフレームの頭で 0 になり、そのフレームは無音（#595）
+            end -= context.frame_samples
+        gain = np.minimum(gain, (end - index) / fade_out)
     # mypy 2.5.0 は numpy のこの式を Any と読む 型を付けた変数で受けて、返す型を確かめさせる
     faded: np.ndarray = samples * np.clip(gain, 0.0, 1.0).astype(np.float32)[:, None]
     return faded
@@ -340,6 +346,8 @@ def register_audio_effects() -> None:
             parameters=(
                 TrackSpec("fade_in", tr_later("イン"), 0, 60, 0, unit=tr_later("秒")),
                 TrackSpec("fade_out", tr_later("アウト"), 0, 60, 0, unit=tr_later("秒")),
+                # AviUtl2 から読んだ物だけが、最後のフレームの頭で消え切る
+                manner_spec(),
             ),
             audio_process=_fade,
         ),

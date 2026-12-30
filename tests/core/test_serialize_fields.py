@@ -196,6 +196,7 @@ def _full_project() -> Project:
         group_id=GroupId("グループ"),
         enabled=False,
         native_size=True,
+        group_target=False,
         subtitle_origin=SubtitleOrigin(media.id, 1, segment.id),
     )
     nested = Clip(timeline_start=60, duration=10, scene_id=scene.id)

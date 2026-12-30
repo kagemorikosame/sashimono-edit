@@ -263,8 +263,8 @@ def test_the_outline_follows_the_camera_that_draws(make_widget: MakeWidget) -> N
         project = AddClip(track.id, clip).apply(AddTrack(track).apply(project))
     widget = make_widget(project)
     widget.set_camera_view(True)
-    found = widget._camera_of(text)
-    assert found is not None and found.id == moved.id
+    (stage,) = widget._stages(text)
+    assert stage.camera is not None and stage.camera[1].id == moved.id
 
 
 @pytest.mark.parametrize("anchor", ["center", "top_left"])
@@ -339,7 +339,7 @@ def test_the_outline_shakes_with_the_drawn_picture(
 ) -> None:
     # 壊れると、30fps でない .aup2 の作品で、手ぶれのカメラが撮る絵と選択の枠がずれて動く（#671）
     from sashimono.engine import camera3d
-    from sashimono.ui import preview
+    from sashimono.engine.render import placement
 
     told: list[tuple[int, FrameRate, int]] = []
 
@@ -355,7 +355,7 @@ def test_the_outline_shakes_with_the_drawn_picture(
         told.append((frame, rate, start))
         return camera3d.camera_view(params, frame, resolution, effects, rate=rate, start=start)
 
-    monkeypatch.setattr(preview, "camera_view", record)
+    monkeypatch.setattr(placement, "camera_view", record)
     # カメラと絵の始まりを変える 同じだと、絵の始まりや 0 を渡していても通ってしまう
     camera = Clip(timeline_start=5, duration=60, source=CAMERA.create())
     media = _media()
@@ -367,7 +367,7 @@ def test_the_outline_shakes_with_the_drawn_picture(
     widget = make_widget(project, picture.id)
     widget.set_camera_view(True)
     widget.set_frame(8)
-    widget._camera_outline(picture, camera, None)
+    assert widget.outline_of(picture) is not None
     assert told and set(told) == {(3, FrameRate(60), 5)}
 
 

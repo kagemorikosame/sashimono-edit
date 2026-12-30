@@ -22,6 +22,7 @@ from __future__ import annotations
 from sashimono.core.i18n import tr_later
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import EffectDefinition, registry
+from sashimono.effects.manner import manner_spec
 from sashimono.effects.spec import CheckSpec, ParameterSpec, SelectSpec, TrackSpec
 
 __all__ = [
@@ -67,6 +68,8 @@ _REGION_PARAMETERS: tuple[ParameterSpec, ...] = (
         unit="%",
     ),
     CheckSpec("invert", tr_later("範囲の外側に掛ける"), False),
+    # AviUtl2 から読んだ物だけが、境目を AviUtl2 と同じ曲線で落とす（#595）
+    manner_spec(),
 )
 
 #: 範囲の式 ``region_coverage`` は画素（Y は上が正）が範囲にどれだけ入るかを 0..1 で返す
@@ -80,6 +83,7 @@ uniform float rotation;
 uniform float feather;
 uniform float feather_aspect;
 uniform bool invert;
+uniform int manner;
 
 vec2 region_center() { return object_origin() + vec2(center_x, center_y); }
 
@@ -93,6 +97,37 @@ vec2 region_local(vec2 pixel) {
     return vec2(c * delta.x - s * delta.y, s * delta.x + c * delta.y);
 }
 
+// AviUtl2 の ぼかし は、くっきりした形を三角の重み（箱のぼかし 2 回）で横と縦に畳んだ濃さ
+// 境目から t（ぼかしの幅が 1）外の濃さは (1 - t)^2 / 2（#595 の pfb02〜pfb20）
+float soft_edge(float t) {
+    t = clamp(t, -1.0, 1.0);
+    return t < 0.0 ? 0.5 * (1.0 + t) * (1.0 + t) : 1.0 - 0.5 * (1.0 - t) * (1.0 - t);
+}
+// 真ん中が 0 で片側 reach の帯を、幅 blur でぼかした at の濃さ 帯よりぼかしが広ければ
+// 真ん中も薄くなる
+float soft_band(float at, float reach, float blur) {
+    return soft_edge((reach - at) / blur) - soft_edge((-reach - at) / blur);
+}
+float soft_ellipse(vec2 unit, vec2 blur) {
+    vec2 core = max(1.0 - blur, vec2(0.0001));
+    // ぼかしの重みの箱が、形の外か中に丸ごと入る画素は畳まない
+    vec2 far = abs(unit) + blur;
+    if (length(far / core) <= 1.0) return 1.0;
+    vec2 near = max(abs(unit) - blur, vec2(0.0));
+    if (length(near / core) >= 1.0) return 0.0;
+    float sum = 0.0;
+    float total = 0.0;
+    // 縦は式で畳めるので、数えるのは横だけ
+    for (int i = 0; i < 48; ++i) {
+        float t = (float(i) + 0.5) / 24.0 - 1.0;
+        float weight = 1.0 - abs(t);
+        float x = (unit.x + t * blur.x) / core.x;
+        total += weight;
+        if (abs(x) < 1.0) sum += weight * soft_band(unit.y, core.y * sqrt(1.0 - x * x), blur.y);
+    }
+    return sum / total;
+}
+
 float region_coverage(vec2 pixel) {
     vec2 local = region_local(pixel);
     vec2 half_size = max(vec2(region_width, region_height) * 0.5, vec2(0.5));
@@ -100,7 +135,19 @@ float region_coverage(vec2 pixel) {
     // 範囲の外まで薄く漏れ、決めた大きさより広く掛かって見える
     vec2 edge = max(vec2(feather, feather * feather_aspect / 100.0), vec2(0.0001));
     float inside;
-    if (shape == 0) {
+    if (manner == 1 && min(edge.x, edge.y) > 0.001) {
+        // 範囲は、くっきりした形をぼかしの幅だけ外へ広げた大きさで持つ（なじませる幅はその 2 倍）
+        // 標準の効き方と同じ欄のまま切り替えられ、プレビューの枠も濃さが 0 になる所を指す
+        vec2 blur = edge * 0.5;
+        if (shape == 0) {
+            vec2 core = max(half_size - blur, vec2(0.0));
+            inside = soft_band(local.x, core.x, blur.x) * soft_band(local.y, core.y, blur.y);
+        } else {
+            inside = soft_ellipse(
+                local / half_size, min(blur / min(half_size.x, half_size.y), vec2(1.0))
+            );
+        }
+    } else if (shape == 0) {
         vec2 distance = half_size - abs(local);
         inside = min(smoothstep(0.0, edge.x, distance.x), smoothstep(0.0, edge.y, distance.y));
     } else {
@@ -117,8 +164,27 @@ float region_coverage(vec2 pixel) {
 
 // 掛ける前（before）と掛けた後（after）を範囲で混ぜる 事前乗算で混ぜないと、
 // 透明な所の色（多くは黒）が境目に混ざって縁が黒ずむ
+vec3 region_encode(vec3 c) {
+    vec3 a = abs(c);
+    return sign(c) * mix(a * 12.92, 1.055 * pow(a, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, a));
+}
+vec3 region_decode(vec3 c) {
+    vec3 a = abs(c);
+    return sign(c) * mix(a / 12.92, pow((a + 0.055) / 1.055, vec3(2.4)), step(0.04045, a));
+}
 vec4 region_mix(vec4 before, vec4 after, float amount) {
-    return unpremul(mix(premul(before), premul(after), clamp(amount, 0.0, 1.0)));
+    amount = clamp(amount, 0.0, 1.0);
+    // 端は混ぜない 色を行き来した丸めで、範囲の外の絵が変わらないように
+    if (manner == 1 && amount > 0.0 && amount < 1.0) {
+        // AviUtl2 は表示の値（sRGB）のまま混ぜる 光の量で混ぜると境目の途中が明るく寄る
+        vec4 mixed = unpremul(mix(
+            premul(vec4(region_encode(before.rgb), before.a)),
+            premul(vec4(region_encode(after.rgb), after.a)),
+            amount
+        ));
+        return vec4(region_decode(mixed.rgb), mixed.a);
+    }
+    return unpremul(mix(premul(before), premul(after), amount));
 }
 """
 

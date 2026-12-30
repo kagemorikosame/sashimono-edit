@@ -49,6 +49,8 @@ from sashimono.core.model import (
 from sashimono.core.relink import RelinkMedia
 from sashimono.effects import registry
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND
+from sashimono.effects.sources import CAMERA
+from sashimono.effects.space import CUBE
 from tests.ai.conftest import FakeHost
 from tests.conftest import make_clip
 
@@ -702,6 +704,35 @@ def test_ai_cannot_show_a_clip_under_a_per_clip_group_with_a_field_lua(host: Fak
     with pytest.raises(ToolError, match="lua_script"):
         run(host, "set_track_state", track_id=str(below.id), muted=False)
     assert host.document.project.timeline.tracks[-1].muted is True
+
+
+@pytest.mark.parametrize("filmed", [True, False])
+def test_a_solid_group_runs_its_field_lua_on_what_it_takes(host: FakeHost, filmed: bool) -> None:
+    """立方体を積んだまとめるグループ制御は、カメラ制御が撮る時だけ手前の物を集める
+
+    集めないのに集めると数えると、欄の Lua の走らないミュートの切り替えまで断る 集めるのに
+    数えないと、人の本文を別の素材の上で走らせられる
+    """
+    if filmed:
+        host.document.execute(
+            AddTrack(
+                Track(
+                    kind=TrackKind.VIDEO,
+                    name="K",
+                    clips=(Clip(timeline_start=0, duration=60, source=CAMERA.create()),),
+                )
+            )
+        )
+    solid = _group(as_one=True, effects=(registry.require(CUBE).create(), _lua()))
+    above = Track(kind=TrackKind.VIDEO, name="V3", clips=(_text_clip(),), muted=True)
+    host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="G", clips=(solid,))))
+    host.document.execute(AddTrack(above))
+    if filmed:
+        with pytest.raises(ToolError, match="lua_script"):
+            run(host, "set_track_state", track_id=str(above.id), muted=False)
+    else:
+        run(host, "set_track_state", track_id=str(above.id), muted=False)
+    assert host.document.project.timeline.tracks[-1].muted is filmed
 
 
 def test_ai_cannot_move_a_track_so_a_per_clip_group_s_field_lua_runs_on_another_clip(
@@ -1454,3 +1485,25 @@ def test_a_scene_placement_s_own_field_lua_at_the_depth_limit_is_not_counted(
     placed = _place_top(host, scenes)
     _slide(host, placed, 1)
     assert not field_lua_records()
+
+
+def test_ai_cannot_put_a_clip_back_under_a_group_with_a_field_lua(host: FakeHost) -> None:
+    """グループ制御の対象から外したクリップを、AI が対象へ戻すのは断る
+
+    戻すとグループに積んだ人の Lua が、そのクリップの上で新しく走る
+    """
+    group = Track(kind=TrackKind.VIDEO, name="G", clips=(_group(as_one=False, effects=(_lua(),)),))
+    off = replace(_text_clip(), group_target=False)
+    host.document.execute(AddTrack(group))
+    host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="A", clips=(off,))))
+    with pytest.raises(ToolError, match="lua_script"):
+        run(host, "set_clip_property", clip_id=str(off.id), name="group_target", value=True)
+    assert host.document.project.timeline.tracks[-1].clips[0].group_target is False
+
+
+def test_ai_can_leave_a_clip_out_of_a_plain_group(host: FakeHost) -> None:
+    # 画面にある設定が AI の道具に無いと、読み込んだ作品の外した印を AI だけが直せない
+    clip = _text_clip()
+    host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="A", clips=(clip,))))
+    run(host, "set_clip_property", clip_id=str(clip.id), name="group_target", value=False)
+    assert host.document.project.timeline.tracks[-1].clips[0].group_target is False
