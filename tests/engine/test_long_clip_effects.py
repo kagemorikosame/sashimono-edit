@@ -12,16 +12,21 @@ import math
 import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
+from fractions import Fraction
 from functools import partial
 
 import numpy as np
 import pytest
+from OpenGL import GL
 
 from sashimono.core.model import (
+    GROUP_KIND,
+    GROUP_LAYERS,
     AnimatedValue,
     Clip,
     Effect,
     GeneratedSource,
+    Keyframe,
     ParamValue,
     Project,
     ProjectSettings,
@@ -31,10 +36,12 @@ from sashimono.core.model import (
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.definition import ClockMoment
-from sashimono.effects.long_clip import SPLIT_AFTER, TICK_LIMIT, whole
+from sashimono.effects.long_clip import EXACT_LIMIT, FAR_RANDOM, SPLIT_AFTER, TICK_LIMIT, whole
 from sashimono.effects.spec import SelectSpec, TrackSpec
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
-from sashimono.engine.render import FrameRenderer
+from sashimono.engine.gpu.effects import EffectProcessor
+from sashimono.engine.gpu.glutil import VERTEX_SHADER, Framebuffer, Program, ScreenQuad
+from sashimono.engine.render import FrameRenderer, RenderQuality
 
 WIDTH, HEIGHT, FPS = 320, 180, 60
 SETTINGS = ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(FPS))
@@ -76,6 +83,7 @@ def _render(
     frames: Sequence[int],
     *,
     duration: int = 11 * HOUR,
+    divisor: int = 1,
 ) -> list[np.ndarray]:
     """斜めのグラデーションの板に掛けた絵 一色の板では、ずれても変わらない所が多い"""
     box: dict[str, ParamValue] = {
@@ -94,7 +102,7 @@ def _render(
     project = Project.create(SETTINGS)
     track = Track(TrackKind.VIDEO, "V1", (clip,))
     project = replace(project, timeline=replace(project.timeline, tracks=(track,)))
-    renderer = FrameRenderer(project, context=context)
+    renderer = FrameRenderer(project, context=context, quality=RenderQuality(divisor))
     try:
         return [renderer.render(frame)[..., :3].astype(np.float64) for frame in frames]
     finally:
@@ -102,7 +110,12 @@ def _render(
 
 
 def _clock(
-    kind: str, frame: int, values: Values, *, pixel_scale: float = 1.0
+    kind: str,
+    frame: int,
+    values: Values,
+    *,
+    pixel_scale: float = 1.0,
+    fps: float = FPS,
 ) -> dict[str, list[tuple[float, ...]]]:
     """``frame`` でシェーダへ渡す、CPU で出した数"""
     definition = registry.require(kind)
@@ -114,7 +127,7 @@ def _clock(
             numbers[spec.name] = spec.scaled_at(spec.coerce(params[spec.name]), frame, pixel_scale)
         elif isinstance(spec, SelectSpec):
             numbers[spec.name] = float(spec.index_of(spec.coerce(params[spec.name])))
-    moment = ClockMoment(frame, frame / FPS, float(WIDTH), float(HEIGHT), pixel_scale, float(FPS))
+    moment = ClockMoment(frame, frame / fps, float(WIDTH), float(HEIGHT), pixel_scale, fps)
     return {name: list(rows) for name, rows in definition.clock(numbers, moment).items()}
 
 
@@ -365,6 +378,26 @@ _FLOWING: dict[str, tuple[str, Values]] = {
 }
 
 
+@pytest.mark.parametrize("name", ["warp_perlin", "warp_block", "paint_perlin", "paint_block"])
+def test_noise_flowing_backwards_goes_on_without_a_jump(
+    gl_context: OffscreenGLContext, name: str
+) -> None:
+    """負の速さでは番号も負になる 切り捨ての向きや 32 ビットの符号を誤ると、升目の境で跳ぶ"""
+    kind, plain = _FLOWING[name]
+    values: Values = {**plain, "speed_x": -100.0, "speed_y": -70.0, "speed_z": 0.0}
+
+    def beyond(frame: int) -> bool:
+        clocks = _clock(kind, frame, values)
+        return _number(clocks["cell_base"][0][:2]) <= -clocks["cell_part"][0][2]
+
+    usual = max(_moves(_render(kind, values, gl_context, range(RUN * 2))))
+    for start in (SPLIT_AFTER * FPS, _switch(beyond), 10 * HOUR):
+        first = int(start) - RUN // 2
+        pictures = _render(kind, values, gl_context, range(first, first + RUN))
+        assert len({picture.tobytes() for picture in pictures}) == RUN, start
+        assert max(_moves(pictures)) < usual * 1.8, start
+
+
 @pytest.mark.parametrize("name", _FLOWING)
 def test_flowing_noise_goes_on_without_a_jump(gl_context: OffscreenGLContext, name: str) -> None:
     """流れるノイズは、升目の番号が大きくなって別の乱数へ移る所でもつながり、後ろでも流れる
@@ -469,6 +502,255 @@ def test_particles_fly_evenly_for_hours(gl_context: OffscreenGLContext) -> None:
             for columns in (slice(None, middle_x), slice(middle_x, None))
         ]
         assert min(quarters) > sum(quarters) * 0.12, start
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+@pytest.mark.parametrize("kind", ["noise_displacement", "brush_fill"])
+def test_a_speed_passing_zero_keeps_the_cells(
+    gl_context: OffscreenGLContext,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    grouped: bool,
+) -> None:
+    """どこから別の乱数で引くかが今の速さや大きさで変わると、速さが 0 を通る 1 枚だけ模様が
+    入れ替わる グループ制御に積んだ物は、そのフレームの値に止めた写しで届いていた
+    """
+    scale = "scale_x" if kind == "noise_displacement" else "noise_scale_x"
+    effect = _effect(kind, {"pattern": "noise"} if kind == "brush_fill" else {})
+    keys = {
+        "speed_x": AnimatedValue(0.0, (Keyframe(0, -60.0), Keyframe(120, 60.0))),
+        "speed_z": AnimatedValue(0.0, (Keyframe(0, -60.0), Keyframe(120, 60.0))),
+        scale: AnimatedValue(0.0, (Keyframe(0, 100.0), Keyframe(120, 300.0))),
+    }
+    effect = replace(effect, params={**effect.params, **keys})
+    seen = _spied(gl_context, monkeypatch, effect, range(40, 80), grouped=grouped)
+    assert len(seen) == 40
+    limits = {
+        (tuple(part[2] for part in made["cell_part"]), made["layer_base"][0][3]) for _, made in seen
+    }
+    assert len(limits) == 1
+    assert max(next(iter(limits))[0]) < 2.0**31
+
+
+def _spied(
+    context: OffscreenGLContext,
+    monkeypatch: pytest.MonkeyPatch,
+    effect: Effect,
+    frames: Sequence[int],
+    *,
+    grouped: bool = False,
+    start: int = 0,
+    speed: int = 1,
+) -> list[tuple[int, dict[str, list[tuple[float, ...]]]]]:
+    """描いた時に ``effect`` へ渡った、クリップの中のフレームと CPU で出した数"""
+    seen: list[tuple[int, dict[str, list[tuple[float, ...]]]]] = []
+    plain = EffectProcessor._clocks
+
+    def noted(self: EffectProcessor, definition, applied, frame, fps):  # type: ignore[no-untyped-def]
+        made = plain(self, definition, applied, frame, fps)
+        if definition.kind == effect.kind:
+            seen.append((frame, {name: list(rows) for name, rows in made.items()}))
+        return made
+
+    monkeypatch.setattr(EffectProcessor, "_clocks", noted)
+    box: dict[str, ParamValue] = {"shape": "rect", "width": AnimatedValue(90.0)}
+    clip = Clip(
+        timeline_start=start,
+        duration=11 * HOUR,
+        source=GeneratedSource(kind="shape", params=box),
+        source_in=Fraction(5),
+        speed=Fraction(speed),
+        effects=() if grouped else (effect,),
+    )
+    tracks = [Track(TrackKind.VIDEO, "V2", (clip,))]
+    if grouped:
+        group = Clip(
+            timeline_start=start,
+            duration=11 * HOUR,
+            source=GeneratedSource(kind=GROUP_KIND, params={GROUP_LAYERS: 1}),
+            effects=(effect,),
+        )
+        # グループ制御は、自分より手前のトラックを受け持つ
+        tracks.insert(0, Track(TrackKind.VIDEO, "V1", (group,)))
+    project = Project.create(SETTINGS)
+    project = replace(project, timeline=replace(project.timeline, tracks=tuple(tracks)))
+    renderer = FrameRenderer(project, context=context)
+    try:
+        for frame in frames:
+            renderer.render(frame + start)
+    finally:
+        renderer.close()
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("start", "speed", "grouped"), [(0, 1, False), (1000, 1, False), (0, 2, False), (77, 2, True)]
+)
+def test_the_numbers_go_one_by_one_wherever_the_clip_is(
+    gl_context: OffscreenGLContext,
+    monkeypatch: pytest.MonkeyPatch,
+    start: int,
+    speed: int,
+    grouped: bool,
+) -> None:
+    """頭を切ったクリップ・速さを変えたクリップ・グループの中でも、番号は 1 つずつ進む
+
+    飛んだり戻ったりすると、移る所の前後で同じ乱数をもう 1 度使う
+    """
+    effect = _effect("random_move", {"range_x": 10.0})
+    frames = range(TICK_LIMIT - 5, TICK_LIMIT + 5)
+    seen = _spied(
+        gl_context, monkeypatch, effect, frames, grouped=grouped, start=start, speed=speed
+    )
+    columns = [made["random_column"][0] for _, made in seen]
+    assert [_number(column) for column in columns] == list(frames)
+    assert [column[2] for column in columns] == [0.0] * 5 + [1.0] * 5
+
+
+@pytest.mark.parametrize("fps", [24000 / 1001, 30000 / 1001, 60.0])
+def test_the_numbers_do_not_skip_at_a_fractional_rate(fps: float) -> None:
+    """23.976 のような端数の速さでも、区切りちょうどのフレームで番号が落ちたり飛んだりしない"""
+    for every in (1, 2, 3):
+        values: Values = {"interval": every / fps}
+        for around in (0, TICK_LIMIT * every, round(10 * 3600 * fps)):
+            first = max(around - 50, 0) // every * every
+            found = [
+                _clock("random_move", frame, values, fps=fps)["random_column"][0]
+                for frame in range(first, first + 100)
+            ]
+            assert [_number(column) for column in found] == [
+                (first + n) // every for n in range(100)
+            ]
+            assert [column[2] for column in found] == sorted(column[2] for column in found)
+
+
+def test_a_stopped_or_backward_rate_stays_at_the_first_number() -> None:
+    """0 と負の回数で 0 割りや負の番号になると、1 枚も描けない"""
+    for rate in (0.0, -5.0):
+        for frame in (0, 10 * HOUR):
+            assert _clock("stripe_glitch", frame, {"rate": rate})["glitch_column"][0] == (0.0,) * 4
+            assert (
+                _clock("particles", frame, {"rate": rate})["newest_particle"][0][:3] == (0.0,) * 3
+            )
+            assert _clock("random_move", frame, {"interval": rate})["random_column"][0][:2] == (
+                whole(frame)
+            )
+
+
+def test_numbers_too_large_for_the_shader_are_split_from_the_head() -> None:
+    """GLSL は 32 ビットに収まらない小数を整数へ直した値を決めておらず、GPU ごとに違う絵になる"""
+    huge: Values = {"noise_scale_x": 1.0, "noise_x": 1e8, "noise_kind": "fractal"}
+    assert _clock("brush_fill", 0, huge)["cells_split"][0][0] == 1.0
+    assert _clock("brush_fill", 0, {"noise_z": 1e10})["cells_split"][0][0] == 1.0
+    assert _clock("brush_fill", 0, {"noise_x": 1e5})["cells_split"][0][0] == 0.0
+    particle = _clock("particles", 600, {"rate": 1e9})["newest_particle"][0]
+    assert particle[3] == 1.0
+    assert _number(particle[:2]) >= EXACT_LIMIT
+
+
+def test_the_integer_random_is_the_same_on_every_gpu(gl_context: OffscreenGLContext) -> None:
+    """整数の溢れ・符号・小数からの丸めが GPU ごとに違うと、書き出す機械で別の絵になる
+
+    同じ計算を Python の整数で書いた物と、1 ビットも違わない事を見る
+    """
+    numbers = [0, 1, 65535, 65536, TICK_LIMIT, 10 * HOUR, 2**31 - 1, -1, -65537, -(2**31)]
+    salts = [0.0, 1.0, 23.0, 57.0 + 0.3, 0.7, 39996.0 + 2.0]
+    mask = 0xFFFFFFFF
+
+    def mix(v: int) -> int:
+        v = (v ^ (v >> 16)) * 0x85EBCA6B & mask
+        v = (v ^ (v >> 13)) * 0xC2B2AE35 & mask
+        return v ^ (v >> 16)
+
+    def one(number: int, salt: float) -> int:
+        which = mix(math.floor(salt * 10.0 + 0.5) + 0x5BD1)
+        return mix(((number & mask) * 0x9E3779B9 + which) & mask) >> 8
+
+    def three(x: int, y: int, z: int, salt: float) -> int:
+        mixed = mix((x + 0x9E3779B9) & mask)
+        mixed = mix(mixed ^ (((y & mask) * 0x85EBCA6B + 0x3C6EF372) & mask))
+        return one(mixed ^ ((z & mask) * 0xC2B2AE35 & mask), salt)
+
+    gl_context.make_current()
+    program = Program(
+        VERTEX_SHADER,
+        "#version 430 core\nin vec2 v_uv;\nout vec4 frag_color;\n"
+        "uniform vec4 parts;\nuniform float salt;\nuniform float extra;\nuniform bool three;\n"
+        + FAR_RANDOM
+        + """
+void main() {
+    int a = whole_number(parts.xy);
+    int b = whole_number(parts.zw);
+    float value = three ? far_hash(ivec3(a, b, a - b), salt + extra) : far_hash(a, salt + extra);
+    uint bits = uint(value * 16777216.0);
+    uvec3 parts8 = uvec3(bits >> 16, (bits >> 8) & 255u, bits & 255u);
+    frag_color = vec4(vec3(parts8) / 255.0, 1.0);
+}
+""",
+    )
+    target = Framebuffer(1, 1, internal_format=GL.GL_RGBA8)
+    quad = ScreenQuad()
+    try:
+        for number, other in zip(numbers, numbers[::-1], strict=True):
+            for salt, cubed in itertools.product(salts, (False, True)):
+                target.bind(clear=(0.0, 0.0, 0.0, 0.0))
+                GL.glDisable(GL.GL_BLEND)
+                program.use()
+                program.set_vec4("u_rect", (-1.0, -1.0, 1.0, 1.0))
+                program.set_vec4("parts", (*whole(number), *whole(other)))
+                program.set_float("salt", salt - 0.3)
+                program.set_float("extra", 0.3)
+                program.set_bool("three", cubed)
+                program.set_mat3("u_transform", (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0))
+                quad.draw()
+                raw = bytes(GL.glReadPixels(0, 0, 1, 1, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE))
+                expected = (
+                    three(number, other, number - other, salt) if cubed else one(number, salt)
+                )
+                assert int.from_bytes(raw[:3], "big") == expected, (number, salt, cubed)
+    finally:
+        quad.release()
+        target.release()
+        program.release()
+
+
+@pytest.mark.parametrize(
+    ("kind", "values"),
+    [
+        ("random_move", {"range_x": 40.0, "range_y": 30.0}),
+        ("stripe_glitch", {"rate": 60.0, "max_width": 40.0}),
+        ("noise", {"strength": 60.0}),
+        ("noise_displacement", {"speed_x": 100.0, "speed_z": 30.0}),
+        ("brush_fill", {"pattern": "noise", "speed_x": 100.0, "speed_z": 0.6}),
+        ("particles", {"rate": 100.0, "size": 20.0, "speed": 100.0, "spread": 360.0}),
+    ],
+)
+def test_the_half_quality_shows_the_same_picture_after_hours(
+    gl_context: OffscreenGLContext, kind: str, values: Values
+) -> None:
+    """1/2 画質のプレビューだけ別の乱数を選ぶと、見て決めた絵と書き出しが違う
+
+    縮めた書き出しとの差は縁の補い方の分だけある 長い時間の後ろでも、頭の差と同じほどに収まる
+    別のフレームの絵との差よりは小さい
+    """
+
+    def gap(start: int) -> tuple[float, float]:
+        frames = range(start, start + 4)
+        full = [
+            picture.reshape(HEIGHT // 2, 2, WIDTH // 2, 2, 3).mean(axis=(1, 3))
+            for picture in _render(kind, values, gl_context, frames)
+        ]
+        half = _render(kind, values, gl_context, frames, divisor=2)
+        same = np.mean([np.abs(a - b).mean() for a, b in zip(full, half, strict=True)])
+        far = _render(kind, values, gl_context, [start + 5000], divisor=2)[0]
+        return float(same), float(np.abs(full[0] - far).mean())
+
+    head, _ = gap(100)
+    for start in TIMES:
+        same, other = gap(start)
+        assert same < head * 1.5 + 0.2, start
+        # ノイズは縮めると粒が均されて薄くなるので、別のフレームとの差も小さい
+        assert same < other * 0.8, start
 
 
 @pytest.mark.parametrize(

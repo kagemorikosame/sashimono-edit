@@ -26,6 +26,7 @@ from sashimono.effects.long_clip import (
     TICKS,
     Vector,
     column,
+    flowing,
     moved_cells,
     random_clock,
     tick,
@@ -566,7 +567,7 @@ void jump_shape(
 def jump_clock(numbers: Mapping[str, float], moment: ClockMoment) -> Mapping[str, Sequence[Vector]]:
     """跳ねる動きの、周期の中の時刻"""
     span = max(numbers["period"], 0.01) + max(numbers["interval"], 0.0)
-    return {"jump_place": [(math.fmod(moment.time, span), 0.0, 0.0, 0.0)]}
+    return {"jump_place": [(moment.time % span, 0.0, 0.0, 0.0)]}
 
 
 _INOUT_JUMP = _shader(
@@ -1421,6 +1422,12 @@ _WARP_CELL = 50.0
 _WARP_FINE = 40.0
 
 
+def _warp_cell(numbers: Mapping[str, float], moment: ClockMoment) -> tuple[float, float]:
+    """粒の大きさ（合成の画素） シェーダの ``scale`` と同じ"""
+    size = _WARP_CELL * moment.pixel_scale / 100.0
+    return max(numbers["scale_x"] * size, 1.0), max(numbers["scale_y"] * size, 1.0)
+
+
 def _warp_clock(
     numbers: Mapping[str, float], moment: ClockMoment
 ) -> Mapping[str, Sequence[Vector]]:
@@ -1433,11 +1440,9 @@ def _warp_clock(
             numbers["offset_x"] + numbers["speed_x"] * moment.time,
             numbers["offset_y"] + numbers["speed_y"] * moment.time,
         ),
-        speed=(numbers["speed_x"], numbers["speed_y"], numbers["speed_z"]),
-        cell=(
-            max(numbers["scale_x"] / 100.0 * _WARP_CELL * moment.pixel_scale, 1.0),
-            max(numbers["scale_y"] / 100.0 * _WARP_CELL * moment.pixel_scale, 1.0),
-        ),
+        flows=flowing(numbers, moment),
+        cell=_warp_cell(numbers, moment),
+        start_cell=_warp_cell(moment.start or numbers, moment),
         steps=[(_WARP_FINE if fine else 2.0**index, 0.0) for index in range(8)],
         depth=(numbers["offset_z"] + numbers["speed_z"] * moment.time)
         / max(numbers["scale_z"], 1.0),

@@ -1182,15 +1182,17 @@ class EffectProcessor:
         """時刻から倍精度で出しておく数（:attr:`EffectDefinition.clock`） 無いエフェクトは空"""
         if definition.clock is None:
             return {}
-        numbers = {
-            spec.name: spec.scaled_at(
-                spec.coerce(effect.params.get(spec.name)), frame, self.pixel_scale
-            )
-            for spec in definition.parameters
-            if isinstance(spec, TrackSpec)
-        }
+        numbers: dict[str, float] = {}
+        start: dict[str, float] = {}
+        moving: set[str] = set()
         for spec in definition.parameters:
-            if isinstance(spec, SelectSpec):
+            if isinstance(spec, TrackSpec):
+                value = spec.coerce(effect.params.get(spec.name))
+                numbers[spec.name] = spec.scaled_at(value, frame, self.pixel_scale)
+                if value.is_animated:
+                    moving.add(spec.name)
+                    start[spec.name] = spec.scaled_at(value, 0, self.pixel_scale)
+            elif isinstance(spec, SelectSpec):
                 numbers[spec.name] = float(
                     spec.index_of(spec.coerce(effect.params.get(spec.name, spec.default)))
                 )
@@ -1205,6 +1207,8 @@ class EffectProcessor:
                 height=self.height / scale,
                 pixel_scale=self.pixel_scale,
                 fps=fps,
+                start={**numbers, **start},
+                moving=frozenset(moving),
             ),
         )
 

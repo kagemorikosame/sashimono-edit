@@ -119,6 +119,11 @@ class ClockMoment:
     pixel_scale: float = 1.0
     #: 1 秒あたりのフレーム数 決まらない所では 0
     fps: float = 0.0
+    #: クリップの頭での値 時刻で動く値から決まりごと（どこから別の乱数で引くか）を作ると、
+    #: 決まりがフレームごとに変わって模様が入れ替わる 空なら今の値が頭の値
+    start: Mapping[str, float] = field(default_factory=dict)
+    #: キーのある項目の名前
+    moving: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

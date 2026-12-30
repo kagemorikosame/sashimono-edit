@@ -17,7 +17,15 @@ from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import ClockMoment, EffectDefinition, registry
 from sashimono.effects.edges import MASK_POINTS, flipped_edges, inverted_edges
-from sashimono.effects.long_clip import FAR_RANDOM, SPLIT_AFTER, Vector, tick, turn, whole
+from sashimono.effects.long_clip import (
+    EXACT_LIMIT,
+    FAR_RANDOM,
+    SPLIT_AFTER,
+    Vector,
+    tick,
+    turn,
+    whole,
+)
 from sashimono.effects.manner import manner_spec
 from sashimono.effects.motion import (
     _IN_OUT,
@@ -1112,10 +1120,13 @@ def _particle_clock(
     newest = tick(now * rate)
     age = max(now - newest / rate, 0.0) if rate > 0.0 else 0.0
     # 頭の 1 分は前からの式のまま どちらでも同じ所を指すので、移る所で粒は動かない
-    far = 1.0 if now >= SPLIT_AFTER else 0.0
+    # 番号が 32 ビットに収まらない所は、頭からでも CPU の番号を使う
+    far = 1.0 if now >= SPLIT_AFTER or newest >= EXACT_LIMIT else 0.0
+    # 負の番号へ回ると「まだ生まれていない粒」と見て全部が消えるので、正の側で巡らせる
+    number = newest if newest < EXACT_LIMIT else EXACT_LIMIT + newest % EXACT_LIMIT
     return {
-        "newest_particle": [(*whole(newest), age, far)],
-        "newest_turn": [(math.fmod(newest, math.tau), 0.0, 0.0, 0.0)],
+        "newest_particle": [(*whole(number), age, far)],
+        "newest_turn": [(math.fmod(number, math.tau), 0.0, 0.0, 0.0)],
     }
 
 

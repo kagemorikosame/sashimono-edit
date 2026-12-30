@@ -19,7 +19,7 @@ from sashimono.core.model import AnimatedValue, ParamValue
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
 from sashimono.effects.definition import ClockMoment, EffectDefinition, registry
-from sashimono.effects.long_clip import MOVED_CELLS, Vector, moved_cells
+from sashimono.effects.long_clip import MOVED_CELLS, Vector, flowing, moved_cells
 from sashimono.effects.spec import (
     MAX_GRADIENT_STOPS,
     CheckSpec,
@@ -94,6 +94,14 @@ _STOP_LOOKUP = (
 _NOISE_CELLS = {1: 1.0, 2: 35.0, 4: 25.0, 5: 60.0, 6: 30.0}
 
 
+def _paint_cell(numbers: Mapping[str, float], size: float) -> tuple[float, float]:
+    """升目の大きさ（合成の画素） ``size`` は大きさ 100% の時の長さ"""
+    return (
+        max(numbers["noise_scale_x"] * 0.01, 0.0001) * size,
+        max(numbers["noise_scale_y"] * 0.01, 0.0001) * size,
+    )
+
+
 def _paint_clock(
     numbers: Mapping[str, float], moment: ClockMoment
 ) -> Mapping[str, Sequence[Vector]]:
@@ -111,11 +119,9 @@ def _paint_clock(
             numbers["noise_x"] + numbers["speed_x"] * moment.time,
             numbers["noise_y"] + numbers["speed_y"] * moment.time,
         ),
-        speed=(numbers["speed_x"], numbers["speed_y"], numbers["speed_z"]),
-        cell=(
-            max(numbers["noise_scale_x"] * 0.01, 0.0001) * size,
-            max(numbers["noise_scale_y"] * 0.01, 0.0001) * size,
-        ),
+        flows=flowing(numbers, moment),
+        cell=_paint_cell(numbers, size),
+        start_cell=_paint_cell(moment.start or numbers, size),
         steps=steps,
         depth=(numbers["noise_z"] + numbers["speed_z"] * moment.time) * rush,
     )

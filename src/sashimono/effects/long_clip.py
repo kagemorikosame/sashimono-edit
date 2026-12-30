@@ -19,11 +19,13 @@ from collections.abc import Mapping, Sequence
 from sashimono.effects.definition import ClockMoment
 
 __all__ = [
+    "EXACT_LIMIT",
     "FAR_RANDOM",
     "MOVED_CELLS",
     "TICKS",
     "TICK_LIMIT",
     "column",
+    "flowing",
     "moved_cells",
     "random_clock",
     "tick",
@@ -47,8 +49,10 @@ uint far_mix(uint v) {
     v ^= v >> 13; v *= 0xc2b2ae35u;
     return v ^ (v >> 16);
 }
+// salt は 0.1 刻みまで 小数のままビットへ直すと、足し算の丸めが GPU ごとに違った時に別の値になる
 float far_hash(int number, float salt) {
-    uint mixed = far_mix(uint(number) * 0x9e3779b9u + far_mix(floatBitsToUint(salt) + 0x5bd1u));
+    uint which = uint(int(floor(salt * 10.0 + 0.5)));
+    uint mixed = far_mix(uint(number) * 0x9e3779b9u + far_mix(which + 0x5bd1u));
     return float(mixed >> 8) / 16777216.0;
 }
 float far_hash(ivec3 cell, float salt) {
@@ -75,7 +79,7 @@ def tick(value: float) -> int:
 
 def turn(time: float, period: float) -> float:
     """``period`` 秒の繰り返しの中のどこか（0〜1） ``u_time / period`` の小数部"""
-    return math.fmod(time, period) / period
+    return time % period / period
 
 
 def column(number: int, limit: int) -> Vector:
@@ -110,6 +114,12 @@ _CELL_LIMIT = {"warp": 2048.0, "paint": 4096.0}
 _LAYER_LIMIT = {"warp": 128.0, "paint": 4096.0}
 #: 流れないノイズは、番号がどれだけ大きくても（細かい升目や遠い位置）前からの式のまま
 _NEVER = 4.0e9
+#: 頭から見えている広さ（画面の画素） ここまでの升目は、流れていても前からの式のままにする
+#: 絵の入れ物の大きさで決めると、入れ物が動きに合わせて広がる時に、決まりが途中で変わる
+_SEEN = 4096.0
+#: 番号がここを越えたら、頭からでも CPU で分けた物を使う GLSL は 32 ビットに収まらない小数を
+#: 整数へ直した値を決めていないので、GPU ごとに違う絵になる
+EXACT_LIMIT = 2**30
 #: これより長く流れたら、位置を CPU で升目の番号と端数に分けた物を使う（秒）
 #: 番号ごとの乱数は変わらないので、移る所で模様は変わらない
 SPLIT_AFTER = 60.0
@@ -150,37 +160,50 @@ float layers_at(float near_z) {
 )
 
 
+def flowing(numbers: Mapping[str, float], moment: ClockMoment) -> tuple[bool, bool]:
+    """模様が横縦と奥行きへ流れるクリップか
+
+    今の速さだけで見ると、キーで速さが 0 を通るフレームだけ「流れない」になり、そのフレームの
+    模様が前からの式へ戻って 1 枚だけ入れ替わる
+    """
+    across, through = (
+        any(numbers[name] != 0.0 or name in moment.moving for name in names)
+        for names in (("speed_x", "speed_y"), ("speed_z",))
+    )
+    return across, through
+
+
 def moved_cells(
     kind: str,
     moment: ClockMoment,
     *,
     travel: tuple[float, float],
-    speed: tuple[float, float, float],
+    flows: tuple[bool, bool],
     cell: tuple[float, float],
+    start_cell: tuple[float, float],
     steps: Sequence[tuple[float, float]],
     depth: float,
 ) -> dict[str, Sequence[Vector]]:
     """流れるノイズの、升目の番号と端数
 
     ``travel`` は流れた長さ、``cell`` は升目の大きさ（どちらも合成の画素） ``steps`` は重ねる
-    段ごとの（倍率, 足す数）、``depth`` は奥行きの層
+    段ごとの（倍率, 足す数）、``depth`` は奥行きの層 ``flows`` は横縦と奥行きが流れるクリップか、
+    ``start_cell`` は頭での升目の大きさ どこから別の乱数で引くかを決めるので、時刻で変えない
     """
     base: list[Vector] = []
     part: list[Vector] = []
-    flows = speed[0] != 0.0 or speed[1] != 0.0
-    # 頭から見えている升目は前からの式のままにする 上限が時刻で動くと、升目の値が入れ替わる
-    seen = max(
-        moment.width * moment.pixel_scale / cell[0], moment.height * moment.pixel_scale / cell[1]
-    )
+    seen = _SEEN * moment.pixel_scale / min(start_cell)
+    layer = math.floor(depth)
+    split = moment.time >= SPLIT_AFTER and any(flows)
+    split = split or abs(layer) >= EXACT_LIMIT
     for scale, shift in steps:
         places = [travel[axis] / cell[axis] * scale + shift for axis in (0, 1)]
         numbers = [math.floor(place) for place in places]
         base.append((*whole(numbers[0]), *whole(numbers[1])))
-        limit = _CELL_LIMIT[kind] + math.ceil(seen * scale) if flows else _NEVER
+        split = split or max(abs(place) for place in places) >= EXACT_LIMIT
+        limit = _CELL_LIMIT[kind] + math.ceil(seen * scale) if flows[0] else _NEVER
         part.append((places[0] - numbers[0], places[1] - numbers[1], limit, 0.0))
-    layer = math.floor(depth)
-    layer_limit = _LAYER_LIMIT[kind] if speed[2] != 0.0 else _NEVER
-    split = moment.time >= SPLIT_AFTER and any(speed)
+    layer_limit = _LAYER_LIMIT[kind] if flows[1] else _NEVER
     return {
         "cell_base": base,
         "cell_part": part,
