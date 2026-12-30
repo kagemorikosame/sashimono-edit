@@ -273,7 +273,7 @@ def test_only_the_repeated_component_is_rewritten() -> None:
     body = "return (a+b).xxx * 0.5.xx + c.a.xxxx + f (x)[0].rr + (g).x;"
     hlsl = f"float4 main(float4 pos : SV_Position) : SV_Target {{ {body} }}\n"
     assert (
-        "return _spread3((a+b)) * _spread2(0.5) + _spread4(c.a) + _spread2(f (x)[0]) + (g).x;"
+        "return _spread3((a+b)) * vec2(0.5) + _spread4(c.a) + _spread2(f (x)[0]) + (g).x;"
         in translate_pixel_shader(hlsl, "main").source
     )
 

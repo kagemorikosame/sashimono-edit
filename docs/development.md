@@ -2404,9 +2404,12 @@ macOS の OpenGL は 4.1 までなので、アプリが求める版も 4.1 に�
   波かっこの初期値
 - 手元の NVIDIA は 4.1 を求めると 4.1 のコンテキストを返し、`#version 410` で 4.20 以降の書き方の多くを断る
   描き手によっては黙って通すので、`tests/engine/test_gl_version.py` が書き方と GL の関数の名前も調べる
-- AviUtl2 の台本の HLSL は、4.30 でだけ通る書き方を 4.10 の形へ書き換え（`compat/aviutl/hlsl.py` の
-  `_plain_glsl`）、残りは拡張（`GL_ARB_shading_language_420pack`・`GL_ARB_arrays_of_arrays`）で通す 拡張の無い
-  macOS で通らないのは配列の配列だけで、通らなかった理由は互換性レポートに残る
+- AviUtl2 の台本の HLSL は、4.30 でだけ通る書き方を 4.10 の形へ書き換え（`compat/aviutl/glsl410.py`）、残りは
+  拡張（`GL_ARB_shading_language_420pack`・`GL_ARB_arrays_of_arrays`）で通す 書き換えは字句に分けて読む 文字の並びで
+  読むと、`c .xxxx` のように空白が入るだけで描けなくなる 読めない所は断らずに残す（拡張のある機械では通る）
+- 拡張の無い macOS で通らないのは、配列の配列・まとまっていないマクロ（`#define SUM a+b` の `SUM.xxx`）・スカラーの
+  1 成分の読み（`a.x`） 通らなかった理由は互換性レポートに残る 書き方を足すときは
+  `tests/engine/test_glsl410.py` に本文と、4.30 で描いた値を並べる
 - 機械の上限（CI の macOS で測った値）は、1 つのシェーダのテクスチャの口 16・uniform は float で 4096 個・
   テクスチャの一辺 16384
 
