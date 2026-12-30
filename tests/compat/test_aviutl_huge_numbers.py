@@ -16,7 +16,7 @@ import pytest
 from sashimono.compat.aviutl.aup2 import parse_aup2
 from sashimono.compat.aviutl.mapping import MappedObject, map_objects
 from sashimono.compat.aviutl.report import CompatibilityReport
-from sashimono.core.model import Project, ProjectSettings, Track, TrackKind
+from sashimono.core.model import GROUP_AS_ONE, Project, ProjectSettings, Track, TrackKind
 from sashimono.core.timebase import FrameRate
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
@@ -124,8 +124,11 @@ def _document(name: str, body: str) -> str:
     layers: tuple[tuple[str, ...], ...]
     if name in ("パーティクル出力",):
         layers = ((square, made),)
-    elif name in ("単色化", "ぼかし", "画像合成(オブジェクト)"):
+    elif name in ("単色化", "ぼかし"):
         layers = ((square, made, draw),)
+    elif name == "画像合成(オブジェクト)":
+        # 自分の置き方を持つ独立した物 図形のフィルタとして積むと、読まれずに落とされる
+        layers = ((made, draw), (square, draw))
     elif name == "グループ制御":
         layers = ((made,), (square, draw))
     elif name == "部分フィルタ":
@@ -147,6 +150,57 @@ def _read(text: str) -> tuple[list[MappedObject], CompatibilityReport]:
     items = map_objects(parse_aup2(text).root.as_exo(), RATE, report=report)
     assert items
     return items, report
+
+
+#: 写った先の中身の種類 と、クリップに積まれるエフェクトの種類
+MAPPED: dict[str, tuple[str, str | None]] = {
+    "雲": ("clouds", None),
+    "雪": ("snow", None),
+    "雨": ("rain", None),
+    "水面": ("water_surface", None),
+    "フレア": ("flare", None),
+    "レンズフレア": ("lens_flare", None),
+    "走査線": ("scanlines", None),
+    "周辺ボケ光量": ("filter", "vignette"),
+    "グループ制御": ("group_control", None),
+    "部分フィルタ": ("filter", "partial_filter"),
+    "画像合成(オブジェクト)": ("group_control", None),
+    "フレームバッファ": ("framebuffer", None),
+    "基本出力": ("framebuffer", None),
+    "パーティクル出力": ("shape", "particle_output"),
+    "単色化": ("shape", "fill"),
+    "ぼかし": ("shape", "blur"),
+}
+
+
+@pytest.mark.parametrize("name", ITEMS)
+def test_the_tried_item_is_really_read(name: str) -> None:
+    """狙った物が写らずに落とされていると、桁外れの数を試しても何も通らない"""
+    plain = ITEMS[name].replace(" ", "\n")
+    items, report = _read(_document(name, plain))
+    if name == "時間制御(オブジェクト)":
+        # 時刻を動かさない既定だけを受け取り、動かす物は写せない物として数える
+        assert not report.missing
+        _, moved = _read(_document(name, plain.replace("位置=0.000", "位置=50.000")))
+        assert any(name in line for line in moved.missing)
+        return
+    kind, effect = MAPPED[name]
+    found = [item.clip for item in items if item.clip.source and item.clip.source.kind == kind]
+    assert found
+    if effect is not None:
+        assert effect in [each.kind for each in found[0].effects]
+    if name == "画像合成(オブジェクト)":
+        assert found[0].source is not None
+        assert found[0].source.params[GROUP_AS_ONE] is True
+    assert not any(name in line for line in report.missing)
+    if name == "基本出力":
+        # 置き方は中身の種類に出ない 数が効いた事で見る
+        assert _placed(name, plain) != _placed(name, plain.replace("X=0", "X=30"))
+
+
+def _placed(name: str, body: str) -> list[object]:
+    items, _ = _read(_document(name, body))
+    return [effect.params for item in items for effect in item.clip.effects]
 
 
 def _draw(text: str, context: OffscreenGLContext) -> None:

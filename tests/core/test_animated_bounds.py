@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import random
+from typing import Any
 
 import pytest
 
@@ -265,6 +266,38 @@ def test_no_control_point_leaks_out() -> None:
                 assert all(low <= v <= high or math.isnan(v) for v in shown), (number, points)
     # どれも無限大の幅で返すなら囲むだけで役に立たず、粒を 1 つずつ見ることになる
     assert useful > 1000
+
+
+def test_only_the_keys_around_the_range_are_visited(monkeypatch: pytest.MonkeyPatch) -> None:
+    """粒の側は幅を半分ずつにして何度も聞く 毎回すべてのキーを回ると、キーの多い作品で 1 枚が
+    秒の単位になる 絞り過ぎて端のキーを落とすと、幅が実際の値を外す"""
+    chooser = random.Random(677)
+    shapes: list[dict[str, Any]] = [
+        {"interpolation": Interpolation.LINEAR},
+        {"interpolation": Interpolation.HOLD},
+        {"interpolation": Interpolation.EASE_IN, "curve": "back"},
+        {"interpolation": Interpolation.BEZIER, "control_points": (0.2, -1.0, 0.7, 2.0)},
+    ]
+    around = AnimatedValue._keys_around
+    asked = []
+    for _ in range(1500):
+        frames = sorted(chooser.sample(range(60), chooser.randint(1, 20)))
+        value = AnimatedValue(
+            keyframes=tuple(
+                Keyframe(f, chooser.uniform(-9.0, 9.0), **chooser.choice(shapes)) for f in frames
+            )
+        )
+        # 端がキーと重なる幅も、キーの外の幅も入る
+        start = chooser.choice((chooser.randint(-5, 65), chooser.choice(frames)))
+        end = start + chooser.choice((0, 1, chooser.randint(0, 40)))
+        between, drift = chooser.random() < 0.5, chooser.choice((0.0, 0.0, 0.5))
+        asked.append((value, start, end, between, drift))
+    narrow = [v.bounds(s, e, between=b, drift=d) for v, s, e, b, d in asked]
+    monkeypatch.setattr(AnimatedValue, "_keys_around", lambda self, start, end: self.keyframes)
+    assert narrow == [v.bounds(s, e, between=b, drift=d) for v, s, e, b, d in asked]
+    long = AnimatedValue(keyframes=tuple(Keyframe(f * 3, 1.0) for f in range(16000)))
+    assert len(around(long, 9000, 9001)) == 3
+    assert len(around(long, 9001, 9001)) == 2
 
 
 def test_a_key_beyond_the_floats_does_not_stop_the_sum() -> None:

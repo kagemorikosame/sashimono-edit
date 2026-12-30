@@ -1073,6 +1073,14 @@ def faded_light_probes() -> tuple[Probe, ...]:
     def add(name: str, *layers: list[list[str]]) -> None:
         found.append(Probe(f"fad_{name}", layers, STILL))
 
+    # 光を 2 枚重ねる 何も無い所の 2 枚目は不透明度で止まり、黒を先に敷いた時より暗い
+    black = [_with(square(1080, "000000"), 縦横比="0.00"), draw()]
+    for kind, name in (("flare", "フレア"), ("lens", "レンズフレア")):
+        still = {"点滅": "0.00"} | ({"光芒変化速度": "0.0"} if kind == "lens" else {})
+        light = [generator(name, **still), draw()]
+        add(f"twice_{kind}_bare", light, light)
+        add(f"twice_{kind}_black", black, light, light)
+
     none = {"点滅": "0.00", "光芒変化速度": "0.0", "光芒強さ": "0.00"}
     none |= {"虹輪強さ": "0.00", "光輪強さ": "0.00"}
     empty = {**none, "光芒拡大率": "0.0"}

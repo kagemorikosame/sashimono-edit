@@ -3481,9 +3481,40 @@ def _peak(value: AnimatedValue) -> float:
     return _range(value)[1]
 
 
+#: 絵が 幅 と 高さ の枠の中に収まる図形 ほかは画面の大きさや点・音で広がりが決まるか（背景・線・
+#: 集中線・移動軌跡・星空・音声波形）、割合の項目で枠の外へ伸びる（矢印・スーパーフォーミュラ）
+_BOXED_SHAPES = frozenset(
+    {
+        "rect",
+        "rounded",
+        "ellipse",
+        "triangle",
+        "pentagon",
+        "hexagon",
+        "star",
+        "inscribed_triangle",
+        "fan",
+    }
+)
+
+#: 図形を絵の中央からずらす項目
+_SHAPE_SHIFTS = ("pos_x", "pos_y")
+
+
 def _shape_reach(source: GeneratedSource | None) -> float | None:
-    """図形の絵の、中心から一番遠い所までの長さ（多めに見る） 図形でなければ ``None``"""
+    """図形の絵の、中心から一番遠い所までの長さ（多めに見る） 寸法から言えなければ ``None``
+
+    短く見ると、まだ画面に掛かる粒を出て行った物と数え、上限で切れた記録が漏れる
+    """
     if source is None or source.kind != "shape":
+        return None
+    if source.params.get("shape") not in _BOXED_SHAPES:
+        return None
+    still = AnimatedValue(0.0)
+    if source.params.get("line_align") != "inside" and source.params.get("line_width") != still:
+        # 輪郭の中央に引く線は、太さの分だけ枠の外へ出る
+        return None
+    if any(source.params.get(name, still) != still for name in _SHAPE_SHIFTS):
         return None
     sizes = [source.params.get(name) for name in ("width", "height")]
     if not all(isinstance(size, AnimatedValue) for size in sizes):

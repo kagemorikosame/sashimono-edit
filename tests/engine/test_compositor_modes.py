@@ -301,6 +301,35 @@ class TestOverUnit:
                     assert after - before == pytest.approx(alpha, abs=1.5), (base_alpha, encoded)
 
     @pytest.mark.parametrize("encoded", [False, True], ids=["linear", "srgb"])
+    def test_two_lights_add_up_as_measured(
+        self, gl_context: OffscreenGLContext, encoded: bool
+    ) -> None:
+        """AviUtl2 に同じ光を 2 枚重ねさせた明るさ（``fad_twice_*``） 何も無い所の 2 枚目は
+        重ねた後の不透明度で止まる 黒の上と同じに足すと、重なった光だけが明る過ぎる"""
+
+        def shown(alpha: int, under: float) -> float:
+            compositor.begin((0.0, 0.0, 0.0, under))
+            top = Texture.from_array(np.full((8, 8, 4), (*[255] * 3, alpha), dtype=np.uint8))
+            for _ in range(2):
+                compositor.draw(top, blend=BlendMode.ADD_LIGHT)
+            compositor.underlay((0.0, 0.0, 0.0, 1.0))
+            top.release()
+            return float(compositor.read()[4, 4, 0])
+
+        with gl_context:
+            compositor = Compositor(8, 8, encoded=encoded)
+            for alpha, bare, black in (
+                (20, 38.5, 40.7),
+                (40, 73.6, 80.5),
+                (80, 133.9, 160.0),
+                (128, 191.7, 255.0),
+                (200, 242.7, 255.0),
+            ):
+                assert shown(alpha, 0.0) == pytest.approx(bare, abs=1.5), alpha
+                assert shown(alpha, 1.0) == pytest.approx(black, abs=1.5), alpha
+            compositor.release()
+
+    @pytest.mark.parametrize("encoded", [False, True], ids=["linear", "srgb"])
     def test_light_does_not_darken_a_bright_backdrop(
         self, gl_context: OffscreenGLContext, encoded: bool
     ) -> None:

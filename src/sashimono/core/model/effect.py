@@ -138,7 +138,8 @@ class AnimatedValue:
 
         補間の行き過ぎ（back の曲線や、制御点が 0..1 の外のベジェ）でキーの外へ出た値も囲む
         区間の外のキーの値は入れない（クリップの外で動く値で、見えている所の幅を広げない）
-        手間はキーの数に比例し、フレームの数によらない フレームごとに :meth:`at` で読むと、
+        手間は幅に掛かるキーの数に比例し、フレームの数によらない
+        フレームごとに :meth:`at` で読むと、
         長いクリップに多くのキーがあるとき フレームの数 x キーの数 の手間になる
         曲線の山は式から出すので、点の間の山も取り逃さない 返す幅は整数のフレームの値より
         わずかに広いことがある（連続した曲線の幅で囲むため）
@@ -161,7 +162,7 @@ class AnimatedValue:
             found.append(last.value)
         if len(self.keyframes) == 1:
             found.append(first.value)
-        for left, right in itertools.pairwise(self.keyframes):
+        for left, right in itertools.pairwise(self._keys_around(start, end)):
             low_frame, high_frame = max(start, left.frame), min(end, right.frame)
             if low_frame > high_frame:
                 continue
@@ -196,12 +197,18 @@ class AnimatedValue:
             )
         return _enclosing(found)
 
-    def _drifting_bounds(self, start: float, end: float, drift: float) -> tuple[float, float]:
-        """``at(frame) + drift * frame`` の幅（:meth:`bounds` の ``drift``）
+    def _keys_around(self, start: float, end: float) -> tuple[Keyframe, ...]:
+        """``start`` から ``end`` までに掛かる区間の両端のキー 端がキーと重なる時は両隣の区間も入る
 
-        見るのは幅に掛かる区間だけ 粒の側は幅を半分ずつにして何度も呼ぶので、毎回すべての
-        キーを回ると、中間点の多い作品でキーの数だけ遅くなる
+        粒の側は幅を半分ずつにして何度も幅を聞くので、毎回すべてのキーを回ると、中間点の多い
+        作品でキーの数だけ遅くなる
         """
+        keys = self.keyframes
+        nearest = max(bisect.bisect_left(keys, start, key=_frame_of) - 1, 0)
+        return keys[nearest : bisect.bisect_right(keys, end, key=_frame_of) + 1]
+
+    def _drifting_bounds(self, start: float, end: float, drift: float) -> tuple[float, float]:
+        """``at(frame) + drift * frame`` の幅（:meth:`bounds` の ``drift``）"""
         keys = self.keyframes
         found: list[float] = []
         # キーの外は端のキーの値のまま
@@ -211,10 +218,7 @@ class AnimatedValue:
             found += [level + drift * start, level + drift * until]
         if keys and end >= keys[-1].frame:
             found += [keys[-1].value + drift * f for f in (max(start, keys[-1].frame), end)]
-        nearest = max(bisect.bisect_left(keys, start, key=_frame_of) - 1, 0)
-        beyond = min(bisect.bisect_right(keys, end, key=_frame_of), len(keys) - 1)
-        for index in range(nearest, beyond):
-            left, right = keys[index], keys[index + 1]
+        for left, right in itertools.pairwise(self._keys_around(start, end)):
             low, high = max(start, left.frame), min(end, right.frame)
             if low <= high:
                 found += _drifting_segment(left, right, low, high, drift)

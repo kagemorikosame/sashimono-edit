@@ -12,10 +12,12 @@ import time
 from collections.abc import Mapping
 from dataclasses import replace
 
+import numpy as np
 import pytest
+from PySide6.QtGui import QImage, QPainter
 
 from sashimono.compat.aviutl.exo import parse_exo
-from sashimono.compat.aviutl.mapping import _most_particles, map_object
+from sashimono.compat.aviutl.mapping import _most_particles, _shape_reach, map_object
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
@@ -33,7 +35,9 @@ from sashimono.effects import ParamInput, particle_output, registry
 from sashimono.effects.definition import QuadMoment
 from sashimono.effects.particle_output import PARTICLE_OUTPUT
 from sashimono.effects.scenery import VIGNETTE
-from sashimono.effects.sources import FILTER, GROUP
+from sashimono.effects.sources import FILTER, GROUP, SHAPE
+from sashimono.effects.spec import SelectSpec
+from sashimono.engine.sources import _draw_shape
 
 RATE = FrameRate(60)
 
@@ -473,6 +477,50 @@ class TestPlacements:
         body = f"パーティクル出力\n出力頻度={1e100:.0f}\n出力速度=0.0"
         _, report = _map("図形\nサイズ=40", body, frames="0,599")
         assert not any("同時に居る粒の数" in line for line in report.missing)
+
+    def test_a_background_is_not_measured_by_its_size(self) -> None:
+        """背景は サイズ を見ずに画面を塗る 寸法で見ると、まだ画面に居る粒を出て行った物と数える"""
+        body = "パーティクル出力\n出力頻度=1000.0\n出力速度=2000.0\n拡散角度=0\n出力方向=90"
+        for shape, noted in (("背景", True), ("四角形", False)):
+            _, report = _map(f"図形\n図形の種類={shape}\nサイズ=100", body, frames="0,599")
+            assert any("同時に居る粒の数" in line for line in report.missing) is noted, shape
+
+    def test_no_shape_is_drawn_beyond_its_reach(self) -> None:
+        """どれかの種類が枠の外へ描くと、その粒だけ上限で切れた記録が漏れる"""
+        kinds = next(spec for spec in SHAPE.parameters if spec.name == "shape")
+        assert isinstance(kinds, SelectSpec)
+        measured = set()
+        for kind, _ in kinds.choices:
+            for changes in (
+                {},
+                {"line_width": 40.0, "outline_only": True},
+                {"line_width": 40.0, "line_align": "center"},
+                {"pos_x": 200.0},
+                {"rotation": 33.0},
+                {"bar_length": 900.0, "bar_thickness": 900.0},
+                {"formula_m": 7.0, "formula_n": 0.3},
+            ):
+                source = SHAPE.create(shape=kind, width=120.0, height=80.0, **changes)
+                reach = _shape_reach(source)
+                if reach is None:
+                    continue
+                measured.add(kind)
+                image = QImage(1200, 1200, QImage.Format.Format_ARGB32_Premultiplied)
+                image.fill(0)
+                painter = QPainter(image)
+                values: dict[str, object] = {
+                    name: value.at(0) if isinstance(value, AnimatedValue) else value
+                    for name, value in source.params.items()
+                }
+                _draw_shape(painter, values, 1200, 1200)
+                painter.end()
+                alpha = np.frombuffer(image.constBits(), np.uint8).reshape(1200, 1200, 4)[..., 3]
+                ys, xs = np.nonzero(alpha)
+                assert len(xs)
+                assert np.hypot(xs - 599.5, ys - 599.5).max() <= reach, (kind, changes)
+        # 寸法で形の決まらない種類を測ると、画面いっぱいの絵を小さく見積もる
+        assert not measured & {"background", "polyline", "motion_trail", "starfield"}
+        assert {"rect", "ellipse", "triangle", "star"} <= measured
 
     @pytest.mark.parametrize("push", ["0.0", "0.000000000000000001", "0.001"])
     def test_a_tiny_acceleration_is_not_an_instant_exit(self, push: str) -> None:

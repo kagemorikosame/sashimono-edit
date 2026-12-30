@@ -210,6 +210,9 @@ uniform float each_scale;
 uniform float each_angle;
 uniform vec4 color;
 
+// 形ごとの、粒の濃さの上限 三角と星は細い分だけ真ん中も薄い
+// 三角がここに届くのは真ん中の狭い所だけ 星は真ん中まで縁のぼけが掛かり、どこも届かない（0.75）
+float flake_most() { return shape == 4 ? 0.82 : shape == 2 ? 0.95 : 1.0; }
 // 粒の濃さ 円の縁のぼけ（半径の 0.35 倍から 1 倍）と同じ幅で、ほかの形の縁もぼかす
 // AviUtl2 の四角は横と縦に別々にぼかした形、三角と星は細い分だけ真ん中も薄かった（xsn_shape）
 float flake(vec2 p, float r) {
@@ -221,7 +224,7 @@ float flake(vec2 p, float r) {
     }
     float soft = 0.325 * r;
     float body = 1.0 - smoothstep(-soft, soft, shape_edge(shape, p, 0.675 * r));
-    return body * (shape == 4 ? 0.82 : shape == 2 ? 0.95 : 1.0);
+    return body * flake_most();
 }
 
 void main() {
@@ -236,14 +239,17 @@ void main() {
     vec2 heading = vec2(sin(lean), -cos(lean));
     float alpha = 0.0;
     for (int layer = 0; layer < LAYERS; ++layer) {
-        // 粒は重なっても明るさの大きい方を取るので、一度 1 に届けば先を調べても変わらない
-        // 粒の多い・大きく揺れる設定ほど早く届き、調べる升目の多さを打ち消す
-        if (alpha >= 1.0) break;
         float z = (float(layer) + 0.5) / float(LAYERS);
         // 奥ほど小さく遅い 奥行き 15 で、手前の粒の面積に対する平均の面積が 1/16 ほど（gsn01）
         float scale = 1.0 / (1.0 + max(depth, 0.0) * z);
         // 半径はサイズ 15 で 10 画素 奥行き 0 の画面の平均の明るさ（gsn05 の 24.9）に合わせた
         float radius = size * 0.67 * scale * max(each_scale, 0.0) * 0.01;
+        // 粒は重なっても明るさの大きい方を取るので、この層の粒の一番濃い所に届いていれば先を
+        // 調べても変わらない（奥の層ほど粒は小さく薄い） 粒の多い・大きく揺れる設定ほど早く
+        // 届き、調べる升目の多さを打ち消す 1 で止めると、1 に届かない三角がいつも全部の層を回る
+        // 下の r と peak をここへ移して使い回すと、GPU の丸めが変わって絵が 1/255 ずれる
+        float thin = min(radius / 0.75, 1.0);
+        if (alpha >= thin * thin * flake_most()) break;
         // 速度 8 で手前の粒が 1 秒に 900 画素落ちた（60fps で 1 フレーム 15 画素 gsn05）
         vec2 travel = heading * speed * 112.5 * scale * u_time;
         float sway = sway_width * 10.0 * scale;

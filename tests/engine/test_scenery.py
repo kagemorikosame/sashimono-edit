@@ -1074,6 +1074,41 @@ def test_no_shape_reaches_beyond_its_bounds(
 
 class TestGrains:
     @pytest.mark.parametrize("shape", ["circle", "square", "triangle", "hexagon", "star"])
+    def test_the_search_stops_at_the_darkest_a_grain_can_be(
+        self, gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch, shape: str
+    ) -> None:
+        """三角は真ん中でも 1 に届かない 1 で止めると、いつも全部の層を調べて重くなる
+        早く止め過ぎると、後の層の粒が消える"""
+        known = registry.require(drawing_kind("snow"))
+        shader = known.fragment_shader
+        assert shader is not None
+        stop = "if (alpha >= thin * thin * flake_most()) break;"
+        end = "frag_color = vec4(color.rgb, alpha * color.a);"
+        assert stop in shader and end in shader
+        # 細かい粒（1 画素より小さい）も入れる 薄い分だけ止まる所が変わる
+        projects = [
+            _project(_clip(SNOW.create(count=20000.0, size=size, depth=depth, shape=shape)))
+            for size, depth in ((40.0, 0.0), (8.0, 15.0), (1.0, 0.0), (2.0, 5.0))
+        ]
+        drawn = [_render(project, gl_context, 30)[0] for project in projects]
+
+        def use(changed: str) -> None:
+            changed_definition = replace(known, fragment_shader=changed)
+            monkeypatch.setitem(registry._definitions, known.kind, changed_definition)
+
+        use(shader.replace(stop, ""))
+        for project, picture in zip(projects, drawn, strict=True):
+            assert np.array_equal(_render(project, gl_context, 30)[0], picture)
+        # 調べた層の数を明るさで出す 12 層の全部で白
+        counted = shader.replace(stop, f"{stop} visited += 1.0;").replace(
+            "float alpha = 0.0;", "float alpha = 0.0; float visited = 0.0;"
+        )
+        use(counted.replace(end, "frag_color = vec4(vec3(visited / float(LAYERS)), 1.0);"))
+        layers = _render(projects[0], gl_context, 30)[0][..., 0].mean() / 255.0
+        # 三角が上限に届くのは真ん中の狭い所だけ 星は真ん中まで縁のぼけが掛かり、どこも届かない
+        assert layers <= {"triangle": 0.9, "star": 1.0}.get(shape, 0.5)
+
+    @pytest.mark.parametrize("shape", ["circle", "square", "triangle", "hexagon", "star"])
     def test_no_tip_is_cut_at_the_border_of_a_square(
         self, gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch, shape: str
     ) -> None:

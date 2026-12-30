@@ -168,6 +168,21 @@ class TestTable:
         born = _table(0, tumble=True), _table(0, tumble=True, spin=360.0)
         assert born[0] == pytest.approx(born[1])
 
+    def test_each_particle_tumbles_at_its_own_speed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """乱数の速さを掛け忘れると、全部の粒が一番速い速さでそろって裏返る"""
+        given = {4: 0.5, 5: 0.0, 6: 0.0}
+        speeds = np.array([0.25, 1.0, 0.5])
+
+        def fixed(index: np.ndarray, salt: int, seed: int) -> np.ndarray:
+            return speeds[index] if salt == 7 else np.full(len(index), given.get(salt, 0.5))
+
+        monkeypatch.setattr(particle_output, "_random", fixed)
+        # 横の軸の周りに、2 秒前と 1 秒前と今生まれた粒が 1 秒 90 度までの速さで回る
+        table = _table(120, rate=1.0, tumble=True, spin=90.0)
+        turned = np.degrees(np.arctan2(np.abs(table[:, 10]), table[:, 9]))
+        # 新しい粒から 今（0 度）・1 秒 x 90 度・2 秒 x 22.5 度
+        assert turned == pytest.approx([0.0, 90.0, 45.0], abs=1e-3)
+
     def test_far_away_particles_are_not_drawn(self) -> None:
         """寿命の無い粒は画面の外へ出ても残る 描く数から外さないと、上限が見えない粒で埋まる"""
         table = _table(599, speed=2000.0)
