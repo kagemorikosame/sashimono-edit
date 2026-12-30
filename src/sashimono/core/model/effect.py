@@ -536,7 +536,10 @@ def _drifting_segment(
         x = _bezier_axis(t, x1, x2)
         if low <= x <= high:
             values.append(origin + change * _bezier_axis(t, y1, y2) + passed * x)
-    slack = _RANGE_SLACK * (abs(change) + abs(passed))
+    # 真っすぐなベジェは、t の誤差（1e-7）がそのまま値の誤差になる 広く取ると、寿命が時刻と
+    # 逆に減る長い作品で、消えた直後の数フレームが決まらず、全部の粒を 1 つずつ調べる
+    straight = x1 == y1 and x2 == y2
+    slack = (_RANGE_SLACK * 0.15 if straight else _RANGE_SLACK) * (abs(change) + abs(passed))
     return min(values) - slack, max(values) + slack
 
 

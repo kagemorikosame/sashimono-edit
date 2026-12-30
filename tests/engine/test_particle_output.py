@@ -283,21 +283,15 @@ class TestTable:
                     # 残る粒は 65536 個までなら 1 つずつ見る 2 分の作品でも放つ粒は 23 万個ある
                     assert asked[0] < 100_000, (life, frame)
 
-    def test_a_curve_without_bounds_stops_somewhere(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """x が戻るベジェは寿命の幅を式で絞れない 打ち切らないと、長い作品の全部の粒を調べる"""
-        monkeypatch.setattr(particle_output, "_MAX_EXAMINED", 4096)
-        seen: list[int] = []
-        original = particle_output._Births.at_birth
-
-        def counting(self: particle_output._Births, name: str, **given: Any) -> np.ndarray:
-            seen.append(len(self.index) if name == "lifetime" else 0)
-            return original(self, name, **given)
-
-        monkeypatch.setattr(particle_output._Births, "at_birth", counting)
-        wild = Keyframe(0, 599.0, Interpolation.BEZIER, (-0.5, 0.3, 0.6, 0.7))
-        life = AnimatedValue(keyframes=(wild, Keyframe(35_940, 0.5)))
-        _table(35_999, _moment(35_999, duration=36_000), rate=2000.0, lifetime=life)
-        assert 0 < sum(seen) <= 4096 + particle_output._BLOCK
+    def test_a_curve_without_bounds_keeps_its_old_particles(self) -> None:
+        """x が戻るベジェは寿命の幅を式で絞れない 調べる数で打ち切ると、消えた粒を見ただけで
+        止まり、その先でまだ残る粒が 1 つも描かれない"""
+        length = 240 * 60
+        wild = Keyframe(0, 239.9, Interpolation.BEZIER, (-0.1, 1 / 3, 2 / 3, 2 / 3))
+        life = AnimatedValue(keyframes=(wild, Keyframe(length - 60, 0.9)))
+        moment = _moment(length - 1, duration=length)
+        table = _table(length - 1, moment, rate=2000.0, lifetime=life, stop_before=1.0)
+        assert len(table) == 4096
 
     def test_the_living_are_the_same_as_by_counting_all(self) -> None:
         """幅で飛ばす所を間違えると、寿命の残る粒が消えるか、消えた粒が残る"""
@@ -330,7 +324,9 @@ class TestTable:
             for frame in frames:
                 shape = chooser.choice(shapes)
                 if chooser.random() < 0.3:
-                    points = tuple(chooser.uniform(*reach) for reach in ((0, 1), (-1, 2)) * 2)
+                    # 半分は x が 0..1 の外へ出て、幅を式で絞れない
+                    across = chooser.choice(((0, 1), (-1, 2)))
+                    points = tuple(chooser.uniform(*reach) for reach in (across, (-1, 2)) * 2)
                     shape = {"interpolation": Interpolation.BEZIER, "control_points": points}
                 together = max(ending - frame / 60.0, 0.05)
                 mixed = chooser.choice((0.0, -1.0, 0.05, 0.3, 2.0, 8.0, 1e10))

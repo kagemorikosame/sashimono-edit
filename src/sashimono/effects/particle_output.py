@@ -59,11 +59,6 @@ _SOUND = 1e9
 #: 生まれた時の値ではなく、1 枚に 1 つの値で使う項目
 _SHARED = frozenset({"rate", "stop_before", "seed"})
 
-#: 1 枚で 1 つずつ寿命を見る粒の上限 ふつうは寿命の跳ぶ所や尽きる境目の数千で済む 式で幅を
-#: 囲めない曲線（ベジェの制御点の x が 0..1 の外）では、とうに消えた粒を先頭まで調べることに
-#: なり、手間が作品の長さに比例する 越えたらそれより古い粒は描かない
-_MAX_EXAMINED = 1 << 18
-
 #: 生まれた時の値を覚える 1 区間の粒の数 大きいほど、飛んだ先で要らない粒まで引く
 _BLOCK = 1024
 
@@ -293,15 +288,17 @@ class _Births:
         なる 生まれた時刻と寿命の幅を別々に出して足すと、寿命が時刻と逆に減って全部が同時に
         消える粒で、いつまでも決まらない 先に新しい粒の番号で切ると、寿命の短い粒が後から
         続く時に、まだ残る古い粒が消える
+        式で幅を絞れない曲線（ベジェの制御点の x が 0..1 の外）だけは、決まらない区間の粒を
+        すべて見る 見る数で打ち切ると、その先でまだ残る粒が黙って消える
         """
         life = self._params["lifetime"]
         assert isinstance(life, AnimatedValue)
         found: list[np.ndarray] = []
-        room, unseen = _MAX_ALIVE, _MAX_EXAMINED
+        room = _MAX_ALIVE
         # 下で 1 粒ずつ見る時の端数の幅（1e-6）と時刻の丸めより広く取る
         margin = 1e-5 + self._now * 1e-14
         waiting = [(0, newest)] if newest >= 0 else []
-        while waiting and room > 0 and unseen > 0:
+        while waiting and room > 0:
             low, high = waiting.pop()
             first, last = (_born_frame(n, self._fps, self._per_second) for n in (low, high))
             shortest, longest = drawn_range("lifetime", life, first, last)
@@ -320,7 +317,6 @@ class _Births:
                 waiting += [(low, middle), (middle + 1, high)]
                 continue
             self._place(np.arange(high, low - 1, -1, dtype=np.int64))
-            unseen -= len(self.index)
             lives = self.at_birth("lifetime")
             kept = self.index[(lives <= 0.0) | (self.age <= lives + 1e-6)][:room]
             room -= len(kept)
