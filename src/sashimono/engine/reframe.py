@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import pairwise
@@ -41,8 +41,8 @@ from sashimono.core.model import (
     Timeline,
     Track,
     TrackKind,
-    group_as_one,
-    group_reaches,
+    moved_by,
+    picture_stages,
 )
 from sashimono.core.reframe import (
     CENTER,
@@ -979,9 +979,59 @@ def _moved(value: ParamValue | None, still: float) -> bool:
     return _static(value, still) != still
 
 
+def _moves_background(
+    order: Sequence[Track],
+    active: Sequence[Track],
+    group: Clip,
+    backgrounds: set[ClipId],
+) -> bool:
+    """``group`` の配置が、描く時に背景のどれかを動かすか
+
+    対象から外した背景は直には動かないが、まとめた 1 枚の絵に入っていれば絵ごと動く 段は描く側と
+    同じ物（:func:`picture_stages`）でたどる 掛かる物が替わるのはどれかのクリップの頭か
+    終わりだけなので、重なる時間の頭と、その間の頭と終わりで見る
+    無効やミュートの物は後で戻せるので、グループ制御と背景は有効と見て、描く物の並びと全部の
+    並びの両方で数える
+    """
+
+    def enabled(track: Track) -> Track:
+        return replace(
+            track,
+            clips=tuple(
+                replace(clip, enabled=True)
+                if not clip.enabled and (clip.id == group.id or clip.id in backgrounds)
+                else clip
+                for clip in track.clips
+            ),
+        )
+
+    order = [enabled(track) for track in order]
+    kept = {track.id for track in active}
+    drawn = [[track for track in order if track.id in kept], order]
+    start, end = group.timeline_start, group.timeline_end
+    marks = sorted(
+        {start}
+        | {
+            mark
+            for track in order
+            for clip in track.clips
+            # 終わりも見る 途中で外のグループを止めていた物が終わると、そこから掛かり始める
+            for mark in (clip.timeline_start, clip.timeline_end)
+            if start < mark < end
+        }
+    )
+    for mark in marks:
+        for track in order:
+            clip = track.clip_at(mark)
+            if clip is None or clip.id not in backgrounds:
+                continue
+            if any(group.id in moved_by(picture_stages(order, t, track.id, mark)) for t in drawn):
+                return True
+    return False
+
+
 def _group_commands(
     timeline: Timeline,
-    track: Track,
     group: Clip,
     backgrounds: set[ClipId],
     window: CropWindow,
@@ -1006,16 +1056,7 @@ def _group_commands(
     if not any(_moved(params.get(name), still) for name, still in _GROUP_MOVES.items()):
         return []
     pictures = timeline.picture_tracks()
-    reached = [
-        clip
-        for other in pictures
-        if group_reaches(pictures, track.id, group, other.id)
-        for clip in other.clips
-        if clip.overlaps(group.timeline_start, group.timeline_end)
-        # 対象から外した背景は動かないので断らない 1 枚の絵にまとめる物には外しても入る
-        and (clip.group_target or group_as_one(group))
-    ]
-    if any(clip.id in backgrounds for clip in reached):
+    if _moves_background(pictures, timeline.active_picture_tracks(), group, backgrounds):
         raise ReframeError(
             f"グループ制御 {group.id} が背景の動画や画像を位置や回転で動かしています 縦の枠は"
             "背景のクリップの位置で合わせるので、グループの動きと重ねると枠がずれます"
@@ -1143,7 +1184,7 @@ def plan_reframe(
             for clip in track.clips:
                 if not clip.is_group:
                     continue
-                commands = _group_commands(timeline, track, clip, background_ids, window)
+                commands = _group_commands(timeline, clip, background_ids, window)
                 if not commands:
                     continue
                 if track.locked:

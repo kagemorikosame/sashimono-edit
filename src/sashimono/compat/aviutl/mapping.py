@@ -32,6 +32,7 @@ from sashimono.compat.aviutl.group_reach import (
     SOUND_GROUP,
     SoundControl,
     before_levels,
+    nested_composites,
     omitted_reach,
     still_in_composites,
     widened_groups,
@@ -1518,7 +1519,7 @@ def map_objects(
 
     if exo.generation < 2:
         return [item for obj in exo.objects if (item := one(obj)) is not None]
-    objects = widened_groups(exo.objects, log, hidden)
+    objects = nested_composites(widened_groups(exo.objects, log, hidden), log, hidden)
     composed = still_in_composites(objects, log, hidden)
     mapped: list[MappedObject] = []
     controls: list[SoundControl] = []

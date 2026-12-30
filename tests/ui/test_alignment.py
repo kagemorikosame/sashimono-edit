@@ -11,7 +11,15 @@ from dataclasses import replace
 import pytest
 from PySide6.QtWidgets import QApplication, QToolButton
 
-from sashimono.core.model import Project
+from sashimono.core.commands.fixed import with_fixed_items
+from sashimono.core.model import (
+    GROUP_AS_ONE,
+    GROUP_KIND,
+    GROUP_LAYERS,
+    Clip,
+    GeneratedSource,
+    Project,
+)
 from sashimono.ui.main_window import MainWindow
 from sashimono.ui.preview_handles import ALIGNMENTS
 from tests.ui.test_preview_handles import (
@@ -25,6 +33,8 @@ from tests.ui.test_preview_handles import (
     make_widget,
 )
 from tests.ui.test_preview_snap import _placed_at
+from tests.ui.test_region_handles import _placed as _moved
+from tests.ui.test_region_handles import _region, _with
 
 __all__ = ["make_widget"]
 
@@ -131,3 +141,39 @@ class TestTheInspector:
             assert window._inspector.findChild(QToolButton, "align_center") is None
         finally:
             window.close()
+
+
+def _carrying(as_one: bool, **values: float) -> Clip:
+    source = GeneratedSource(kind=GROUP_KIND, params={GROUP_LAYERS: 0, GROUP_AS_ONE: as_one})
+    clip = with_fixed_items(Clip(timeline_start=0, duration=60, source=source), picture=True)
+    return _moved(clip, **values)
+
+
+@pytest.mark.parametrize("target", [True, False])
+def test_a_clip_in_one_picture_lands_on_the_middle(make_widget: MakeWidget, target: bool) -> None:
+    # まとめた絵が 60 右へ動いて半分になる 枠が動く前の所のままだと、中央へ揃えても X が 0 のまま
+    # で、画面の絵は右へ 60 ずれて残る
+    clip = replace(_clip(_media()), group_target=target)
+    project, _ = _project(_carrying(True, pos_x=60.0, scale=50.0), clip)
+    widget = make_widget(project, clip.id)
+    outline = widget.outline_of(clip)
+    assert outline is not None
+    assert outline.corners[0] == pytest.approx((180.0, 67.5))
+    assert outline.corners[2] == pytest.approx((260.0, 112.5))
+    seen = _Recorder(widget)
+    assert widget.align_selected("center")
+    moved = _apply(project, seen.committed[0][0])
+    assert _value(moved, clip.id, "pos_x") == pytest.approx(-120.0, abs=0.05)
+
+
+@pytest.mark.parametrize("as_one", [True, False])
+def test_the_region_frame_moves_with_the_picture(make_widget: MakeWidget, as_one: bool) -> None:
+    # 範囲の枠だけ動く前の所に出ると、掴んで動かした範囲と、画面のぼかしの場所が合わない
+    clip = _with(_clip(_media()), region := _region())
+    project, _ = _project(_carrying(as_one, pos_x=60.0, scale=50.0), clip)
+    widget = make_widget(project, clip.id)
+    assert widget.region_effect == region.id
+    found = widget._region()
+    assert found is not None
+    assert found[3].corners[0] == pytest.approx((220.0, 80.0))
+    assert found[3].corners[2] == pytest.approx((240.0, 90.0))

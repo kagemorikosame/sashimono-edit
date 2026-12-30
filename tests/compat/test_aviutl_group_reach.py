@@ -36,7 +36,10 @@ from sashimono.core.model import (
     MediaItem,
     Project,
     ProjectSettings,
+    Track,
     TrackKind,
+    moved_by,
+    picture_stages,
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
@@ -1038,6 +1041,101 @@ class TestPictureGroup:
         )
         assert items[-1].clip.group_target is not held
         assert not missing
+
+    @staticmethod
+    def _moving(*blocks: tuple[str, ...], off: tuple[int, ...] = ()) -> tuple[list[int], list[str]]:
+        """最後の物を動かすグループ（まとめた絵を介す物も）の順番と、記録"""
+        document = parse_aup2(_text(*((n, FULL, block) for n, block in enumerate(blocks)), off=off))
+        items, missing = _items(document)
+        tracks = [Track(TrackKind.MIXED, str(n), (item.clip,)) for n, item in enumerate(items)]
+        moving = moved_by(picture_stages(tracks, tracks, tracks[-1].id, 0))
+        return [n for n, item in enumerate(items) if item.clip.id in moving], missing
+
+    @pytest.mark.parametrize(
+        ("reach", "near", "off", "moving"),
+        [
+            # gxu01・gxu02・gxu03 合成の外の図形には、合成が届くグループの奥からの動きも届く
+            (1, 0, (), [1, 2]),
+            (2, 0, (), [1, 2]),
+            (3, 0, (), [0]),
+            # gxu07 奥のグループが手前のグループにだけ届く
+            (2, 1, (), [1, 2]),
+            # gxu08・gxu09 元のファイルで外した物はそのまま残す
+            (2, 0, (2,), [2]),
+            (2, 0, (1,), [1, 2]),
+        ],
+    )
+    def test_a_group_half_inside_a_composite_passes_the_motion_on(
+        self, reach: int, near: int, off: tuple[int, ...], moving: list[int]
+    ) -> None:
+        """合成の中のグループ自身まで対象から外すと、合成の外の図形が奥のグループの動きを失う"""
+        found, missing = self._moving(
+            (f"画像合成(オブジェクト)\n対象レイヤー数={reach}",),
+            (_picture_group(near),),
+            (_picture_group(0),),
+            (SHAPE,),
+            off=off,
+        )
+        assert found == moving
+        assert not missing
+
+    @pytest.mark.parametrize(
+        ("reaches", "wanted"),
+        [
+            # gxu15・gxu24 手前のすべてを集める合成も、内の合成の届く先で終わる
+            ((0, 1), (2, 1)),
+            ((0, 1, 1), (3, 2, 1)),
+            # gxu18・gxu25 内の合成までしか届かなくても、内の合成の集める物は入る
+            ((1, 0), (0, 0)),
+            ((1, 1), (2, 1)),
+            # 届かない合成どうしは変えない
+            ((1, None, 1), (1, 1)),
+        ],
+    )
+    def test_nested_composites_end_together(
+        self, reaches: tuple[int | None, ...], wanted: tuple[int, ...]
+    ) -> None:
+        """そろえないと、内の合成だけが絵を失って中の物が素のまま出るか、外の物まで集める"""
+        blocks = [
+            (SHAPE,) if reach is None else (f"画像合成(オブジェクト)\n対象レイヤー数={reach}",)
+            for reach in reaches
+        ]
+        document = parse_aup2(
+            _text(*((n, FULL, block) for n, block in enumerate([*blocks, (SHAPE,), (SHAPE,)])))
+        )
+        items, missing = _items(document)
+        found = [
+            item.clip.source.params[GROUP_LAYERS]
+            for item in items
+            if item.clip.is_group and item.clip.source
+        ]
+        assert tuple(found) == wanted
+        assert not missing
+
+    def test_a_nested_composite_for_a_moment_is_counted(self) -> None:
+        # そろえると内の合成の無い間の絵まで変わる そのまま残して、違う理由を記録に出す
+        items, missing = _items(
+            parse_aup2(
+                _text(
+                    (0, FULL, ("画像合成(オブジェクト)\n対象レイヤー数=0",)),
+                    (1, (0, 9), ("画像合成(オブジェクト)\n対象レイヤー数=1",)),
+                    (2, FULL, (SHAPE,)),
+                )
+            )
+        )
+        assert items[0].clip.source is not None
+        assert items[0].clip.source.params[GROUP_LAYERS] == 0
+        assert missing == ["入れ子の画像合成(オブジェクト)（内の合成が時間の一部だけ）"]
+
+    @pytest.mark.parametrize(("reach", "counted"), [(0, True), (1, True), (None, False)])
+    def test_a_camera_inside_a_composite_is_counted(self, reach: int | None, counted: bool) -> None:
+        """AviUtl2 は中のカメラで外の物だけを撮った（gxu20・gxu27） 黙って読むと、向きの違う
+        絵になった理由が分からない 合成の届かないカメラまで数えると、直せない物として出る"""
+        blend = "画像合成(オブジェクト)\n対象レイヤー数="
+        blocks = [("カメラ制御",), (SHAPE,)]
+        blocks = [(f"{blend}{reach}",), *blocks] if reach is not None else [*blocks, (f"{blend}0",)]
+        _, missing = self._moving(*blocks)
+        assert any("中のカメラ制御" in line for line in missing) is counted
 
     def test_a_composite_for_a_moment_is_counted(self) -> None:
         # 黙って外すと、合成の無い間も止まる 外さずに残す分は、違う理由を記録に出す

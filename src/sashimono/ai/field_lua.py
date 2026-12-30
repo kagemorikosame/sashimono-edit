@@ -61,7 +61,8 @@ from sashimono.core.model import (
     Timeline,
     Track,
     TrackId,
-    controlling_groups,
+    applied_groups,
+    composite_members,
     group_as_one,
     group_reaches,
 )
@@ -277,11 +278,7 @@ class _Walk:
 
     def _groups(self, track: Track, frame: int, drawn: set[TrackId]) -> list[tuple[Track, Clip]]:
         """描く側と同じく、1 本ずつに掛けるグループ制御だけ（まとめる物は自分で描く）"""
-        return [
-            (group_track, group)
-            for group_track, group in controlling_groups(self._order, track.id, frame, drawn=drawn)
-            if not group_as_one(group)
-        ]
+        return applied_groups(self._order, track.id, frame, drawn)
 
     def frame(
         self,
@@ -300,6 +297,7 @@ class _Walk:
             if (clip := track.clip_at(frame)) is not None and self._project.draws_clip(track, clip)
         ]
         drawn = {track.id for track in tracks}
+        composites = composite_members(self._order, tracks, visible)
         bundled: set[TrackId] = set()
         painted: set[ClipId] = set()
         for track, clip in visible:
@@ -309,11 +307,7 @@ class _Walk:
                 if group_as_one(clip):
                     # 1 枚にまとめるグループ制御は、受け持つトラックを 1 段深く描いてから
                     # 自分の列を掛ける 描く側は深さの上限で中も自分の列も描かずに返す
-                    targets = [
-                        other
-                        for other in tracks
-                        if group_reaches(self._order, track.id, clip, other.id)
-                    ]
+                    targets = list(composites[track.id])
                     bundled.update(other.id for other in targets)
                     limit = MAX_SCENE_DEPTH - extra - 1
                     if targets and limit >= 0:
@@ -722,7 +716,11 @@ class _Shapes:
         return tuple(segments), self._controllers(place)
 
     def _controllers(self, place: tuple[SceneId | None, ClipId]) -> frozenset[tuple[ClipId, bool]]:
-        """片のどれかに掛かるグループ制御（割った元の ID と、1 枚にまとめるか）"""
+        """片のどれかに掛かり得るグループ制御（割った元の ID と、1 枚にまとめるか）
+
+        対象から外した物（``group_target``）も届くだけで数える 1 枚の絵に入っていれば、直に
+        掛からないグループ制御もまとめた絵ごと掛かる 多めに数えて困るのは断る側だけ
+        """
         key = place[0]
         order = self._orders.get(key)
         found: set[tuple[ClipId, bool]] = set()
@@ -733,7 +731,6 @@ class _Shapes:
             for group_track, group in self._groups[key]:
                 if (
                     group is not clip
-                    and (clip.group_target or group_as_one(group))
                     and group.overlaps(clip.timeline_start, clip.timeline_end)
                     and group_reaches(order, group_track.id, group, track.id)
                 ):

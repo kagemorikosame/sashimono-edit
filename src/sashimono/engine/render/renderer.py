@@ -47,10 +47,10 @@ from sashimono.core.model import (
     Timeline,
     Track,
     TrackId,
+    applied_groups,
     camera_reaches,
-    controlling_groups,
+    composite_members,
     group_as_one,
-    group_reaches,
 )
 from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.core.relink import moved_media
@@ -1397,6 +1397,8 @@ class FrameRenderer:
         # どちらにも撮られず正面のまま出る 本数を数える並びはトラックのまま
         # （:attr:`_picture_order`）
         cameras = {track.id for _, track, clip in visible if clip.is_camera}
+        entries = [(track, clip) for _, track, clip in visible]
+        composites = composite_members(self._picture_order, tracks, entries)
         partners = self._cut_partners(visible)
         #: 1 枚の絵にまとめて描いたトラック 外の重ねでは描かない
         bundled: set[TrackId] = set()
@@ -1444,11 +1446,7 @@ class FrameRenderer:
                 # 描くときに当てる 1 枚にまとめる物は、ここで受け持つトラックを 1 枚に描いて
                 # から掛ける 下の形も残さない（上のクリップの切り抜きの相手にならない）
                 if group_as_one(clip):
-                    targets = [
-                        other
-                        for other in tracks
-                        if group_reaches(self._picture_order, track.id, clip, other.id)
-                    ]
+                    targets = list(composites[track.id])
                     groups = self._applied_groups(track.id, frame, drawn_tracks)
                     bundled.update(other.id for other in targets)
                     self._draw_group(track, clip, targets, groups, frame, rate, depth)
@@ -1511,13 +1509,7 @@ class FrameRenderer:
         いつもの重ねもカメラ制御の板もここを通る 片方だけで絞ると、ミュートしたグループ制御が
         カメラの中でだけ効く
         """
-        return [
-            (group_track, group)
-            for group_track, group in controlling_groups(
-                self._picture_order, track_id, frame, drawn=drawn
-            )
-            if not group_as_one(group)
-        ]
+        return applied_groups(self._picture_order, track_id, frame, drawn)
 
     def _draw_trail(
         self,
@@ -2594,15 +2586,9 @@ class FrameRenderer:
         描かれなくなる すぐ下が下の絵へ掛ける物（フィルタ・場面切り替え）・グループ制御・
         1 枚にまとめるグループの受け持つ物なら、いつもの重ねと同じく相手は無い
         """
-        order = self._picture_order
-        bundled: set[TrackId] = set()
-        for _, track, clip in visible:
-            if clip.is_group and group_as_one(clip):
-                bundled.update(
-                    other.id
-                    for _, other, _ in visible
-                    if group_reaches(order, track.id, clip, other.id)
-                )
+        entries = [(track, clip) for _, track, clip in visible]
+        composites = composite_members(self._picture_order, [t for t, _ in entries], entries)
+        bundled = {other.id for inside in composites.values() for other in inside}
         partners: dict[int, tuple[Track, Clip]] = {}
         for position, (_, _, clip) in enumerate(visible):
             if not clip.clip_to_below:
@@ -2644,17 +2630,9 @@ class FrameRenderer:
         ``partners`` は切り抜く物の相手（:meth:`_cut_partners`）
         """
         order = self._picture_order
-        members: dict[TrackId, tuple[Track, ...]] = {}
-        held: set[TrackId] = set()
-        for _, track, clip in visible:
-            if clip.is_group and group_as_one(clip) and track.id not in held:
-                inside = tuple(
-                    other
-                    for _, other, _ in visible
-                    if group_reaches(order, track.id, clip, other.id)
-                )
-                members[track.id] = inside
-                held.update(other.id for other in inside)
+        entries = [(track, clip) for _, track, clip in visible]
+        members = composite_members(order, [t for t, _ in entries], entries)
+        held = {other.id for inside in members.values() for other in inside}
         shots: list[_Shot] = []
         for position, (_, other, clip) in enumerate(visible):
             if (

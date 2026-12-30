@@ -29,9 +29,9 @@ from sashimono.core.model import (
     Track,
     TrackId,
     camera_reaches,
-    controlling_groups,
-    group_as_one,
     group_reaches,
+    moved_by,
+    picture_stages,
 )
 from sashimono.ui.theme import Colors, Metrics
 from sashimono.ui.timeline.layout import TimelineLayout
@@ -91,8 +91,8 @@ def group_reach(
                 QRect(low, target.top, high - low, target.height)
                 for target in targets
                 for low, high in (
-                    _moved_parts(layout, order, clip, target.track, (left, right))
-                    if excluded and clip.is_group and not group_as_one(clip)
+                    _moved_parts(layout, order, clip, target.track, (left, right), (start, end))
+                    if excluded and clip.is_group
                     else ((left, right),)
                 )
             )
@@ -116,17 +116,25 @@ def _moved_parts(
     group: Clip,
     track: Track,
     span: tuple[int, int],
+    visible: tuple[int, int],
 ) -> list[tuple[int, int]]:
     """``span``（画面の横の範囲）のうち、対象から外した物の幅を除いた所
 
     外した物の上まで色を敷くと、動かない物が受け持ちに見える 内のグループ制御を外した時は、その
-    受け持つ物も除く（:func:`controlling_groups`） 受け持ちはクリップの頭の時刻で決める
+    受け持つ物も除く まとめた 1 枚の絵を介して動く物は残す（描く側と同じ段でたどる
+    :func:`picture_stages`） 受け持ちはクリップの頭の時刻で決める
+    見るのは ``visible``（画面に出ているフレーム）に掛かる物だけ 再生ヘッドが動くたびに
+    呼ばれるので、グループ制御の全部の時間を見ると、長い作品で描き直しが止まる
     """
     left, right = span
     parts: list[tuple[int, int]] = []
-    for clip in clips_in_range(track, group.timeline_start, group.timeline_end):
+    first, last = max(group.timeline_start, visible[0]), min(group.timeline_end, visible[1])
+    for clip in clips_in_range(track, first, last):
+        if not clip.overlaps(group.timeline_start, group.timeline_end):
+            # 端で接するだけの物
+            continue
         at = max(clip.timeline_start, group.timeline_start)
-        if any(moving.id == group.id for _, moving in controlling_groups(order, track.id, at)):
+        if not clip.enabled or group.id in moved_by(picture_stages(order, order, track.id, at)):
             continue
         low = max(int(layout.frame_to_x(clip.timeline_start)), left)
         high = min(int(layout.frame_to_x(clip.timeline_end)), right)

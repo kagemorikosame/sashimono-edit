@@ -52,6 +52,7 @@ __all__ = [
     "SOUND_GROUP",
     "SoundControl",
     "before_levels",
+    "nested_composites",
     "omitted_reach",
     "still_in_composites",
     "widened_groups",
@@ -61,6 +62,8 @@ __all__ = [
 GROUP_CONTROL = "グループ制御"
 #: 手前のレイヤーを 1 枚に重ねてから置く
 COMPOSITE = "画像合成(オブジェクト)"
+#: 手前の物を 3D に置いて撮る
+CAMERA_CONTROL = "カメラ制御"
 SOUND_GROUP = "グループ制御(音声)"
 AUDIO_BUFFER = "オーディオバッファ"
 #: 受け持つレイヤーの数の項目 0 は手前のすべて
@@ -180,6 +183,63 @@ def widened_groups(
     return tuple(result)
 
 
+def nested_composites(
+    objects: Sequence[ExoObject],
+    log: CompatibilityReport,
+    hidden: frozenset[int] = frozenset(),
+) -> tuple[ExoObject, ...]:
+    """入れ子の 画像合成(オブジェクト) の対象レイヤー数を、内の合成の届く先にそろえた並び
+
+    AviUtl2 では、外の合成が内の合成に届けば、集めるのは内の合成が集める物まで 外の対象レイヤー数が
+    足りなくても内の分は入り（``gxu18``・``gxu25``）、手前のすべてでも内の合成より先は入らなかった
+    （``gxu15``・``gxu22``・``gxu24`` 合成した絵の外にそのまま描かれた）
+    内の合成が外の時間の一部にしか無いときは、そろえると残りの時間が変わるので、そのまま数える
+    """
+    result = list(objects)
+    by_layer: dict[int, list[int]] = {}
+    for index, obj in enumerate(result):
+        if (
+            obj.content is not None
+            and obj.content.name == COMPOSITE
+            and obj.layer not in hidden
+            and _reach_of(obj) is not None
+        ):
+            by_layer.setdefault(obj.layer, []).append(index)
+    if len(by_layer) < 2:
+        return tuple(objects)
+    layers = sorted(by_layer)
+    for places in by_layer.values():
+        places.sort(key=lambda at: result[at].start)
+    known = {at: _reach_of(result[at]) or 0 for places in by_layer.values() for at in places}
+    uneven = False
+    # 手前から決める 内の合成の届く先が先に決まっていれば、外はすぐ内の 1 つを見れば足りる
+    for number in range(len(layers) - 2, -1, -1):
+        for index in by_layer[layers[number]]:
+            outer = result[index]
+            for layer in layers[number + 1 :]:
+                distance = layer - outer.layer
+                if not _reaches(known[index], distance):
+                    break
+                # 同じレイヤーの物は重ならないので、終わりも始まりと同じ順に並ぶ
+                near = by_layer[layer]
+                at = bisect_left(near, outer.start, key=lambda place: result[place].end)
+                if at == len(near) or result[near[at]].start > outer.end:
+                    continue
+                inner = result[near[at]]
+                wanted = 0 if known[near[at]] == 0 else distance + known[near[at]]
+                if inner.start > outer.start or inner.end < outer.end:
+                    uneven = uneven or wanted != known[index]
+                elif wanted != known[index]:
+                    known[index] = wanted
+                    head = outer.entries[0]
+                    entry = replace(head, params={**head.params, REACH_KEY: str(wanted)})
+                    result[index] = replace(outer, entries=(entry, *outer.entries[1:]))
+                break
+    if uneven:
+        log.note_missing("入れ子の画像合成(オブジェクト)（内の合成が時間の一部だけ）")
+    return tuple(result)
+
+
 def still_in_composites(
     objects: Sequence[ExoObject],
     log: CompatibilityReport,
@@ -205,12 +265,16 @@ def still_in_composites(
         ]
 
     composites, groups = controls(COMPOSITE), controls(GROUP_CONTROL)
-    if not composites or not groups:
+    if not composites:
         return frozenset()
     found: set[tuple[int, int]] = set()
     uneven = False
     for obj in objects:
         if obj.content is None or not obj.group_target or obj.layer in hidden:
+            continue
+        if obj.content.name == GROUP_CONTROL:
+            # 中のグループ制御そのものは外さない 画像合成の外の物へ届く時は、奥のグループの動きも
+            # このグループを伝って届く（``gxu02``・``gxu10`` 外すとそこで止まる）
             continue
         for composite, reach in composites:
             if not _reaches(reach, obj.layer - composite.layer) or not _overlap(composite, obj):
@@ -228,6 +292,18 @@ def still_in_composites(
                 found.add((max(1, obj.layer), obj.start))
             else:
                 uneven = True
+    # こちらの 1 枚の絵の中のカメラは、中の物を撮り、外の物は撮らない AviUtl2 は逆だった
+    # （``gxu20``・``gxu26``・``gxu27``・``gxu30``） 印では写せないので数える
+    if any(
+        obj.content is not None
+        and obj.content.name == CAMERA_CONTROL
+        and obj.layer not in hidden
+        and _reaches(reach, obj.layer - composite.layer)
+        and _overlap(composite, obj)
+        for composite, reach in composites
+        for obj in objects
+    ):
+        log.note_missing("画像合成(オブジェクト)の中のカメラ制御（中の物を撮り、外の物は撮らない）")
     if uneven:
         log.note_missing(
             "画像合成(オブジェクト)の中のグループ制御（合成が時間の一部だけ 中の動きを止めない）"

@@ -27,6 +27,7 @@ import io
 import itertools
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -1366,6 +1367,60 @@ def dimming_probes(folder: Path) -> tuple[Probe, ...]:
     return tuple(found)
 
 
+def crossing_probes(
+    placed: list[list[str]],
+    blend: Callable[..., list[str]],
+    group: Callable[..., list[str]],
+    white: list[list[str]],
+    red: list[list[str]],
+    off: list[str],
+    camera: list[str],
+) -> tuple[tuple[str, tuple[list[Any], ...]], ...]:
+    """画像合成の受け持つ範囲の端がグループ制御をまたぐ並びと、合成とグループとカメラの入れ子"""
+
+    def reach(layers: int) -> list[list[str]]:
+        return [blend(対象レイヤー数=str(layers)), *placed[1:]]
+
+    right, up = group(X="100.00"), group(Y="100.00")
+    near = group(X="100.00", 対象レイヤー数="1")
+    green = [square(100, "00ff00"), draw(y=-200.0)]
+    return (
+        ("gxu01_blend1_a_b", (reach(1), [right], [up], white)),
+        ("gxu02_blend2_a_b", (reach(2), [right], [up], white)),
+        ("gxu03_blend3_a_b", (reach(3), [right], [up], white)),
+        ("gxu04_blend1_b_a", (reach(1), [up], [right], white)),
+        ("gxu05_blend2_b_a", (reach(2), [up], [right], white)),
+        ("gxu06_blend3_b_a", (reach(3), [up], [right], white)),
+        # 外のグループが内のグループにしか届かない時 範囲の外の物へ外の動きが伝わるか
+        ("gxu07_blend2_near_b", (reach(2), [near], [up], white)),
+        ("gxu08_blend2_a_off_b", (reach(2), [right], [off, up], white)),
+        ("gxu09_blend2_off_a_b", (reach(2), [off, right], [up], white)),
+        # 範囲の中と外に 1 つずつ
+        ("gxu10_blend3_two", (reach(3), [right], [up], white, red)),
+        ("gxu11_a_blend1_b", ([right], reach(1), [up], white)),
+        ("gxu12_a_blend1", ([right], reach(1), white, red)),
+        ("gxu13_a_off_blend", ([right], [off, *reach(0)], white, red)),
+        ("gxu14_blend_blend", (reach(0), [right], reach(0), white)),
+        ("gxu15_blend_blend1", (reach(0), reach(1), white, red)),
+        ("gxu16_blend_off_blend", (reach(0), [right], [off, *reach(0)], white)),
+        ("gxu17_blend1_blend", (reach(1), [right], reach(0), white)),
+        ("gxu18_blend2_blend", (reach(2), [right], reach(0), white)),
+        ("gxu19_camera_blend", ([camera], reach(0), [up], white)),
+        ("gxu20_blend_camera", (reach(0), [camera], [up], white)),
+        ("gxu21_group_camera", ([right], [camera], [up], white)),
+        # 入れ子の合成 外の合成の届く先は、内の合成の届く先で決まるか
+        ("gxu22_blend_off_blend1", (reach(0), [off, *reach(1)], white, red)),
+        ("gxu23_blend_red_blend1", (reach(0), red, reach(1), white, green)),
+        ("gxu24_blend_three", (reach(0), reach(1), reach(1), white, red)),
+        ("gxu25_blend1_blend1", (reach(1), reach(1), white, red)),
+        ("gxu26_blend2_camera", (reach(2), [camera], [up], white)),
+        ("gxu27_blend1_camera", (reach(1), [camera], white)),
+        ("gxu28_near_blend", ([near], reach(0), white, red)),
+        ("gxu29_near_blend1", ([near], reach(1), white, red)),
+        ("gxu30_blend_camera_only", (reach(0), [camera], white, red)),
+    )
+
+
 def excluded_probes(folder: Path) -> tuple[Probe, ...]:
     """グループの対象から外した物の描かれ方と、部分フィルタの ぼかし の落ち方（#595 の残り）
 
@@ -1438,6 +1493,7 @@ def excluded_probes(folder: Path) -> tuple[Probe, ...]:
             ),
         ),
         ("gxt18_camera_inner_off", ([camera], [off, group(Y="100.00")], white)),
+        *crossing_probes(placed, blend, group, white, red, off, camera),
     ):
         found.append(Probe(name, layers, STILL))
 

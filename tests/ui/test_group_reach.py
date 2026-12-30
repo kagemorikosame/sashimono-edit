@@ -6,22 +6,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 
 import pytest
 from PySide6.QtWidgets import QApplication
 
 from sashimono.core.model import (
+    GROUP_AS_ONE,
     GROUP_KIND,
     GROUP_LAYERS,
     Clip,
     GeneratedSource,
     LayerMode,
+    PictureStage,
     Project,
     ProjectSettings,
     Track,
+    TrackId,
     TrackKind,
+    picture_stages,
 )
 from sashimono.effects.sources import TEXT
 from sashimono.engine.cache import MediaAnalyzer
@@ -220,3 +224,53 @@ def test_an_inner_group_off_target_cuts_the_outer_reach(views: list[TimelineView
     outer, inner = sorted(_reach(view), key=lambda reach: reach.bracket_top)
     assert [area.top() for area in outer.areas] == [_band(view, "レイヤー 4")[0]]
     assert [area.top() for area in inner.areas] == [_band(view, "レイヤー 3")[0]]
+
+
+@pytest.mark.parametrize(("as_one", "left"), [(False, 0), (True, 1)])
+def test_one_picture_carries_what_is_off_target(
+    views: list[TimelineView], as_one: bool, left: int
+) -> None:
+    # まとめた絵に入った物は、外してあっても絵ごと動く 色を抜くと動かない物に見える
+    composite = _group(1)
+    assert composite.source is not None
+    composite = replace(composite, source=composite.source.with_param(GROUP_AS_ONE, as_one))
+    view = _view(
+        views,
+        Track(TrackKind.MIXED, "レイヤー 1", (_group(0),)),
+        Track(TrackKind.MIXED, "レイヤー 2", (composite,)),
+        Track(TrackKind.MIXED, "レイヤー 3", (replace(_text(), group_target=False),)),
+    )
+    outer, inner = sorted(_reach(view), key=lambda reach: reach.bracket_top)
+    band = _band(view, "レイヤー 3")[0]
+    assert [area.top() for area in outer.areas].count(band) == left
+    assert len(inner.areas) == left
+
+
+def test_only_what_is_on_the_screen_is_asked(
+    views: list[TimelineView], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 再生ヘッドが動くたびに呼ばれる グループの全部の時間を見ると、4000 本で 1 回に 1 秒を超えた
+    clips = tuple(
+        Clip(timeline_start=n * 10, duration=10, source=TEXT.create(), group_target=n > 0)
+        for n in range(500)
+    )
+    group = replace(_group(0), timeline_start=0, duration=5000)
+    view = _view(
+        views,
+        Track(TrackKind.MIXED, "レイヤー 1", (group,)),
+        Track(TrackKind.MIXED, "レイヤー 2", clips),
+    )
+    asked: list[int] = []
+
+    def counted(
+        order: Sequence[Track], tracks: Sequence[Track], track_id: TrackId, frame: int
+    ) -> tuple[PictureStage, ...]:
+        asked.append(frame)
+        return picture_stages(order, tracks, track_id, frame)
+
+    monkeypatch.setattr("sashimono.ui.timeline.group_reach.picture_stages", counted)
+    (reach,) = _reach(view)
+    # 900 画素に 1 フレーム 4 画素 見えるのは 225 フレームまで
+    assert len(asked) <= 24
+    x = view.view_layout.frame_to_x
+    assert [area.left() for area in reach.areas] == [int(x(10))]

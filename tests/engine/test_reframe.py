@@ -18,6 +18,7 @@ from sashimono.core.commands import AddScene, Command, Document
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND, with_fixed_items
 from sashimono.core.emphasis import fixed_transform
 from sashimono.core.model import (
+    GROUP_AS_ONE,
     GROUP_KIND,
     GROUP_LAYERS,
     AnimatedValue,
@@ -420,6 +421,40 @@ class TestTheGroups:
         # 背景を受け持つグループの位置をそのまま残すと、縦の枠が背景からずれて黒い帯が出る
         group = _group(pos_x=200.0)
         project = _project(video_media, (group,), (_video(video_media),))
+        with pytest.raises(ReframeError, match="グループ制御"):
+            plan_reframe(project, REQUEST, {})
+
+    @pytest.mark.parametrize("target", [True, False])
+    def test_a_background_in_one_picture_moves_with_it(
+        self, video_media: MediaItem, target: bool
+    ) -> None:
+        # 対象から外した背景でも、まとめた絵に入っていれば、奥のグループが絵ごと動かす 直に掛かる
+        # 物だけを見て通すと、縦の枠が背景からずれて黒い帯が出る（#679 の審査）
+        # まとめた絵も外してあれば何も動かないので、断ると作り替えられるはずの作品が止まる
+        outer = _group(pos_x=200.0)
+        composite = _group()
+        assert outer.source is not None and composite.source is not None
+        outer = replace(outer, source=outer.source.with_param(GROUP_LAYERS, 0))
+        composite = replace(
+            composite,
+            source=composite.source.with_param(GROUP_AS_ONE, True),
+            group_target=target,
+        )
+        background = replace(_video(video_media), group_target=False)
+        project = _project(video_media, (outer,), (composite,), (background,))
+        if target:
+            with pytest.raises(ReframeError, match="グループ制御"):
+                plan_reframe(project, REQUEST, {})
+        else:
+            assert plan_reframe(project, REQUEST, {}).commands
+
+    def test_a_background_reached_only_later_is_refused(self, video_media: MediaItem) -> None:
+        # 内の外したグループが終わった所から外のグループが掛かる 頭の時刻だけで決めると通る
+        outer = _group(pos_x=200.0)
+        assert outer.source is not None
+        outer = replace(outer, source=outer.source.with_param(GROUP_LAYERS, 0))
+        inner = replace(_group(), duration=100, group_target=False)
+        project = _project(video_media, (outer,), (inner,), (_video(video_media),))
         with pytest.raises(ReframeError, match="グループ制御"):
             plan_reframe(project, REQUEST, {})
 
