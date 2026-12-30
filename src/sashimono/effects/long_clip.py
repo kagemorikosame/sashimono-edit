@@ -44,6 +44,14 @@ Vector = tuple[float, float, float, float]
 FAR_RANDOM = """
 // CPU が 16 ビットずつに分けて渡した 32 ビットの整数（long_clip.py の whole）
 int whole_number(vec2 parts) { return int(parts.x) * 65536 + int(parts.y); }
+// column は long_clip.py の column 使う番号を 1 つだけ返す
+// 番号の小さいうちは near_number（単精度の割り算） 移る手前からは CPU の番号
+int tick_number(vec4 column, float near_number) {
+    return column.w > 0.5 ? whole_number(column.xy) : int(near_number);
+}
+// どちらの乱数で引くかは、使う番号そのものだけで決める CPU の旗で決めると、割り算の丸めで番号が
+// 1 つ違ったフレームだけ、番号と違う側の乱数を引いて跳ぶ
+bool tick_far(vec4 column, int number) { return number < 0 || number >= int(column.z); }
 uint far_mix(uint v) {
     v ^= v >> 16; v *= 0x85ebca6bu;
     v ^= v >> 13; v *= 0xc2b2ae35u;
@@ -83,8 +91,12 @@ def turn(time: float, period: float) -> float:
 
 
 def column(number: int, limit: int) -> Vector:
-    """``number`` 回目の乱数の元 3 つ目が 0 なら前からの式のまま引く"""
-    return (*whole(number), 1.0 if number >= limit else 0.0, 0.0)
+    """``number`` 回目の乱数の元 番号（2 つ）と、別の乱数で引く最初の番号、CPU の番号を使うか
+
+    シェーダの割り算は番号を 1 つ違えうるので、その分だけ手前から CPU の番号を使う そこから
+    先のシェーダの番号は、どの GPU でも同じになる
+    """
+    return (*whole(number), float(limit), 1.0 if number >= limit - 2 else 0.0)
 
 
 #: 何回目かの乱数が、前からの式で 256 個に 60 種類ほどを保てる所まで

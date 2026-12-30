@@ -99,15 +99,16 @@ float hidden_amount() {
 _STEP = (
     TICKS
     + """
-float random_tick() {
-    return interval > 0.0 ? floor(u_time / interval) : floor(u_frame + 0.5);
+int random_tick() {
+    float near_number = interval > 0.0 ? floor(u_time / interval) : floor(u_frame + 0.5);
+    return tick_number(random_column, near_number);
 }
-float column_random(vec4 column, float tick, float salt) {
-    if (column.z > 0.5) return far_hash(ivec3(whole_number(column.xy), seed, 0), salt);
-    return hash(vec2(tick * 0.731 + float(seed) * 13.1, salt));
+float column_random(int number, float salt) {
+    if (tick_far(random_column, number)) return far_hash(ivec3(number, seed, 0), salt);
+    return hash(vec2(float(number) * 0.731 + float(seed) * 13.1, salt));
 }
-float random_signed(float tick, float salt) {
-    return column_random(random_column, tick, salt) * 2.0 - 1.0;
+float random_signed(int number, float salt) {
+    return column_random(number, salt) * 2.0 - 1.0;
 }
 """
 )
@@ -164,8 +165,7 @@ def _shake_clock(
         shown = [column(now, TICK_LIMIT)]
     return {
         "random_column": shown,
-        "random_next": [column(now + 1, TICK_LIMIT)],
-        "random_place": [(place, float(now % 2), 0.0, 0.0)],
+        "random_place": [(place, 0.0, 0.0, 0.0)],
     }
 
 
@@ -183,8 +183,13 @@ uniform float angle;
 uniform bool random_strength;
 uniform float period;
 uniform int manner;
-uniform vec4 random_next;    // 1 つ先の番号
-uniform vec4 random_place;   // 番号の間のどこか（0〜1）と、番号が奇数か
+uniform vec4 random_place;   // 番号の間のどこか（0〜1） 番号と一組で使う
+
+// 番号の間のどこか 番号が CPU の物なら CPU の、シェーダで割った物ならシェーダの端数を取る
+// 別々に取ると、丸めで番号が 1 つ違ったフレームだけ、隣の区間の端数と組んで跳ぶ
+float place_after(float near_place) {
+    return random_column.w > 0.5 ? random_place.x : near_place;
+}
 
 // AviUtl2 の 振動 周期（フレーム）ごとに向きを裏返し、半周期の正弦で行って戻る
 // ランダムに強さを変える は半周期ごと・軸ごとに振れ幅を 0〜1 倍で選び直す 周期 1 は正弦が
@@ -193,15 +198,16 @@ uniform vec4 random_place;   // 番号の間のどこか（0〜1）と、番号�
 // （#604 ``tools/aviutl_motion_effect_probes.py`` の m6sh）
 vec3 shake_offset() {
     float n = max(floor(period + 0.5), 1.0);
-    float k = floor(u_frame / n + 1e-4);
-    float side = random_place.y < 0.5 ? 1.0 : -1.0;
+    int k = tick_number(random_column, floor(u_frame / n + 1e-4));
+    float side = (k & 1) == 0 ? 1.0 : -1.0;
     vec3 amount = vec3(1.0);
     if (random_strength) {
-        amount = vec3(column_random(random_column, k, 11.0),
-                      column_random(random_column, k, 12.0),
-                      column_random(random_column, k, 13.0));
+        amount = vec3(column_random(k, 11.0),
+                      column_random(k, 12.0),
+                      column_random(k, 13.0));
     }
-    float swing = n < 1.5 ? (random_strength ? 1.0 : 0.0) : sin(PI * random_place.x);
+    float swing = n < 1.5 ? (random_strength ? 1.0 : 0.0)
+                          : sin(PI * place_after((u_frame - float(k) * n) / n));
     vec3 v = side * swing * amount;
     return vec3(v.x * range_x, -v.y * range_y, v.z * range_z);
 }
@@ -213,17 +219,19 @@ vec3 shake_offset() {
 // 角度は整数の度にならなかった（間隔 3・角度 30 で 21.14 や 22.71 間隔 0 は同じ測り方で
 // 0.01 度以内に整数） 位置だけを結んだ後に画素へ丸め、角度は結んだ値のまま使う
 // （#645 のレビュー ``tools/aviutl_motion_effect_probes.py`` の m6tr02 m6tr05 m6tr06）
-float tremble_pick(float k, float salt, float reach) {
-    float r = column_random(random_column, k, salt);
+float tremble_pick(int k, float salt, float reach) {
+    float r = column_random(k, salt);
     return floor(r * (2.0 * floor(reach + 0.5) + 1.0)) - floor(reach + 0.5);
 }
 float tremble_value(float salt, float reach) {
-    if (period < 0.5) return tremble_pick(floor(u_frame + 0.5), salt, reach);
-    float k = floor(u_frame / period);
+    if (period < 0.5) {
+        return tremble_pick(tick_number(random_column, floor(u_frame + 0.5)), salt, reach);
+    }
+    int k = tick_number(random_column, floor(u_frame / period));
     // 位置は画素へ丸めるので、端数の出し方を変えると、頭の絵でも丸めの向きが変わる所が出る
-    float w = random_column.z > 0.5 ? random_place.x : u_frame / period - k;
-    float a = (column_random(random_column, k, salt) * 2.0 - 1.0) * reach;
-    float b = (column_random(random_next, k + 1.0, salt) * 2.0 - 1.0) * reach;
+    float w = place_after(u_frame / period - float(k));
+    float a = (column_random(k, salt) * 2.0 - 1.0) * reach;
+    float b = (column_random(k + 1, salt) * 2.0 - 1.0) * reach;
     return mix(a, b, 0.5 - 0.5 * cos(PI * w));
 }
 // 位置のずれは画面の画素で整数にしてから合成の画素へ縮める 振幅（px）は画質を落とした
@@ -252,7 +260,7 @@ void main() {
         frag_color = sample_pixel(object_center() + mat2(c, s, -s, c) * p);
         return;
     }
-    float tick = random_tick();
+    int tick = random_tick();
     vec2 offset = vec2(random_signed(tick, 1.0) * range_x, random_signed(tick, 2.0) * range_y);
     float scale = depth_scale(random_signed(tick, 3.0) * range_z);
     vec2 centre = object_center() + offset;
@@ -356,7 +364,7 @@ uniform int seed;
     + _STEP
     + """
 void main() {
-    float tick = random_tick();
+    int tick = random_tick();
     vec3 angles = vec3(0.0, 0.0, random_signed(tick, 7.0) * angle_z);
     if (three_d) {
         angles.x = random_signed(tick, 5.0) * angle_x;
@@ -780,8 +788,9 @@ _SCATTER = (
     TICKS
     + """
 float scatter_random(float salt) {
-    if (random_column.z > 0.5) return far_hash(whole_number(random_column.xy), salt);
-    return hash(vec2(floor(u_frame + 0.5) * 0.731 + 17.3, salt));
+    int number = tick_number(random_column, floor(u_frame + 0.5));
+    if (tick_far(random_column, number)) return far_hash(number, salt);
+    return hash(vec2(float(number) * 0.731 + 17.3, salt));
 }
 vec4 scatter_pixel(vec2 pixel) {
     vec2 size = object_size();

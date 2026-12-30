@@ -10,7 +10,7 @@ from __future__ import annotations
 import itertools
 import math
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from fractions import Fraction
 from functools import partial
@@ -35,7 +35,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
-from sashimono.effects.definition import ClockMoment
+from sashimono.effects.definition import ClockMoment, EffectDefinition
 from sashimono.effects.long_clip import EXACT_LIMIT, FAR_RANDOM, SPLIT_AFTER, TICK_LIMIT, whole
 from sashimono.effects.spec import SelectSpec, TrackSpec
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
@@ -84,6 +84,7 @@ def _render(
     *,
     duration: int = 11 * HOUR,
     divisor: int = 1,
+    keyed: Mapping[str, AnimatedValue] | None = None,
 ) -> list[np.ndarray]:
     """斜めのグラデーションの板に掛けた絵 一色の板では、ずれても変わらない所が多い"""
     box: dict[str, ParamValue] = {
@@ -92,12 +93,14 @@ def _render(
         "width": AnimatedValue(160.0),
         "height": AnimatedValue(90.0),
     }
+    effect = _effect(kind, values)
+    effect = replace(effect, params={**effect.params, **(keyed or {})})
     paint = _effect("brush_fill", {"pattern": "linear", "angle": 30.0, "size": 180.0})
     clip = Clip(
         timeline_start=0,
         duration=duration,
         source=GeneratedSource(kind="shape", params=box),
-        effects=(paint, _effect(kind, values)),
+        effects=(paint, effect),
     )
     project = Project.create(SETTINGS)
     track = Track(TrackKind.VIDEO, "V1", (clip,))
@@ -151,9 +154,14 @@ def _switch(happened: Callable[[int], bool], until: int = 11 * HOUR) -> int:
     return high
 
 
+def _is_far(column: Sequence[float]) -> bool:
+    """別の乱数で引く番号か（シェーダの ``tick_far`` と同じ）"""
+    return _number(column) >= column[2]
+
+
 def _picked_far(kind: str, values: Values, column: str, frame: int) -> bool:
     """別の乱数で引くか"""
-    return _clock(kind, frame, values)[column][0][2] > 0.5
+    return _is_far(_clock(kind, frame, values)[column][0])
 
 
 def _moves(pictures: list[np.ndarray]) -> list[float]:
@@ -236,9 +244,9 @@ def test_the_smooth_tremble_joins_where_the_random_changes(gl_context: Offscreen
     period = 20
     values: Values = {"range_x": 40.0, "manner": "aviutl_tremble", "period": float(period)}
     # 先の点だけが先に移り、1 つ後の間隔で両方が移る
-    ahead = _switch(lambda frame: _clock("random_move", frame, values)["random_next"][0][2] > 0.5)
-    both = _switch(lambda frame: _clock("random_move", frame, values)["random_column"][0][2] > 0.5)
-    assert both == ahead + period
+    both = _switch(partial(_picked_far, "random_move", values, "random_column"))
+    ahead = both - period
+    assert both == TICK_LIMIT * period
     # 1 フレームのずれは、幅 80 を 20 フレームで行く余弦の一番速い所で 6.3 画素
     columns = np.arange(WIDTH)
     for start in (ahead, both, 10 * HOUR):
@@ -251,6 +259,159 @@ def test_the_smooth_tremble_joins_where_the_random_changes(gl_context: Offscreen
         places = np.array([(line * columns).sum() / line.sum() for line in shown])
         assert np.abs(np.diff(places)).max() < 7.5, start
         assert np.ptp(places) > 1.0, start
+
+
+@pytest.fixture
+def nudge(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str, int], None]]:
+    """シェーダの、番号を出す割り算の答えを ``ulp`` だけずらす
+
+    GLSL は割り算の丸めを決めていない 手元の GPU がたまたま正しく丸めると、別の GPU で番号が
+    1 つ違って跳ぶ不具合を見逃す（PR #677 の CodeRabbit）
+    """
+    kept: dict[str, EffectDefinition] = {}
+
+    def apply(kind: str, ulp: int) -> None:
+        definition = kept.setdefault(kind, registry.require(kind))
+        shader = definition.fragment_shader
+        assert shader is not None
+        changed = shader
+        for quotient in (
+            "u_time / interval",
+            "u_frame / period",
+            "u_frame / n",
+            "u_time * max(rate, 0.0)",
+            "now * per_second",
+        ):
+            changed = changed.replace(quotient, f"nudged({quotient})")
+        assert changed != shader
+        nudged = (
+            "#version 430 core\nfloat nudged(float x) {\n"
+            f"    return x > 0.0 ? intBitsToFloat(floatBitsToInt(x) + ({ulp})) : x;\n}}\n"
+        )
+        changed = changed.replace("#version 430 core\n", nudged, 1)
+        assert "float nudged" in changed
+        registry.register(replace(definition, fragment_shader=changed), replace=True)
+
+    yield apply
+    for definition in kept.values():
+        registry.register(definition, replace=True)
+
+
+def _places(pictures: list[np.ndarray]) -> np.ndarray:
+    """絵の横の真ん中"""
+    columns = np.arange(WIDTH)
+    shown = [(picture.sum(axis=2) > 0.0).sum(axis=0) for picture in pictures]
+    return np.array([(line * columns).sum() / line.sum() for line in shown])
+
+
+@pytest.mark.parametrize(
+    ("keys", "frames"),
+    [
+        # 周期 20 から 21 へ動かすと、171640 フレームで割り算の答えが 8192 のすぐ手前に来る
+        (((0, 20.0), (180266, 21.0)), range(171625, 171655)),
+        (((0, 20.0),), range(20 * TICK_LIMIT - 45, 20 * TICK_LIMIT + 45)),
+        (((0, 7.3),), range(round(7.3 * TICK_LIMIT) - 30, round(7.3 * TICK_LIMIT) + 30)),
+    ],
+)
+def test_the_tremble_joins_however_the_gpu_rounds(
+    gl_context: OffscreenGLContext,
+    nudge: Callable[[str, int], None],
+    keys: tuple[tuple[int, float], ...],
+    frames: range,
+) -> None:
+    """番号と、どちらの乱数で引くかと、番号の間のどこかを別々に決めると、割り算の丸めで番号が
+    1 つ違った 1 枚だけ、別の乱数の値へ跳ぶ
+    """
+    period = AnimatedValue(keys[0][1], tuple(Keyframe(*key) for key in keys))
+    values: Values = {"range_x": 40.0, "manner": "aviutl_tremble"}
+    runs = []
+    for ulp in (-1, 0, 1):
+        nudge("random_move", ulp)
+        runs.append(
+            _places(_render("random_move", values, gl_context, frames, keyed={"period": period}))
+        )
+    # 1 フレームのずれは、幅 80 を余弦の一番速い所で行く長さまで（画素への丸めが 1 画素）
+    fastest = 80.0 * math.pi / 2.0 / min(value for _, value in keys) + 1.0
+    for places in runs:
+        assert np.abs(np.diff(places)).max() <= fastest
+        assert np.abs(places - runs[1]).max() <= 1.0
+        assert np.ptp(places) > 5.0
+
+
+@pytest.mark.parametrize("ulp", [-1, 0, 1])
+@pytest.mark.parametrize(
+    ("kind", "values", "name", "limit"),
+    [
+        ("random_move", {"range_x": 40.0, "range_y": 30.0}, "interval", TICK_LIMIT),
+        ("random_zoom", {"zoom": 200.0}, "interval", TICK_LIMIT),
+        ("random_rotate", {"angle_z": 60.0}, "interval", TICK_LIMIT),
+        ("stripe_glitch", {}, "rate", 1024),
+    ],
+)
+def test_the_picked_random_belongs_to_the_number_however_the_gpu_rounds(
+    gl_context: OffscreenGLContext,
+    nudge: Callable[[str, int], None],
+    ulp: int,
+    kind: str,
+    values: Values,
+    name: str,
+    limit: int,
+) -> None:
+    """割り算の丸めで番号が 1 つ違っても、描くのはその番号の絵 番号と違う側の乱数で引くと、
+    どの番号の物でもない絵が 1 枚だけ混ざる
+    """
+
+    def drawn(around: float, frames: range) -> list[np.ndarray]:
+        # 真ん中のフレームで、答えがちょうど ``around`` になる間隔（回数）
+        middle = 3 * limit / FPS
+        given = middle / around if name == "interval" else around / middle
+        return _render(kind, {**values, name: given}, gl_context, frames)
+
+    numbers = drawn(float(limit), range(3 * limit - 8, 3 * limit + 9, 3))
+    for off in (0.0, 0.4 / limit, 0.2 * limit / 2.0**23, -0.2 * limit / 2.0**23):
+        nudge(kind, ulp)
+        frames = range(3 * limit - 4, 3 * limit + 5)
+        for frame, picture in zip(frames, drawn(limit - off, frames), strict=True):
+            nearest = min(float(np.abs(picture - known).mean()) for known in numbers)
+            assert nearest < 0.02, (off, frame)
+
+
+@pytest.mark.parametrize("ulp", [-1, 1])
+@pytest.mark.parametrize(
+    ("kind", "values", "around"),
+    [
+        (
+            "random_move",
+            {"range_x": 40.0, "manner": "aviutl", "period": 3.0},
+            (300, 3 * TICK_LIMIT),
+        ),
+        (
+            "particles",
+            {"rate": 60.0, "size": 10.0, "speed": 60.0, "spread": 360.0},
+            (300, round(SPLIT_AFTER) * FPS, 65536),
+        ),
+    ],
+)
+def test_the_rounding_of_the_gpu_does_not_show(
+    gl_context: OffscreenGLContext,
+    nudge: Callable[[str, int], None],
+    ulp: int,
+    kind: str,
+    values: Values,
+    around: tuple[int, ...],
+) -> None:
+    """番号と一緒に使う向き・年齢・位相を別の側から取ると、丸めの違う GPU でだけ絵が変わる"""
+    for middle in around:
+        frames = range(middle - 8, middle + 8)
+        nudge(kind, 0)
+        plain = _render(kind, values, gl_context, frames)
+        nudge(kind, ulp)
+        moved = _render(kind, values, gl_context, frames)
+        usual = np.mean(_moves(plain))
+        for frame, a, b in zip(frames, plain, moved, strict=True):
+            # ちょうど生まれる時の粒が 1 つ、次のフレームへ回るぶん（0.052 倍）は組の食い違いでは
+            # ない 番号と年齢を別の側から取ると、全部の粒が 1 フレームぶん（1 倍ほど）動く
+            assert np.abs(a - b).mean() < usual * 0.1, frame
 
 
 #: 周期のある動き（設定、同じ絵に戻るフレームの数）
@@ -340,7 +501,7 @@ def test_the_scattered_exit_still_draws_after_hours(gl_context: OffscreenGLConte
         "spread": 0.5,
     }
     duration = 10 * HOUR
-    assert _clock("inout_blur", duration - 40, values)["random_column"][0][2] > 0.5
+    assert _picked_far("inout_blur", values, "random_column", duration - 40)
     shown = _render(
         "inout_blur", values, gl_context, range(duration - 40, duration), duration=duration
     )
@@ -604,7 +765,7 @@ def test_the_numbers_go_one_by_one_wherever_the_clip_is(
     )
     columns = [made["random_column"][0] for _, made in seen]
     assert [_number(column) for column in columns] == list(frames)
-    assert [column[2] for column in columns] == [0.0] * 5 + [1.0] * 5
+    assert [_is_far(column) for column in columns] == [False] * 5 + [True] * 5
 
 
 @pytest.mark.parametrize("fps", [24000 / 1001, 30000 / 1001, 60.0])
@@ -621,14 +782,17 @@ def test_the_numbers_do_not_skip_at_a_fractional_rate(fps: float) -> None:
             assert [_number(column) for column in found] == [
                 (first + n) // every for n in range(100)
             ]
-            assert [column[2] for column in found] == sorted(column[2] for column in found)
+            assert [_is_far(column) for column in found] == sorted(map(_is_far, found))
 
 
 def test_a_stopped_or_backward_rate_stays_at_the_first_number() -> None:
     """0 と負の回数で 0 割りや負の番号になると、1 枚も描けない"""
     for rate in (0.0, -5.0):
         for frame in (0, 10 * HOUR):
-            assert _clock("stripe_glitch", frame, {"rate": rate})["glitch_column"][0] == (0.0,) * 4
+            assert _clock("stripe_glitch", frame, {"rate": rate})["glitch_column"][0][:2] == (
+                0.0,
+                0.0,
+            )
             assert (
                 _clock("particles", frame, {"rate": rate})["newest_particle"][0][:3] == (0.0,) * 3
             )
@@ -803,14 +967,23 @@ _ALLOWED: tuple[tuple[str, str], ...] = (
     (r"ease\(\(?u_time( - wait_\))? / span|aviutl2_tilt\(u_time / span\)", "登場は頭だけ"),
     (r"1\.0 - u_time / span", "登場は頭だけ"),
     (r"hidden = max\(hidden, 1\.0 - ease\(\(u_time - wait_\) / span", "登場は頭だけ"),
-    (r"return interval > 0\.0 \? floor\(u_time / interval\)", "回数の少ないうちだけ使う"),
-    (r"float tick = floor\(u_time \* max\(rate, 0\.0\)\);", "回数の少ないうちだけ使う"),
-    (r"float k = floor\(u_frame / (n \+ 1e-4|period)\);", "回数の少ないうちだけ使う"),
-    (r"u_frame / period - k;", "回数の少ないうちだけ使う"),
-    (r"tremble_pick\(floor\(u_frame \+ 0\.5\)", "回数の少ないうちだけ使う"),
+    (r"near_number = interval > 0\.0 \? floor\(u_time / interval\)", "回数の少ないうちだけ使う"),
+    (
+        r"tick_number\(glitch_column, floor\(u_time \* max\(rate, 0\.0\)\)\)",
+        "回数の少ないうちだけ使う",
+    ),
+    (
+        r"int k = tick_number\(random_column, floor\(u_frame / (n \+ 1e-4|period)\)\);",
+        "回数の少ないうちだけ使う",
+    ),
+    (
+        r"place_after\((u_frame / period - float\(k\)|\(u_frame - float\(k\) \* n\) / n)\)",
+        "回数の少ないうちだけ使う",
+    ),
+    (r"tick_number\(random_column, floor\(u_frame \+ 0\.5\)\)", "回数の少ないうちだけ使う"),
     (r"hash\(vec2\(floor\(u_frame( \+ 0\.5)?\) \* 0\.(731|618)", "回数の少ないうちだけ使う"),
     (r"if \(u_frame < 4096\.0\)", "回数の少ないうちだけ使う"),
-    (r"p \+= u_frame \* 13\.0;", "回数の少ないうちだけ使う"),
+    (r"tick_number\(grain_column, u_frame\)", "回数の少ないうちだけ使う"),
     (r"float now = u_time \+ max\(preroll, 0\.0\);", "頭の 1 分だけ使う"),
     (r"vec2\(speed_x, speed_y\) \* u_time", "頭の 1 分だけ使う"),
     (r"noise_z \+ speed_z \* u_time|offset_z \+ speed_z \* u_time", "頭の 1 分だけ使う"),

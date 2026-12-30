@@ -944,14 +944,15 @@ uniform vec4 grain_column;
     + """
 
 vec3 grain(vec2 p) {
-    if (animate && grain_column.z > 0.5) {
-        ivec3 at = ivec3(floor(p), whole_number(grain_column.xy));
+    int number = tick_number(grain_column, u_frame);
+    if (animate && tick_far(grain_column, number)) {
+        ivec3 at = ivec3(floor(p), number);
         float salt = float(seed) * 4.0;
         if (monochrome) return vec3(far_hash(at, salt) - 0.5);
         return vec3(far_hash(at, salt), far_hash(at, salt + 1.0), far_hash(at, salt + 2.0)) - 0.5;
     }
     p += float(seed) * 17.0;
-    if (animate) p += u_frame * 13.0;
+    if (animate) p += float(number) * 13.0;
     if (monochrome) return vec3(hash(p) - 0.5);
     return vec3(hash(p), hash(p + 41.7), hash(p + 93.1)) - 0.5;
 }

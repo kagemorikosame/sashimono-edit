@@ -244,15 +244,16 @@ uniform float repeat;
 uniform vec4 glitch_column;
 
 // round_ 回目に重ねた i 本目の帯の乱数
-float stripe_random(float salt, int round_, int i, float which) {
-    if (glitch_column.z < 0.5) return hash(vec2(salt, which));
-    return far_hash(ivec3(whole_number(glitch_column.xy), round_, i), which);
+float stripe_random(int number, int round_, int i, float which) {
+    if (tick_far(glitch_column, number)) return far_hash(ivec3(number, round_, i), which);
+    float salt = float(i) * 3.7 + float(number) * 11.3 + float(round_) * 101.9;
+    return hash(vec2(salt, which));
 }
 
 void main() {
     // 横の帯をいくつか選び、左右へずらす 帯と量は rate 回/秒で選び直す
     vec2 pixel = v_uv * u_size;
-    float tick = floor(u_time * max(rate, 0.0));
+    int number = tick_number(glitch_column, floor(u_time * max(rate, 0.0)));
     float height = object_size().y;
     float shift = 0.0;
     int stripes = int(clamp(count, 0.0, 64.0));
@@ -260,16 +261,15 @@ void main() {
     int rounds = int(clamp(repeat, 1.0, 16.0));
     for (int round_ = 0; round_ < rounds; ++round_)
     for (int i = 0; i < stripes; ++i) {
-        float salt = float(i) * 3.7 + tick * 11.3 + float(round_) * 101.9;
         float fade_width = 1.0 / (1.0 + float(i) * width_attenuation / 100.0);
         float fade_shift = 1.0 / (1.0 + float(i) * shift_attenuation / 100.0);
-        float centre = u_object.y + stripe_random(salt, round_, i, 1.0) * height;
-        float half_height = stripe_random(salt, round_, i, 2.0) * height * max_width / 100.0 * 0.5
+        float centre = u_object.y + stripe_random(number, round_, i, 1.0) * height;
+        float half_height = stripe_random(number, round_, i, 2.0) * height * max_width / 100.0 * 0.5
             * fade_width;
         float inside = hard
             ? step(abs(pixel.y - centre), half_height)
             : 1.0 - smoothstep(half_height * 0.7, half_height, abs(pixel.y - centre));
-        shift += inside * (stripe_random(salt, round_, i, 3.0) * 2.0 - 1.0) * max_shift
+        shift += inside * (stripe_random(number, round_, i, 3.0) * 2.0 - 1.0) * max_shift
             * fade_shift;
     }
     vec2 source = pixel - vec2(shift, 0.0);
