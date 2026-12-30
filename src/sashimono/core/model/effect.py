@@ -194,7 +194,7 @@ class AnimatedValue:
             found.extend(
                 (_blend(left.value, right.value, low), _blend(left.value, right.value, high))
             )
-        return min(found), max(found)
+        return _enclosing(found)
 
     def _drifting_bounds(self, start: float, end: float, drift: float) -> tuple[float, float]:
         """``at(frame) + drift * frame`` の幅（:meth:`bounds` の ``drift``）
@@ -218,7 +218,7 @@ class AnimatedValue:
             low, high = max(start, left.frame), min(end, right.frame)
             if low <= high:
                 found += _drifting_segment(left, right, low, high, drift)
-        return min(found), max(found)
+        return _enclosing(found)
 
     def with_keyframe_at(self, frame: int) -> AnimatedValue:
         """``frame`` に点を足し、どのフレームの値も足す前と変えない値
@@ -298,6 +298,13 @@ class AnimatedValue:
         return self.keyframes[index - 1], self.keyframes[index]
 
 
+def _enclosing(found: list[float]) -> tuple[float, float]:
+    """``found`` を囲む幅 桁があふれて比べられない数が混ざれば、どの値も含む無限大の幅"""
+    if any(map(math.isnan, found)):
+        return -math.inf, math.inf
+    return min(found), max(found)
+
+
 def _frame_of(key: Keyframe) -> int:
     return key.frame
 
@@ -358,16 +365,26 @@ def _bezier_axis(t: float, p1: float, p2: float) -> float:
     return 3.0 * inv * inv * t * p1 + 3.0 * inv * t * t * p2 + t * t * t
 
 
+#: :func:`_solve_bezier_t` が返す t の、x の誤差の上限 二分法は 32 回で t を 2^-32 まで詰め、
+#: 制御点の x が 0..1 なら x の傾きは 3 以下なので、必ずここに届く
+_SOLVED = 1e-7
+
+
 def _solve_bezier_t(x: float, x1: float, x2: float) -> float:
     """``_bezier_axis(t, x1, x2) == x`` となる t を求める
 
     ニュートン法で数回詰めてから二分法で仕上げる ニュートン法だけだと微分が
     0 に近い区間（制御点が端に張り付いた曲線）で発散するため、保険が要る
     """
+    monotonic = 0.0 <= x1 <= 1.0 and 0.0 <= x2 <= 1.0
     t = x
     for _ in range(8):
         error = _bezier_axis(t, x1, x2) - x
-        if abs(error) < 1e-7:
+        if abs(error) < _SOLVED:
+            if monotonic and not 0.0 <= t <= 1.0:
+                # 0..1 の外にも同じ x になる t がありうる 幅を出す側（:func:`_solved_times`）は
+                # 0..1 の解だけを見るので、二分法でその中の解を取り直す
+                break
             return t
         derivative = _bezier_axis_derivative(t, x1, x2)
         if abs(derivative) < 1e-7:
@@ -378,7 +395,7 @@ def _solve_bezier_t(x: float, x1: float, x2: float) -> float:
     t = x
     for _ in range(32):
         value = _bezier_axis(t, x1, x2)
-        if abs(value - x) < 1e-7:
+        if abs(value - x) < _SOLVED:
             break
         if value < x:
             low = t
@@ -434,13 +451,14 @@ def _blend(start: float, end: float, eased: float) -> float:
 
     進み具合が 1 でもキーの値に置き換えない 区間の中のフレームの進み具合が丸めで 1 になった
     時も、:meth:`AnimatedValue.at` は式の値（1e20 から 1 へなら 0）を返す 本当のキーの時刻の
-    値は呼ぶ側がキーから足す 0 と差が 0 の所は掛けない 無限大の幅（囲めない曲線）と 0 を
-    掛けると NaN になり、幅の比べがどれも偽になって山を落とす
+    値は呼ぶ側がキーから足す 差が 0 で進み具合が無限大（囲めない曲線）なら NaN を返す
+    :meth:`AnimatedValue.at` も途中で桁があふれると NaN になるので、始めの値だけの幅にせず、
+    :func:`_enclosing` が無限大の幅へ広げる
     """
     if eased == 0.0:
         return start
     change = end - start
-    if change == 0.0:
+    if change == 0.0 and math.isfinite(eased):
         return start
     return start + change * eased
 
@@ -451,6 +469,9 @@ _RANGE_SLACK = 1e-6
 
 #: この先のキーは、値と時刻の和を式で囲まず広めに見る float の端数がフレームの 1e-5 に届く所
 _FAR_FRAME = 1 << 36
+
+#: 和を作る時の丸めの誤差の割合 float の刻み（2.2e-16）の数回分
+_ROUNDING = 1e-14
 
 
 @functools.lru_cache(maxsize=1024)
@@ -486,14 +507,60 @@ def _eased_range(
     # フレームごとに読むと、長いクリップで手間と持つ量がフレームの数だけ増える
     if not (0.0 <= x1 <= 1.0 and 0.0 <= x2 <= 1.0):
         return _loose_bezier_range(x1, y1, x2, y2)
-    # 端は :meth:`AnimatedValue.at` と同じ解き方で読む
-    values = [_cubic_bezier(low, x1, y1, x2, y2), _cubic_bezier(high, x1, y1, x2, y2)]
-    # y(t) の傾きが 0 になる t は 2 次式の根 x(t) は t について増えるので、その t の x が
-    # 幅の中にある根だけが幅の中の山や谷
-    for t in _bezier_turns(y1, y2):
-        if low <= _bezier_axis(t, x1, x2) <= high:
-            values.append(_bezier_axis(t, y1, y2))
-    return min(values) - _RANGE_SLACK, max(values) + _RANGE_SLACK
+    return _solved_range(x1, y1, x2, y2, low, high)
+
+
+@functools.lru_cache(maxsize=1024)
+def _solved_times(x1: float, x2: float, low: float, high: float) -> tuple[float, float]:
+    """進み具合 ``low`` から ``high`` までで :func:`_solve_bezier_t` が返しうる t の幅
+
+    制御点の x は 0..1 の内 解いた t は 0..1 にあり、x の誤差は :data:`_SOLVED` の内 x(t) は
+    0..1 で減らないので、x が ``low - 誤差`` に届かない t と ``high + 誤差`` を越えた t は返らない
+    誤差を傾きで割って t へ直すと、x の平らな所（(1, y, 0, y) の真ん中や (0, y, 0, y) の頭）で
+    無限になるので、届かない所まで t をずらして確かめる
+    """
+    error = _SOLVED * 1.01
+    first, step = _solve_bezier_t(low, x1, x2), 1e-9
+    while first > 0.0 and _bezier_axis(first, x1, x2) >= low - error:
+        first, step = max(first - step, 0.0), step * 2.0
+    last, step = _solve_bezier_t(high, x1, x2), 1e-9
+    while last < 1.0 and _bezier_axis(last, x1, x2) <= high + error:
+        last, step = min(last + step, 1.0), step * 2.0
+    return first, last
+
+
+def _solved_range(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    low: float,
+    high: float,
+    change: float = 1.0,
+    passed: float = 0.0,
+) -> tuple[float, float]:
+    """``change`` * 補間の値 + ``passed`` * 進み具合 が、``low`` から ``high`` までで取る幅
+
+    読む値は曲線の上の点なので、解きうる t の幅（:func:`_solved_times`）の端と、その中の山と谷で
+    囲む 進み具合の幅で囲んで決まった余裕を足す形だと、t の誤差が y の制御点の大きさだけ
+    増えて、外へはみ出す 制御点の x は 0..1 の内
+    数として扱えない桁なら無限大の幅を返す（狭く見積もらない）
+    """
+    # 値も進み具合も同じ t の 3 次ベジェなので、和も 3 次ベジェ その傾きが 0 の所だけが山と谷
+    p1, p2, last = change * y1 + passed * x1, change * y2 + passed * x2, change + passed
+    # 打ち消し合う前の大きさ 丸めの誤差はこの大きさに比例する
+    size = abs(change) * max(1.0, abs(y1), abs(y2)) + abs(passed)
+    if not all(map(math.isfinite, (p1, p2, last, size))):
+        return -math.inf, math.inf
+    times = _solved_times(x1, x2, low, high)
+    values = [
+        change * _bezier_axis(t, y1, y2) + passed * _bezier_axis(t, x1, x2)
+        for t in (*times, *_bezier_turns(p1, p2, *times, last=last))
+    ]
+    # 進み具合は曲線の x ではなく元の数を使うので、その差（解いた時の誤差）も足す
+    # 山を探す式は係数の 1e-12 までしか見ない（:func:`_bezier_turns`）
+    slack = _RANGE_SLACK * abs(change) + _SOLVED * 1.01 * abs(passed) + 3e-11 * size
+    return min(values) - slack, max(values) + slack
 
 
 def _drifting_segment(
@@ -512,35 +579,25 @@ def _drifting_segment(
     change = right.value - left.value
     if left.interpolation is Interpolation.LINEAR or left.curve == "linear":
         values = [left.value + change * p + end for p, end in zip((low, high), ends, strict=True)]
-        return min(values), max(values)
+        # 値と時刻が打ち消し合うと、間のフレームの丸めが端の丸めの外へ出る
+        spare = _ROUNDING * (abs(left.value) + abs(change) + max(map(abs, ends)))
+        return min(values) - spare, max(values) + spare
     points = left.control_points
     if left.interpolation is not Interpolation.BEZIER:
         points = None if left.curve else _EASING_CONTROL_POINTS[left.interpolation]
     # 桁外れに遠いキーでは、下の式の足し引きで時刻の桁が落ちる
     far = max(abs(left.frame), abs(right.frame)) > _FAR_FRAME
-    if points is None or far or not (0.0 <= points[0] <= 1.0 and 0.0 <= points[2] <= 1.0):
-        eased = _eased_range(left.interpolation, left.control_points, left.curve, low, high)
-        around = [_blend(left.value, right.value, e) for e in eased]
-        return min(around) + min(ends), max(around) + max(ends)
-    x1, y1, x2, y2 = points
-    values = [
-        left.value + change * _cubic_bezier(p, x1, y1, x2, y2) + end
-        for p, end in zip((low, high), ends, strict=True)
-    ]
-    # 値も時刻も同じ t の 3 次ベジェなので、和も 3 次ベジェ その傾きが 0 の所だけが山と谷
-    passed = drift * span
-    origin = left.value + drift * left.frame
-    for t in _bezier_turns(
-        change * y1 + passed * x1, change * y2 + passed * x2, last=change + passed
-    ):
-        x = _bezier_axis(t, x1, x2)
-        if low <= x <= high:
-            values.append(origin + change * _bezier_axis(t, y1, y2) + passed * x)
-    # 真っすぐなベジェは、t の誤差（1e-7）がそのまま値の誤差になる 広く取ると、寿命が時刻と
-    # 逆に減る長い作品で、消えた直後の数フレームが決まらず、全部の粒を 1 つずつ調べる
-    straight = x1 == y1 and x2 == y2
-    slack = (_RANGE_SLACK * 0.15 if straight else _RANGE_SLACK) * (abs(change) + abs(passed))
-    return min(values) - slack, max(values) + slack
+    if points is not None and not far and 0.0 <= points[0] <= 1.0 and 0.0 <= points[2] <= 1.0:
+        origin, passed = left.value + drift * left.frame, drift * span
+        bottom, top = _solved_range(*points, low, high, change, passed)
+        spare = _ROUNDING * (abs(left.value) + abs(drift * left.frame) + abs(passed))
+        return origin + bottom - spare, origin + top + spare
+    eased = _eased_range(left.interpolation, left.control_points, left.curve, low, high)
+    around = _enclosing([_blend(left.value, right.value, e) for e in eased])
+    if not all(map(math.isfinite, around)):
+        return -math.inf, math.inf
+    spare = _ROUNDING * max(map(abs, (*around, *ends)))
+    return min(around) + min(ends) - spare, max(around) + max(ends) + spare
 
 
 def _loose_bezier_range(x1: float, y1: float, x2: float, y2: float) -> tuple[float, float]:
@@ -559,7 +616,10 @@ def _loose_bezier_range(x1: float, y1: float, x2: float, y2: float) -> tuple[flo
     values.extend(_bezier_axis(t, y1, y2) for t in _bezier_turns(y1, y2, *ends))
     if any(math.isnan(value) for value in values):
         return -math.inf, math.inf
-    return min(values) - _RANGE_SLACK, max(values) + _RANGE_SLACK
+    # 丸めの誤差は、いちばん遠い t で打ち消し合う前の項の大きさに比例する
+    size = 3.0 * (1.0 + reach) ** 2 * reach * max(1.0, abs(y1), abs(y2))
+    slack = _RANGE_SLACK + 1e-11 * size
+    return min(values) - slack, max(values) + slack
 
 
 def _bezier_reach(p1: float, p2: float) -> float:

@@ -327,6 +327,10 @@ class TestTable:
                     # 半分は x が 0..1 の外へ出て、幅を式で絞れない
                     across = chooser.choice(((0, 1), (-1, 2)))
                     points = tuple(chooser.uniform(*reach) for reach in (across, (-1, 2)) * 2)
+                    if chooser.random() < 0.4:
+                        # y が大きいと、解いた誤差が寿命の誤差に増える
+                        far = chooser.choice((1e3, -1e3, 1e7, 1e308))
+                        points = (chooser.choice((0.0, 1.0, points[0])), far, *points[2:])
                     shape = {"interpolation": Interpolation.BEZIER, "control_points": points}
                 together = max(ending - frame / 60.0, 0.05)
                 mixed = chooser.choice((0.0, -1.0, 0.05, 0.3, 2.0, 8.0, 1e10))

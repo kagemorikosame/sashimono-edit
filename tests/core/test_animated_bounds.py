@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 
 import pytest
@@ -182,6 +183,88 @@ def test_a_sum_with_the_time_is_bounded_together() -> None:
         low, high = value.bounds(3.5, 97.25, between=True, drift=1.0)
         assert low == pytest.approx(100.0, abs=1e-3)
         assert high == pytest.approx(100.0, abs=1e-3)
+
+
+def _inside(value: AnimatedValue, start: float, end: float, drift: float, times: int) -> bool:
+    """``start`` から ``end`` までの小数の時刻で、``at + drift * 時刻`` が幅の中に入るか"""
+    low, high = value.bounds(start, end, between=True, drift=drift)
+    frames = [min(start + (end - start) * step / times, end) for step in range(times + 1)]
+    sums = [value.at(frame) + (drift * frame if drift else 0.0) for frame in frames]
+    # 桁があふれた値は、比べられない（NaN）なら幅も無限大で返す
+    return all(low <= s <= high or (math.isnan(s) and high - low == math.inf) for s in sums)
+
+
+@pytest.mark.parametrize(
+    ("last", "level", "points", "end", "drift"),
+    [
+        # 和の係数が無限大になり、山を見失う（上の端 62 実際は 8.9e307）
+        ((60, 2.0), 0.0, (1 / 3, 1e308, 2 / 3, 0.0), 60.0, 1.0),
+        # t の誤差が y の大きさだけ増えて、0.0016 はみ出す 生きている粒を飛ばす
+        ((10_000_000, 1.01), 0.01, (1.0, 1e7, 0.0, 0.0), 0.6, 1 / 60),
+        ((10_000_000, 1.01), 0.01, (1.0, 1e6, 0.0, 0.0), 0.6, 1 / 60),
+        ((10_000_000, 1.01), 0.01, (1.0, 1e7, 0.0, 0.0), 0.6, 0.0),
+    ],
+)
+def test_a_huge_control_point_does_not_leak_out(
+    last: tuple[int, float],
+    level: float,
+    points: tuple[float, float, float, float],
+    end: float,
+    drift: float,
+) -> None:
+    """幅が実際の値を外すと、寿命の残る粒が消え、雨の筋の山を取り逃す"""
+    value = AnimatedValue(
+        keyframes=(Keyframe(0, level, Interpolation.BEZIER, points), Keyframe(*last))
+    )
+    assert _inside(value, 0.0, end, drift, 2000)
+
+
+def test_an_overflow_between_equal_keys_is_not_taken_as_still() -> None:
+    """同じ値のキーの間でも、曲線の途中が無限大なら値は NaN になる 粒の側は NaN の寿命を
+    「消えない」と読むので、始めの値だけの幅を返すと、残る粒を消えた物として飛ばす"""
+    wild = (-0.7808815631069682, 1e7, 0.4987914227870984, -1e308)
+    value = AnimatedValue(
+        keyframes=(Keyframe(0, 1.0, Interpolation.BEZIER, wild), Keyframe(4, 1.0))
+    )
+    assert math.isnan(value.at(1.0))
+    for drift in (0.0, 1.0):
+        assert value.bounds(0.0, 2.0, between=True, drift=drift) == (-math.inf, math.inf)
+
+
+def test_no_control_point_leaks_out() -> None:
+    """制御点の桁・区間の長さ・幅の取り方のどの組でも、囲む約束が破れると同じ事が起きる"""
+    chooser = random.Random(676)
+    levels = (0.0, 1.0, -1.0, 1e3, -1e3, 1e7, -1e7, 1e308, -1e308, 0.3, 1 / 3)
+    useful = 0
+    for number in range(4000):
+        across = [
+            chooser.choice((0.0, 1.0, 1 / 3, 1e-6, 1.0 - 1e-6, chooser.random()))
+            if number % 4
+            else chooser.uniform(-1.0, 2.0)
+            for _ in range(2)
+        ]
+        points = (across[0], chooser.choice(levels), across[1], chooser.choice(levels))
+        length = chooser.choice((1, 7, 60, 3600, 10_000_000))
+        value = AnimatedValue(
+            keyframes=(
+                Keyframe(0, chooser.uniform(-9.0, 9.0), Interpolation.BEZIER, points),
+                Keyframe(length, chooser.uniform(-9.0, 9.0)),
+            )
+        )
+        start = length * chooser.choice((0.0, chooser.random(), 0.5, 1.0 - 1e-7))
+        end = min(start + length * 10 ** chooser.uniform(-9.0, 0.0), length)
+        drift = chooser.choice((0.0, 1 / 60, 1.0, -(value.keyframes[1].value + 9.0) / length))
+        assert _inside(value, start, end, drift, 60), (number, points, length, start, end, drift)
+        low, high = value.bounds(start, end, between=True, drift=drift)
+        useful += high - low < 100.0
+        if not drift:
+            first, last = math.ceil(start), math.floor(end)
+            if first <= last:
+                low, high = value.bounds(first, last)
+                shown = [value.at(f) for f in range(first, last + 1, max((last - first) // 50, 1))]
+                assert all(low <= v <= high or math.isnan(v) for v in shown), (number, points)
+    # どれも無限大の幅で返すなら囲むだけで役に立たず、粒を 1 つずつ見ることになる
+    assert useful > 1000
 
 
 def test_a_key_beyond_the_floats_does_not_stop_the_sum() -> None:
