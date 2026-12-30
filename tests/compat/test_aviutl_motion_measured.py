@@ -46,7 +46,6 @@ from sashimono.effects.spec import TrackSpec
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.gpu.glutil import Program
 from sashimono.engine.render import FrameRenderer, RenderQuality
-from tests.platform_skips import APPLE_SINE, require_not_apple_software
 
 WIDTH, HEIGHT = 400, 400
 #: 測った見本と同じ 60fps
@@ -405,7 +404,6 @@ class TestTremble:
         # AviUtl2 は間隔のあるときも、間隔ごとの点も間のフレームも整数の画素だけずらした
         # （m6tr02 m6tr05 の 120 フレームすべて） 結んだ値のまま置くと端数の位置へ動き、
         # くっきりした縁がぼやけて揺れた（#645 のレビュー）
-        require_not_apple_software(APPLE_SINE)
         effect, _ = _mapped("震える", 振幅="5.0", 角度="0.0", 間隔=interval)
         centres = [_centre(image) for image in draw(_square(), (effect,), range(12))]
         xs = np.array([x for x, _ in centres])
@@ -484,7 +482,6 @@ class TestCrash:
 
     def test_same_frame_draws_the_same_pieces(self, draw: Draw) -> None:
         # 乱数の種が時刻の外から入ると、同じフレームを描き直すたびに欠片が動く
-        require_not_apple_software(APPLE_SINE)
         effect, _ = _mapped("砕け散る", **DEFAULTS["砕け散る"])
         first, second = draw(_square(200), (effect,), [20, 20], length=120)
         assert np.array_equal(first, second)

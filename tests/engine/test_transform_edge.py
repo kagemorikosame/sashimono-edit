@@ -59,7 +59,6 @@ from sashimono.engine.gpu import (
 from sashimono.engine.gpu.glutil import FULL_RECT
 from sashimono.engine.render import FrameRenderer, RenderQuality
 from tests.media_fixtures import libx264_available
-from tests.platform_skips import APPLE_COORDINATES, require_not_apple_software
 
 WIDTH, HEIGHT = 480, 270
 SETTINGS = ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(30))
@@ -261,7 +260,6 @@ def test_a_picture_cropped_on_one_side_and_flipped_fills_cleanly(
     gl_context: OffscreenGLContext, tmp_path: Path, divisor: int
 ) -> None:
     """片側だけ切って裏返すと縁が反対側へ移る 移った先を追わないと、その辺だけ暗く残る"""
-    require_not_apple_software(APPLE_COORDINATES)
     media = _png(tmp_path, _plain(202, 90))
     crop = registry.require("crop").create(left=42)
     flip = registry.require("flip").create(horizontal=True)
@@ -272,7 +270,6 @@ def test_a_picture_cropped_on_one_side_and_flipped_fills_cleanly(
 
 def test_a_shape_scaled_to_the_screen_fills_cleanly(gl_context: OffscreenGLContext) -> None:
     """図形と文字は画面と同じ大きさの絵で届く 絵の端ではなく中身の端で見ないと背景の板が暗い"""
-    require_not_apple_software(APPLE_COORDINATES)
     source = GeneratedSource(
         kind="shape",
         params={

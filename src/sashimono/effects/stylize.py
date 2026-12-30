@@ -502,7 +502,7 @@ void main() {
     } else if (shape == 3) {
         // 扇 上を 0 として反時計回りに span 度ぶん（YMM4 の CenterAngle）
         d = (length(p / half_size) - 1.0) * min(half_size.x, half_size.y);
-        float theta = degrees(atan(p.x, -p.y));
+        float theta = degrees(angle_of(p.x, -p.y));
         if (theta > 0.0) theta -= 360.0;
         if (theta < -clamp(span, 0.0, 360.0)) d = max(d, 1.0e6);
     } else {

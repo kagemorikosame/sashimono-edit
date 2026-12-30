@@ -16,6 +16,7 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 
+import numpy as np
 import pytest
 from OpenGL import GL
 
@@ -31,14 +32,19 @@ from sashimono.engine.gl_format import (
     preferred_surface_format,
 )
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext, glutil
+from sashimono.engine.gpu.compositor import Transform
 from sashimono.engine.gpu.effects import EffectProcessor
 from sashimono.engine.gpu.glutil import (
+    FULL_RECT,
+    IDENTITY,
     MAPPED_VERTEX_SHADER,
     VERTEX_SHADER,
+    Framebuffer,
     Program,
     ScreenQuad,
     ShaderError,
     mapped_fragment,
+    placed_fragment,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -270,3 +276,76 @@ def test_only_the_repeated_component_is_rewritten() -> None:
         "return _spread3((a+b)) * _spread2(0.5) + _spread4(c.a) + _spread2(f (x)[0]) + (g).x;"
         in translate_pixel_shader(hlsl, "main").source
     )
+
+
+def test_no_effect_trusts_the_sign_of_zero_in_an_angle() -> None:
+    # atan(1, -0.0) を -π/2 と返す描き手（macOS のソフトウェアの描き手）では、縁の反射の上の縁だけが
+    # 逆に光った Windows の GPU では見分けが付かないので、書き方で止める
+    # 足した数で 0 にならない所（+ 0.001）は、符号の付いた 0 が来ないのでよい
+    bare = re.compile(r"(?<![\w.])atan\(([^()]*),([^()]*)\)")
+    found = [
+        (definition.kind, match.group(0))
+        for definition in registry.all()
+        for text in (
+            definition.fragment_shader or "",
+            definition.pieces.vertex_shader if definition.pieces else "",
+        )
+        for match in bare.finditer(re.sub(r"//.*", "", text))
+        if "0.001" not in match.group(2) and "1e-30" not in match.group(0)
+    ]
+    assert not found
+
+
+def test_the_place_of_a_pixel_is_not_interpolated(gl: OffscreenGLContext) -> None:
+    """平らに置く描画は、読む座標を自分の画素の場所から求める
+
+    補間の細かさは描き手ごとに違い、macOS のソフトウェアの描き手は 1920 画素で 0.056 画素ずれた
+    反転・ずらし・回転・描く範囲の端の余白のどれでも、置き方の式どおりの所を読む
+    """
+    del gl
+    size = (1920, 1080)
+    target = Framebuffer(*size, internal_format=GL.GL_RGBA32F)
+    quad = ScreenQuad()
+    program = Program(
+        VERTEX_SHADER,
+        placed_fragment(
+            "in vec2 v_uv;\nout vec4 frag_color;\nvoid main() {\n"
+            "    frag_color = vec4(v_uv, 0.0, 1.0);\n}\n"
+        ),
+    )
+    turn = Transform(x=30.0, y=-20.0, rotation=30.0).matrix(*size)
+    xs, ys = np.meshgrid(np.arange(size[0]) + 0.5, np.arange(size[1]) + 0.5)
+    try:
+        for rect, viewport, flip, matrix in (
+            (FULL_RECT, (0, 0, *size), False, IDENTITY),
+            (FULL_RECT, (0, 0, *size), True, IDENTITY),
+            ((-0.5, -0.75, 0.8, 0.9), (0, 0, *size), False, IDENTITY),
+            (FULL_RECT, (100, 40, 1600, 900), True, IDENTITY),
+            ((-0.5, -0.5, 0.5, 0.5), (0, 0, *size), True, turn),
+        ):
+            target.bind(clear=(-9.0, -9.0, -9.0, -9.0))
+            GL.glViewport(*viewport)
+            GL.glDisable(GL.GL_BLEND)
+            program.use()
+            program.place(rect, viewport, flip=flip, transform=matrix)
+            quad.draw()
+            raw = GL.glReadPixels(0, 0, *size, GL.GL_RGBA, GL.GL_FLOAT)
+            shown = np.frombuffer(raw, np.float32).reshape(size[1], size[0], 4)
+            inside = shown[..., 3] > 0
+            # 頂点シェーダと同じ向きに、読んだ座標から画素の場所へ戻す
+            v = 1.0 - shown[..., 1].astype(np.float64) if flip else shown[..., 1]
+            x = rect[0] + (rect[2] - rect[0]) * shown[..., 0]
+            y = rect[1] + (rect[3] - rect[1]) * v
+            m = np.asarray(matrix).reshape(3, 3)
+            px = viewport[0] + (m[0, 0] * x + m[0, 1] * y + m[0, 2] + 1.0) * viewport[2] / 2.0
+            py = viewport[1] + (m[1, 0] * x + m[1, 1] * y + m[1, 2] + 1.0) * viewport[3] / 2.0
+            assert inside.sum() > 100_000
+            assert np.abs(px - xs)[inside].max() < 0.002
+            assert np.abs(py - ys)[inside].max() < 0.002
+            # 塗った所は絵の中だけ
+            assert shown[inside][:, :2].min() > -1e-3
+            assert shown[inside][:, :2].max() < 1.001
+    finally:
+        program.release()
+        quad.release()
+        target.release()

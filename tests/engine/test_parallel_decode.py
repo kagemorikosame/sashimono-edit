@@ -38,6 +38,7 @@ from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
 from sashimono.engine.render.renderer import MAX_OPEN_DECODERS
 from tests.media_fixtures import SampleMedia, make_sample
+from tests.platform_skips import APPLE_UNSTEADY, require_not_apple_software
 
 pytestmark = pytest.mark.usefixtures("gpu")
 
@@ -216,6 +217,7 @@ class TestParallelDecode:
         self, two_sources: tuple[SampleMedia, SampleMedia], context: OffscreenGLContext
     ) -> None:
         # 並べたせいで 1 画素でも変わったら、書き出した絵が変わっている
+        require_not_apple_software(APPLE_UNSTEADY)
         project = _stacked(two_sources)
         serial = FrameRenderer(project, context=context, decode_threads=1)
         try:

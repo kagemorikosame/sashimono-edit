@@ -35,6 +35,7 @@ from sashimono.engine.gpu.glutil import (
     ScreenQuad,
     Texture,
     mapped_fragment,
+    placed_fragment,
 )
 from sashimono.engine.gpu.projection import Corners, homography, project, rotate, to_clip
 
@@ -597,14 +598,14 @@ class Compositor:
         #: :meth:`begin` の前に行う
         self.encoded = encoded
 
-        self._program = Program(VERTEX_SHADER, _FRAGMENT_SHADER)
-        self._blend_program = Program(VERTEX_SHADER, _BLEND_FRAGMENT_SHADER)
+        self._program = Program(VERTEX_SHADER, placed_fragment(_FRAGMENT_SHADER))
+        self._blend_program = Program(VERTEX_SHADER, placed_fragment(_BLEND_FRAGMENT_SHADER))
         # 四角形へ貼る描画 平らな矩形とは頂点の計算だけが違う
         self._mapped_program = Program(MAPPED_VERTEX_SHADER, mapped_fragment(_FRAGMENT_SHADER))
         self._mapped_blend_program = Program(
             MAPPED_VERTEX_SHADER, mapped_fragment(_BLEND_FRAGMENT_SHADER)
         )
-        self._resolve_program = Program(VERTEX_SHADER, _RESOLVE_FRAGMENT_SHADER)
+        self._resolve_program = Program(VERTEX_SHADER, placed_fragment(_RESOLVE_FRAGMENT_SHADER))
         self._fill_program = Program(VERTEX_SHADER, _FILL_FRAGMENT_SHADER)
         self._quad = ScreenQuad()
         self._canvas = Framebuffer(width, height)
@@ -747,16 +748,15 @@ class Compositor:
         """
         program = self._begin_draw(blend, self._program, self._blend_program)
         program.set_bool("u_premultiplied", premultiplied)
-        program.set_vec4("u_rect", placement.to_clip(self.width, self.height))
-        program.set_bool("u_flip", flip)
+        program.place(
+            placement.to_clip(self.width, self.height),
+            self._canvas.viewport,
+            flip=flip,
+            transform=matrix if matrix is not None else IDENTITY,
+        )
         program.set_float("u_opacity", float(np.clip(opacity, 0.0, 1.0)))
-        program.set_mat3("u_transform", matrix if matrix is not None else IDENTITY)
         program.bind_texture("u_texture", handle)
         self._quad.draw()
-        if matrix is not None:
-            # 次の描画へ持ち越さない 持ち越すと、回転を掛けた次のクリップまで
-            # 一緒に回る
-            program.set_mat3("u_transform", IDENTITY)
 
     def draw_mapped(
         self,
@@ -972,10 +972,8 @@ class Compositor:
         self._program.set_bool("u_premultiplied", False)
         # 符号化済みの絵なので、sRGB で重ねるキャンバスのときも符号化しない
         self._program.set_bool("u_encoded", False)
-        self._program.set_vec4("u_rect", FULL_RECT)
-        self._program.set_bool("u_flip", False)
+        self._program.place(FULL_RECT, target)
         self._program.set_float("u_opacity", 1.0)
-        self._program.set_mat3("u_transform", IDENTITY)
         self._program.bind_texture("u_texture", texture)
         self._quad.draw()
 
@@ -1064,8 +1062,7 @@ class Compositor:
         self._resolve_program.use()
         self._resolve_program.set_bool("u_encoded", self.encoded)
         self._resolve_program.set_bool("u_straight", straight)
-        self._resolve_program.set_vec4("u_rect", FULL_RECT)
-        self._resolve_program.set_bool("u_flip", flip)
+        self._resolve_program.place(FULL_RECT, viewport, flip=flip)
         self._resolve_program.bind_texture("u_texture", self._canvas.color)
         self._quad.draw()
 

@@ -43,6 +43,7 @@ from tests.fake_clipboard import FakeClipboard
 from tests.media_fixtures import SampleMedia, ffmpeg_available, make_sample
 from tests.offscreen_windows import hide_windows
 from tests.parts import PART_VARIABLE, in_part, read_part
+from tests.steady_sin import install as install_steady_sin
 from tests.way_back import EVERYWHERE, block_putting_back
 
 if TYPE_CHECKING:
@@ -108,6 +109,9 @@ def qt_application() -> Iterator[QApplication]:
     existing = QApplication.instance()
     application = existing if isinstance(existing, QApplication) else QApplication([])
     QSurfaceFormat.setDefaultFormat(preferred_surface_format())
+    if sys.platform == "darwin":
+        # CI の macOS の描き手は sin の値が描く途中で変わる その描き手の時だけ式を替える
+        install_steady_sin()
     keeper = hide_windows(application)
     yield application
     if keeper is not None:

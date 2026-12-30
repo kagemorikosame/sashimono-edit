@@ -19,11 +19,11 @@ from OpenGL import GL
 from sashimono.compat.aviutl.hlsl import PixelShader
 from sashimono.engine.gpu.glutil import (
     FULL_RECT,
-    IDENTITY,
     VERTEX_SHADER,
     Program,
     ScreenQuad,
     ShaderError,
+    placed_fragment,
 )
 
 __all__ = ["ScriptShaderRunner"]
@@ -89,9 +89,7 @@ class ScriptShaderRunner:
             GL.glClearColor(0.0, 0.0, 0.0, 0.0)
             GL.glClear(GL.GL_COLOR_BUFFER_BIT)
             program.use()
-            program.set_vec4("u_rect", FULL_RECT)
-            program.set_bool("u_flip", False)
-            program.set_mat3("u_transform", IDENTITY)
+            program.place(FULL_RECT, (0, 0, width, height))
             for unit, (name, texture) in enumerate(zip(shader.textures, textures, strict=False)):
                 program.bind_texture(name, texture, unit)
             if shader.constants:
@@ -117,7 +115,7 @@ class ScriptShaderRunner:
         program = self._programs.get(source)
         if program is None:
             try:
-                program = Program(VERTEX_SHADER, source)
+                program = Program(VERTEX_SHADER, placed_fragment(source))
             except ShaderError as exc:
                 if len(self._failed) >= _PROGRAM_CACHE:
                     self._failed.pop(next(iter(self._failed)))

@@ -62,6 +62,7 @@ from sashimono.engine.gpu.glutil import (
     ScreenQuad,
     ShaderError,
     Texture,
+    placed_fragment,
 )
 from sashimono.engine.gpu.images import EffectImages
 
@@ -131,7 +132,7 @@ class EffectProcessor:
         #: 部分フィルタへ来たときの絵 後ろのエフェクトを掛け終えたら、範囲の外をこれへ戻す
         #: 使うまで作らない 部分フィルタを積まないクリップで画面 1 枚ぶんの GPU メモリを取らない
         self._held: Framebuffer | None = None
-        self._blit = Program(VERTEX_SHADER, _BLIT_FRAGMENT)
+        self._blit = Program(VERTEX_SHADER, placed_fragment(_BLIT_FRAGMENT))
         self._programs: dict[str, _Compiled | None] = {}
         #: エフェクトが読む画像（画像合成の絵、縁取りの模様）
         self._images = EffectImages()
@@ -510,8 +511,7 @@ class EffectProcessor:
         target.bind(clear=(0.0, 0.0, 0.0, 0.0))
         GL.glDisable(GL.GL_BLEND)
         self._blit.use()
-        self._blit.set_vec4("u_rect", rect)
-        self._blit.set_bool("u_flip", flip)
+        self._blit.place(rect, target.viewport, flip=flip)
         # エフェクトはストレートアルファで受け取る 事前乗算で溜まった絵は戻してから置く
         self._blit.set_bool("u_premultiplied", premultiplied)
         # エフェクトはリニアで動く sRGB で重ねたキャンバスを符号化したまま渡すと、
@@ -568,8 +568,7 @@ class EffectProcessor:
             target.bind(clear=(0.0, 0.0, 0.0, 0.0))
             GL.glDisable(GL.GL_BLEND)
             program.use()
-            program.set_vec4("u_rect", FULL_RECT)
-            program.set_bool("u_flip", False)
+            program.place(FULL_RECT, target.viewport)
             program.set_vec2("u_size", (float(target.width), float(target.height)))
             program.set_int("u_pass", index)
             program.set_float("u_frame", float(frame))
@@ -788,8 +787,7 @@ class EffectProcessor:
         target.bind(clear=(0.0, 0.0, 0.0, 0.0))
         GL.glDisable(GL.GL_BLEND)
         program.use()
-        program.set_vec4("u_rect", FULL_RECT)
-        program.set_bool("u_flip", False)
+        program.place(FULL_RECT, target.viewport)
         program.set_vec2("u_size", (float(target.width), float(target.height)))
         program.set_float("u_pixel_scale", self.pixel_scale)
         program.bind_texture("u_texture", source_buffer.color, unit=0)
@@ -1002,8 +1000,7 @@ class EffectProcessor:
         self._blit.use()
         self._blit.set_bool("u_premultiplied", True)
         self._blit.set_bool("u_decode", encoded)
-        self._blit.set_vec4("u_rect", FULL_RECT)
-        self._blit.set_bool("u_flip", False)
+        self._blit.place(FULL_RECT, target.viewport)
         self._blit.bind_texture("u_texture", target.color)
         self._quad.draw()
 
@@ -1312,8 +1309,7 @@ class EffectProcessor:
         self._blit.use()
         self._blit.set_bool("u_premultiplied", False)
         self._blit.set_bool("u_decode", False)
-        self._blit.set_vec4("u_rect", FULL_RECT)
-        self._blit.set_bool("u_flip", False)
+        self._blit.place(FULL_RECT, target.viewport)
         self._blit.bind_texture("u_texture", source.color)
         self._quad.draw()
 
@@ -1335,13 +1331,17 @@ class EffectProcessor:
         if definition is not None and definition.fragment_shader is not None:
             try:
                 vertex = VERTEX_SHADER
+                fragment = definition.fragment_shader
                 if definition.pieces is not None:
                     vertex = definition.pieces.vertex_shader
                 elif definition.quads is not None:
                     vertex = definition.quads.vertex_shader.replace("QUAD_BATCH", str(QUAD_BATCH))
+                else:
+                    # 欠片や板は頂点が座標を決めて渡すので、画素の場所からは求められない
+                    fragment = placed_fragment(fragment)
                 compiled = _Compiled(
                     definition=definition,
-                    program=Program(vertex, definition.fragment_shader),
+                    program=Program(vertex, fragment),
                 )
             except ShaderError as error:
                 # 1 度だけ残す 黙って捨てると、エフェクトが何も起きないまま

@@ -77,7 +77,7 @@ _FUNCTIONS = {
     "lerp": "mix",
     "frac": "fract",
     "rsqrt": "inversesqrt",
-    "atan2": "atan",
+    "atan2": "_atan2",
     "ddx": "dFdx",
     "ddy": "dFdy",
 }
@@ -109,6 +109,11 @@ float fmod(float x, float y) { return x - y * trunc(x / y); }
 vec2 fmod(vec2 x, vec2 y) { return x - y * trunc(x / y); }
 vec3 fmod(vec3 x, vec3 y) { return x - y * trunc(x / y); }
 vec4 fmod(vec4 x, vec4 y) { return x - y * trunc(x / y); }
+// x が -0.0 の時に角が 180 度逆になる描き手がある（effects の angle_of と同じ #678）
+float _atan2(float y, float x) { return atan(y, x == 0.0 ? 1e-30 : x); }
+vec2 _atan2(vec2 y, vec2 x) { return vec2(_atan2(y.x, x.x), _atan2(y.y, x.y)); }
+vec3 _atan2(vec3 y, vec3 x) { return vec3(_atan2(y.xy, x.xy), _atan2(y.z, x.z)); }
+vec4 _atan2(vec4 y, vec4 x) { return vec4(_atan2(y.xy, x.xy), _atan2(y.zw, x.zw)); }
 """
 
 #: 移せない書き方 見つけたら理由にして断る
