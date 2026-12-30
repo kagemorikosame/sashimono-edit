@@ -169,16 +169,16 @@ class TestFromNowhere:
     def test_strips_flicker_where_the_object_is(
         self, draw: Callable[[Effect, int], np.ndarray]
     ) -> None:
-        require_not_apple_software(APPLE_SINE)
         # AviUtl2 は 36 フレームのうち 28〜33 で帯が出て、横と縦がほぼ半々だった
+        require_not_apple_software(APPLE_SINE)
         counted = _count(draw, _scatter(0.0))
         assert 24 <= counted["shown"] <= 35
         assert 0.3 <= counted["across"] / counted["shown"] <= 0.7
         assert counted["x"] < 1.0 and counted["y"] < 1.0
 
     def test_position_scatters_the_strips(self, draw: Callable[[Effect, int], np.ndarray]) -> None:
-        require_not_apple_software(APPLE_SINE)
         # 位置 1.5 のずれの散らばりは AviUtl2 で横 79・縦 43 画素 0 にするとその場で出る
+        require_not_apple_software(APPLE_SINE)
         counted = _count(draw, _scatter(1.5))
         assert counted["x"] == pytest.approx(79.0, rel=0.35)
         assert counted["y"] == pytest.approx(43.0, rel=0.35)

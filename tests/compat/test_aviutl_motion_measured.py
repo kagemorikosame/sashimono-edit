@@ -402,10 +402,10 @@ class TestTremble:
 
     @pytest.mark.parametrize("interval", ["1.0", "3.0"])
     def test_linked_offsets_stay_whole_pixels(self, draw: Draw, interval: str) -> None:
-        require_not_apple_software(APPLE_SINE)
         # AviUtl2 は間隔のあるときも、間隔ごとの点も間のフレームも整数の画素だけずらした
         # （m6tr02 m6tr05 の 120 フレームすべて） 結んだ値のまま置くと端数の位置へ動き、
         # くっきりした縁がぼやけて揺れた（#645 のレビュー）
+        require_not_apple_software(APPLE_SINE)
         effect, _ = _mapped("震える", 振幅="5.0", 角度="0.0", 間隔=interval)
         centres = [_centre(image) for image in draw(_square(), (effect,), range(12))]
         xs = np.array([x for x, _ in centres])
@@ -483,8 +483,8 @@ class TestCrash:
         assert ys[1] == pytest.approx(-73, rel=0.25)
 
     def test_same_frame_draws_the_same_pieces(self, draw: Draw) -> None:
-        require_not_apple_software(APPLE_SINE)
         # 乱数の種が時刻の外から入ると、同じフレームを描き直すたびに欠片が動く
+        require_not_apple_software(APPLE_SINE)
         effect, _ = _mapped("砕け散る", **DEFAULTS["砕け散る"])
         first, second = draw(_square(200), (effect,), [20, 20], length=120)
         assert np.array_equal(first, second)

@@ -133,8 +133,8 @@ class TestJumpIn:
     def test_it_rests_at_the_first_frame_stretches_in_the_air_and_squashes_after_landing(
         self,
     ) -> None:
-        require_not_apple_software(APPLE_COORDINATES)
         # 前は周期の頭（地面にいる間）で潰し、宙では伸ばさず、着いてからは潰さなかった
+        require_not_apple_software(APPLE_COORDINATES)
         item = _box([_jump_in(40.0, 1.0, 0.3, 1.5, 0.3)])
         rest, flying, landed, done = (_geometry(p) for p in _frames(item, [0, 4, 13, 18]))
         assert rest == pytest.approx((640.0, 360.0, 720.0), abs=0.2)
