@@ -38,6 +38,11 @@ MAX_DRAWN = 4096
 #: 上限が無いと、数分のクリップの終わりで 1 枚の計算だけで秒の単位になる
 _MAX_ALIVE = 65536
 
+#: 1 秒に放つ粒の数の上限 粒の番号を 64 ビットの整数で持つので、桁外れの頻度では番号が
+#: 収まらずに例外が出て、1 枚も描けない 1 日を越える長さでも、番号を float で正確に
+#: 数えられる（2 の 53 乗を越えない）所に置く
+_MAX_RATE = 1e10
+
 #: 生まれた時の値を覚える 1 区間の粒の数 大きいほど、飛んだ先で要らない粒まで引く
 _BLOCK = 1024
 
@@ -181,7 +186,7 @@ class _Births:
         rate = params["rate"]
         assert isinstance(rate, AnimatedValue)
         spec = _SPECS["rate"]
-        self._per_second = max(spec.scaled_at(rate, moment.frame, 1.0), 0.0)
+        self._per_second = min(max(spec.scaled_at(rate, moment.frame, 1.0), 0.0), _MAX_RATE)
         self.seed = round(self.now("seed"))
         self._steady = not rate.is_animated
         self._place(np.zeros(0, dtype=np.int64))

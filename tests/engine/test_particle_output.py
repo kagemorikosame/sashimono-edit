@@ -209,6 +209,11 @@ class TestTable:
         life = AnimatedValue(0.01, (Keyframe(0, 0.01, hold), Keyframe(123, 1.0, hold)))
         assert len(_table(130, rate=120.0, lifetime=life)) == 15
 
+    def test_an_enormous_rate_keeps_drawing(self) -> None:
+        """粒の番号が 64 ビットに収まらないと、1 枚も描けずに書き出しが止まる"""
+        for rate in (1e7, 1e29, _keys((0, 0.0), (599, 1e29))):
+            assert len(_table(300, rate=rate)) == 4096
+
     def test_only_the_living_particles_are_worked_out(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

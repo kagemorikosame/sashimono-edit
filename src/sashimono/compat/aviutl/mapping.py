@@ -3400,10 +3400,11 @@ def _most_particles(
     most = max(_range(rate)[1], 0.0)
     if emitting < 0.0 or most <= 0.0:
         return 0.0
-    if not math.isfinite(most):
-        return math.inf
     # 描く側の端数の幅（1e-6）より広く取る
-    return math.floor(most * (min(stay, emitting) + 1e-5) + 1e-5) + 1
+    found = most * (min(stay, emitting) + 1e-5) + 1e-5
+    # 有限の頻度でも、桁外れに大きいと掛けて無限大になる 整数にする所で例外が出ると、
+    # そのファイルの読み込みが丸ごと止まる
+    return math.floor(found) + 1 if math.isfinite(found) else math.inf
 
 
 def _gone_after(values: Mapping[str, ParamInput], reach: float | None) -> float:
