@@ -12,13 +12,14 @@ YMM4 の「前景を塗りつぶし」「グラデーション」エフェクト
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import AnimatedValue, ParamValue
 from sashimono.effects.blending import BLEND_FUNCTIONS, BLEND_MODES
 from sashimono.effects.builtin import PRELUDE
-from sashimono.effects.definition import EffectDefinition, registry
+from sashimono.effects.definition import ClockMoment, EffectDefinition, registry
+from sashimono.effects.long_clip import MOVED_CELLS, Vector, flowing, moved_cells
 from sashimono.effects.spec import (
     MAX_GRADIENT_STOPS,
     CheckSpec,
@@ -88,8 +89,47 @@ _STOP_LOOKUP = (
     + f"    return offset{MAX_STOPS - 1};\n}}\n"
 )
 
+#: ノイズの種類（:data:`NOISE_KINDS` の番号）ごとの、升目の大きさ（大きさ 100% の画面の画素）
+#: 下の ``noise_raw`` に書いた数と同じ 載っていない種類は 48
+_NOISE_CELLS = {1: 1.0, 2: 35.0, 4: 25.0, 5: 60.0, 6: 30.0}
+
+
+def _paint_cell(numbers: Mapping[str, float], size: float) -> tuple[float, float]:
+    """升目の大きさ（合成の画素） ``size`` は大きさ 100% の時の長さ"""
+    return (
+        max(numbers["noise_scale_x"] * 0.01, 0.0001) * size,
+        max(numbers["noise_scale_y"] * 0.01, 0.0001) * size,
+    )
+
+
+def _paint_clock(
+    numbers: Mapping[str, float], moment: ClockMoment
+) -> Mapping[str, Sequence[Vector]]:
+    """流れるノイズの升目"""
+    kind = int(numbers["noise_kind"])
+    size = _NOISE_CELLS.get(kind, 48.0) * moment.pixel_scale
+    # 重ねる段は q * 2 + 13.7 を繰り返すので、足す数も段ごとに伸びる
+    steps = [(2.0**index, 13.7 * (2.0**index - 1.0)) for index in range(8)]
+    # 砂嵐の奥行きは 7 倍速い
+    rush = 7.0 if kind == 1 else 1.0
+    return moved_cells(
+        "paint",
+        moment,
+        travel=(
+            numbers["noise_x"] + numbers["speed_x"] * moment.time,
+            numbers["noise_y"] + numbers["speed_y"] * moment.time,
+        ),
+        flows=flowing(numbers, moment),
+        cell=_paint_cell(numbers, size),
+        start_cell=_paint_cell(moment.start or numbers, size),
+        steps=steps,
+        depth=(numbers["noise_z"] + numbers["speed_z"] * moment.time) * rush,
+    )
+
+
 _PAINT = (
     PRELUDE
+    + MOVED_CELLS
     + _STOP_UNIFORMS
     + """
 uniform int pattern;
@@ -202,23 +242,31 @@ float lattice_value(vec2 cell, float slice) {
     return fract((p.x + p.y) * p.z);
 }
 
-float smooth_value(vec2 q, float slice) {
+// 升目の値 step_ は奥行きの層のずれ、salt は色と段の別、extra は同じ升目の中の何個目か
+float cell_value(vec2 cell, int step_, float salt, float extra) {
+    ivec2 at = cell_number(cell);
+    int layer = layer_from + step_;
+    if (cell_far(at, layer)) return far_hash(ivec3(at, layer), salt + extra);
+    return lattice_value(vec2(at), float(layer) + salt * 31.0 + extra);
+}
+
+float smooth_value(vec2 q, int step_, float salt) {
     vec2 cell = floor(q);
     vec2 f = fract(q);
     vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
     if (noise_kind == 2) {
         // 粗いなめらか（Fractal）は格子の値をつなぐ 四角い粒が残る YMM4 の絵もそうだった
-        float a = lattice_value(cell, slice);
-        float b = lattice_value(cell + vec2(1.0, 0.0), slice);
-        float c = lattice_value(cell + vec2(0.0, 1.0), slice);
-        float d = lattice_value(cell + vec2(1.0, 1.0), slice);
+        float a = cell_value(cell, step_, salt, 0.0);
+        float b = cell_value(cell + vec2(1.0, 0.0), step_, salt, 0.0);
+        float c = cell_value(cell + vec2(0.0, 1.0), step_, salt, 0.0);
+        float d = cell_value(cell + vec2(1.0, 1.0), step_, salt, 0.0);
         return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
     }
     // なめらかな種類は勾配ノイズ 格子の値をつなぐと四角い粒が見える
     float corners[4];
     for (int k = 0; k < 4; ++k) {
         vec2 offset = vec2(float(k % 2), float(k / 2));
-        float a = lattice_value(cell + offset, slice) * 6.2831853;
+        float a = cell_value(cell + offset, step_, salt, 0.0) * 6.2831853;
         corners[k] = dot(vec2(cos(a), sin(a)), f - offset);
     }
     float n = mix(mix(corners[0], corners[1], u.x), mix(corners[2], corners[3], u.x), u.y);
@@ -227,36 +275,39 @@ float smooth_value(vec2 q, float slice) {
 
 // 奥行き（z）は整数の層の間を補間して、時間で滑らかに変わるようにする
 float layered(vec2 q, float z, float salt) {
-    float lower = floor(z) + salt * 31.0;
-    return mix(smooth_value(q, lower), smooth_value(q, lower + 1.0), fract(z));
+    float blend_ = layers_at(z);
+    return mix(smooth_value(q, 0, salt), smooth_value(q, 1, salt), blend_);
 }
 
-float fractal_sum(vec2 q, float z, float salt) {
+// still は流れを抜いた座標（升目の数）
+float fractal_sum(vec2 q, vec2 still, float z, float salt) {
     float total = 0.0;
     float weight = 0.5;
     float norm = 0.0;
     for (int i = 0; i < clamp(noise_octaves, 1, 8); ++i) {
-        float n = layered(q, z, salt + float(i));
+        float n = layered(cells_at(i, q, still), z, salt + float(i));
         // 乱流は 0.5 からの隔たりを裏返して足す 谷が白い筋になる（YMM4 の絵は明るい地に筋）
         total += weight * (turbulence ? 1.0 - abs(n * 2.0 - 1.0) : n);
         norm += weight;
         weight *= 0.5;
         q = q * 2.0 + 13.7;
+        still *= 2.0;
     }
     return total / max(norm, 1e-4);
 }
 
-float cell_noise(vec2 q, float z, float salt, bool distance_only) {
+float cell_noise(vec2 q, vec2 still, float z, float salt, bool distance_only) {
+    q = cells_at(0, q, still);
+    layers_at(z);
     vec2 cell = floor(q);
     float nearest = 10.0;
     float value = 0.0;
-    float slice = floor(z) + salt * 31.0;
     for (int j = -1; j <= 1; ++j) {
         for (int i = -1; i <= 1; ++i) {
             vec2 c = cell + vec2(i, j);
-            vec2 point = c + vec2(lattice_value(c, slice + 0.3), lattice_value(c, slice + 0.7));
+            vec2 point = c + vec2(cell_value(c, 0, salt, 0.3), cell_value(c, 0, salt, 0.7));
             float d = length(q - point);
-            if (d < nearest) { nearest = d; value = lattice_value(c, slice + 0.9); }
+            if (d < nearest) { nearest = d; value = cell_value(c, 0, salt, 0.9); }
         }
     }
     return distance_only ? clamp(nearest, 0.0, 1.0) : value;
@@ -269,7 +320,8 @@ float noise_raw(vec2 p, float salt) {
     // 粒の大きさ（下の 2〜60）は画面の画素 画質を落とした下書きでも粒が絵に対して同じ大きさに
     // 見えるよう、画面 1 画素あたりの画素数を掛ける 掛けないと下書きだけ粒が 2〜4 倍に粗くなる
     vec2 scale = max(vec2(noise_scale_x, noise_scale_y) * 0.01, vec2(0.0001)) * u_pixel_scale;
-    vec2 moved = rotated(p, -angle) + vec2(noise_x, noise_y) + vec2(speed_x, speed_y) * u_time;
+    vec2 still = rotated(p, -angle);
+    vec2 moved = still + vec2(noise_x, noise_y) + vec2(speed_x, speed_y) * u_time;
     float z = noise_z + speed_z * u_time;
     float v;
     if (noise_kind == 1) {
@@ -277,20 +329,22 @@ float noise_raw(vec2 p, float salt) {
         // 一様な灰になっていた（#177 大きさ 1000% の不透明度が YMM4 は 0.03〜0.97 に散り、
         // こちらは 0.5 の一枚だった） 升の大きさは大きさ 100% で 1 画素 YMM4 の絵は
         // 大きさ 1000% で隣の画素との相関が 0.98、8 画素離れて 0.22 だった
-        vec2 cell = floor(moved / scale);
-        float depth = z * 7.0;
-        float lower = floor(depth) + salt * 31.0;
-        v = mix(lattice_value(cell, lower), lattice_value(cell, lower + 1.0), fract(depth));
+        vec2 cell = floor(cells_at(0, moved / scale, still / scale));
+        float blend_ = layers_at(z * 7.0);
+        v = mix(cell_value(cell, 0, salt, 0.0), cell_value(cell, 1, salt, 0.0), blend_);
     } else if (noise_kind == 4 || noise_kind == 5) {
         float grain = noise_kind == 5 ? 60.0 : 25.0;
-        v = cell_noise(moved / (grain * scale), z, salt, noise_kind == 5);
+        v = cell_noise(
+            moved / (grain * scale), still / (grain * scale), z, salt, noise_kind == 5);
     } else if (noise_kind == 6) {
-        v = lattice_value(floor(moved / (30.0 * scale)), floor(z) + salt * 31.0);
+        vec2 cell = floor(cells_at(0, moved / (30.0 * scale), still / (30.0 * scale)));
+        layers_at(z);
+        v = cell_value(cell, 0, salt, 0.0);
     } else if (noise_kind == 2) {
-        v = fractal_sum(moved / (35.0 * scale), z, salt);
+        v = fractal_sum(moved / (35.0 * scale), still / (35.0 * scale), z, salt);
     } else {
         // なめらかな種類の値は 0.35〜0.65 ほどに収まる（YMM4 の絵と同じ散らばり）
-        v = fractal_sum(moved / (48.0 * scale), z, salt);
+        v = fractal_sum(moved / (48.0 * scale), still / (48.0 * scale), z, salt);
     }
     return v;
 }
@@ -632,6 +686,7 @@ def register_paint_effects() -> None:
                 ),
             ),
             fragment_shader=_PAINT,
+            clock=_paint_clock,
             unused=_paint_unused,
         )
     )

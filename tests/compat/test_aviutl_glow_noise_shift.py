@@ -443,6 +443,39 @@ class TestColourShiftOverOne:
         # 元が通常以外なら、越える物があっても前と同じ通常で置く
         assert _blend_of(bare, (self._shift(),), staging="add") == "normal"
 
+    @pytest.mark.parametrize(("broken", "way"), [(True, "normal"), (False, "over_unit")])
+    def test_an_effect_the_gpu_cannot_build_does_not_take_the_slower_way(
+        self,
+        draw: Callable[..., np.ndarray],
+        monkeypatch: pytest.MonkeyPatch,
+        broken: bool,
+        way: str,
+    ) -> None:
+        # シェーダを組めない効果は省いて描く それでも越えると数えると、絵は同じまま、全画面の
+        # 写しだけが毎フレーム残って遅くなる（PR #668 の CodeRabbit）
+        from sashimono.engine.gpu import compositor
+        from sashimono.engine.gpu import effects as gpu_effects
+        from sashimono.engine.gpu.glutil import Program, ShaderError
+
+        shader = registry.require("color_shift").fragment_shader
+
+        def build(vertex: str, fragment: str) -> Program:
+            if broken and fragment == shader:
+                raise ShaderError("試験")
+            return Program(vertex, fragment)
+
+        ways: list[str] = []
+        plain = compositor.Compositor.draw_handle
+
+        def noted(self: compositor.Compositor, *args: Any, **options: Any) -> None:
+            ways.append(options.get("blend", "normal"))
+            plain(self, *args, **options)
+
+        monkeypatch.setattr(gpu_effects, "Program", build)
+        monkeypatch.setattr(compositor.Compositor, "draw_handle", noted)
+        draw(_square(200), (self._shift(), registry.require("exposure").create()))
+        assert ways == [way]
+
     def test_a_picture_drawn_as_normal_keeps_its_own_way(self) -> None:
         # 3D の板・直前オブジェクトの写し・フィルタの台本などは、クリップを通常にして中間の
         # 画面へ描く 元が加算なら越える色を見ず前と同じ通常で、元が通常なら越える色を受け取る

@@ -54,6 +54,8 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
     light = is_light(clip)
     # キーをずらして渡すのは、前の時刻を読むモーションブラーがある時だけ ずらすと読む側が
     # キーを全部写して並びを確かめ直すので、無い時は止めた値のまま渡す（前と同じ重さ）
+    # 時計を持つ効果（流れるノイズなど）にも渡す 止めた値だけでは「動く速さ」と分からず、
+    # 速さが 0 を通るフレームだけ模様が入れ替わる（#676）
     moving = _blurs_motion(clip.effects) or any(_blurs_motion(group.effects) for _, group in groups)
     for _, group in groups:
         local = frame - group.timeline_start
@@ -68,7 +70,8 @@ def grouped(clip: Clip, groups: Sequence[tuple[Track, Clip]], frame: int) -> Cli
             definition = registry.get(effect.kind)
             params = (
                 _shifted(effect.params, shift)
-                if moving and definition is not None and moves_picture(definition)
+                if definition is not None
+                and (definition.clock is not None or (moving and moves_picture(definition)))
                 else _frozen(effect.params, local)
             )
             applied = replace(effect, params=params)

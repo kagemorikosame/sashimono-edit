@@ -12,13 +12,26 @@ YMM4 の配布テンプレートに出てくるものを、同じ効き方にな
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+from collections.abc import Mapping, Sequence
 
 from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import ParamValue
 from sashimono.effects.builtin import PIECE_PRELUDE, PRELUDE
-from sashimono.effects.definition import EffectDefinition, Pieces, registry
+from sashimono.effects.definition import ClockMoment, EffectDefinition, Pieces, registry
 from sashimono.effects.easing import EASING_KINDS, EASING_MODES
+from sashimono.effects.long_clip import (
+    MOVED_CELLS,
+    TICK_LIMIT,
+    TICKS,
+    Vector,
+    column,
+    flowing,
+    moved_cells,
+    random_clock,
+    tick,
+    turn,
+)
 from sashimono.effects.manner import AVIUTL, AVIUTL_TREMBLE, manner_spec
 from sashimono.effects.spec import CheckSpec, GridSpec, SelectSpec, TrackSpec, ValueSpec
 
@@ -66,7 +79,7 @@ float hidden_signed() {
     float amount = 0.0;
     if (effect_in && u_time < span) amount = 1.0 - ease(u_time / span, easing, easing_mode);
     if (effect_out) {
-        float remaining = (u_duration - u_time) / span;
+        float remaining = u_remaining / span;
         if (remaining < 1.0) {
             float leaving = 1.0 - ease(remaining, easing, easing_mode);
             // 登場と退場が重なる短いクリップは、大きく動いている方を取る
@@ -82,14 +95,23 @@ float hidden_amount() {
 """
 
 #: 乱数を取り直す区切り 間隔が 0 なら毎フレーム
-_STEP = """
-float random_tick() {
-    return interval > 0.0 ? floor(u_time / interval) : floor(u_frame + 0.5);
+#: 回数の少ないうちは前からの式、先は整数のまま混ぜる乱数（:mod:`sashimono.effects.long_clip`）
+_STEP = (
+    TICKS
+    + """
+int random_tick() {
+    float near_number = interval > 0.0 ? floor(u_time / interval) : floor(u_frame + 0.5);
+    return tick_number(random_column, near_number);
 }
-float random_signed(float tick, float salt) {
-    return hash(vec2(tick * 0.731 + float(seed) * 13.1, salt)) * 2.0 - 1.0;
+float column_random(int number, float salt) {
+    if (tick_far(random_column, number)) return far_hash(ivec3(number, seed, 0), salt);
+    return hash(vec2(float(number) * 0.731 + float(seed) * 13.1, salt));
+}
+float random_signed(int number, float salt) {
+    return column_random(number, salt) * 2.0 - 1.0;
 }
 """
+)
 
 #: 行って戻る動き 0 → 1 → 0 を ``interval`` 秒で 1 往復
 #: 中央揃え（元の位置を挟んで振れる）は :func:`repeat_swing` で -0.5〜0.5 を返す
@@ -99,10 +121,12 @@ float random_signed(float tick, float salt) {
 #: 頭から振れ切った所にいると、動きが 4 分の 1 周期ずれて縁の差が 45 ほど出ていた（#205）
 #: Out の中央揃え（ジャンプ繰り返し Circ・Out）は頭で振れ切った所にいて、今の式と合う
 #: In と、中央揃えでない往復は測った物が無いので今の式のまま
+#: 周期の中のどこかは CPU の倍精度で出す（:func:`_wave_clock`） シェーダで割ると、長いクリップの
+#: 後ろで何フレームも同じ所に留まってから飛ぶ
 _WAVE = """
+uniform vec4 wave_turn;
 float repeat_wave_at(float shift) {
-    float span = max(interval, 0.0001);
-    float phase = fract(u_time / span + shift);
+    float phase = fract(wave_turn.x + shift);
     float there = phase < 0.5 ? phase * 2.0 : 2.0 - phase * 2.0;
     return ease(there, easing, easing_mode);
 }
@@ -113,6 +137,36 @@ float repeat_swing() {
     return repeat_wave_at(easing_mode == 2 ? 0.25 : 0.0) - 0.5;
 }
 """
+
+
+def _wave_clock(
+    numbers: Mapping[str, float], moment: ClockMoment
+) -> Mapping[str, Sequence[Vector]]:
+    """行って戻る動きの、周期の中のどこか"""
+    return {"wave_turn": [(turn(moment.time, max(numbers["interval"], 0.0001)), 0.0, 0.0, 0.0)]}
+
+
+def _shake_clock(
+    numbers: Mapping[str, float], moment: ClockMoment
+) -> Mapping[str, Sequence[Vector]]:
+    """ランダム移動の乱数の番号 AviUtl2 の 振動 と 震える は周期をフレームで数える"""
+    manner = int(numbers["manner"])
+    if manner == 0:
+        now, place = 0, 0.0
+        shown = random_clock(numbers, moment)["random_column"]
+    else:
+        # 振動の周期はフレームの整数へ丸める（shake_offset と同じ）
+        period = numbers["period"]
+        if manner == 1:
+            period = max(math.floor(period + 0.5), 1.0)
+        still = manner == 2 and period < 0.5
+        now = moment.frame if still else tick(moment.frame / period)
+        place = 0.0 if still else max(moment.frame / period - now, 0.0)
+        shown = [column(now, TICK_LIMIT)]
+    return {
+        "random_column": shown,
+        "random_place": [(place, 0.0, 0.0, 0.0)],
+    }
 
 
 _RANDOM_MOVE = _shader(
@@ -129,6 +183,13 @@ uniform float angle;
 uniform bool random_strength;
 uniform float period;
 uniform int manner;
+uniform vec4 random_place;   // 番号の間のどこか（0〜1） 番号と一組で使う
+
+// 番号の間のどこか 番号が CPU の物なら CPU の、シェーダで割った物ならシェーダの端数を取る
+// 別々に取ると、丸めで番号が 1 つ違ったフレームだけ、隣の区間の端数と組んで跳ぶ
+float place_after(float near_place) {
+    return random_column.w > 0.5 ? random_place.x : near_place;
+}
 
 // AviUtl2 の 振動 周期（フレーム）ごとに向きを裏返し、半周期の正弦で行って戻る
 // ランダムに強さを変える は半周期ごと・軸ごとに振れ幅を 0〜1 倍で選び直す 周期 1 は正弦が
@@ -137,15 +198,16 @@ uniform int manner;
 // （#604 ``tools/aviutl_motion_effect_probes.py`` の m6sh）
 vec3 shake_offset() {
     float n = max(floor(period + 0.5), 1.0);
-    float k = floor(u_frame / n + 1e-4);
-    float side = mod(k, 2.0) < 0.5 ? 1.0 : -1.0;
+    int k = tick_number(random_column, floor(u_frame / n + 1e-4));
+    float side = (k & 1) == 0 ? 1.0 : -1.0;
     vec3 amount = vec3(1.0);
     if (random_strength) {
-        amount = vec3(hash(vec2(k * 0.731 + float(seed) * 13.1, 11.0)),
-                      hash(vec2(k * 0.731 + float(seed) * 13.1, 12.0)),
-                      hash(vec2(k * 0.731 + float(seed) * 13.1, 13.0)));
+        amount = vec3(column_random(k, 11.0),
+                      column_random(k, 12.0),
+                      column_random(k, 13.0));
     }
-    float swing = n < 1.5 ? (random_strength ? 1.0 : 0.0) : sin(PI * (u_frame - k * n) / n);
+    float swing = n < 1.5 ? (random_strength ? 1.0 : 0.0)
+                          : sin(PI * place_after((u_frame - float(k) * n) / n));
     vec3 v = side * swing * amount;
     return vec3(v.x * range_x, -v.y * range_y, v.z * range_z);
 }
@@ -157,16 +219,19 @@ vec3 shake_offset() {
 // 角度は整数の度にならなかった（間隔 3・角度 30 で 21.14 や 22.71 間隔 0 は同じ測り方で
 // 0.01 度以内に整数） 位置だけを結んだ後に画素へ丸め、角度は結んだ値のまま使う
 // （#645 のレビュー ``tools/aviutl_motion_effect_probes.py`` の m6tr02 m6tr05 m6tr06）
-float tremble_pick(float k, float salt, float reach) {
-    float r = hash(vec2(k * 0.731 + float(seed) * 13.1, salt));
+float tremble_pick(int k, float salt, float reach) {
+    float r = column_random(k, salt);
     return floor(r * (2.0 * floor(reach + 0.5) + 1.0)) - floor(reach + 0.5);
 }
 float tremble_value(float salt, float reach) {
-    if (period < 0.5) return tremble_pick(floor(u_frame + 0.5), salt, reach);
-    float k = floor(u_frame / period);
-    float w = u_frame / period - k;
-    float a = (hash(vec2(k * 0.731 + float(seed) * 13.1, salt)) * 2.0 - 1.0) * reach;
-    float b = (hash(vec2((k + 1.0) * 0.731 + float(seed) * 13.1, salt)) * 2.0 - 1.0) * reach;
+    if (period < 0.5) {
+        return tremble_pick(tick_number(random_column, floor(u_frame + 0.5)), salt, reach);
+    }
+    int k = tick_number(random_column, floor(u_frame / period));
+    // 位置は画素へ丸めるので、端数の出し方を変えると、頭の絵でも丸めの向きが変わる所が出る
+    float w = place_after(u_frame / period - float(k));
+    float a = (column_random(k, salt) * 2.0 - 1.0) * reach;
+    float b = (column_random(k + 1, salt) * 2.0 - 1.0) * reach;
     return mix(a, b, 0.5 - 0.5 * cos(PI * w));
 }
 // 位置のずれは画面の画素で整数にしてから合成の画素へ縮める 振幅（px）は画質を落とした
@@ -195,7 +260,7 @@ void main() {
         frag_color = sample_pixel(object_center() + mat2(c, s, -s, c) * p);
         return;
     }
-    float tick = random_tick();
+    int tick = random_tick();
     vec2 offset = vec2(random_signed(tick, 1.0) * range_x, random_signed(tick, 2.0) * range_y);
     float scale = depth_scale(random_signed(tick, 3.0) * range_z);
     vec2 centre = object_center() + offset;
@@ -299,7 +364,7 @@ uniform int seed;
     + _STEP
     + """
 void main() {
-    float tick = random_tick();
+    int tick = random_tick();
     vec3 angles = vec3(0.0, 0.0, random_signed(tick, 7.0) * angle_z);
     if (three_d) {
         angles.x = random_signed(tick, 5.0) * angle_x;
@@ -365,20 +430,10 @@ void main() {
 #: 終わり（``(フレーム + 1) / fps``）で数え、周期の区切りのフレームは前の周期の終わりに入る
 #: 頭のフレームから数えると、点滅割合 50 の白い四角が 1 フレーム早く消えた
 _BLINK = """
+uniform vec4 blink_place;   // 周期の中の時刻と、周期の長さ（_opacity_clock）
 float blink_level() {
-    // 速さ（1 秒の回数）のまま持って描くときに逆数にする 周期へ直してから値を結ぶと、
-    // 速さを動かしたときの途中の周期が AviUtl2 と違う（1 から 4 の途中 2.5 で 0.625 秒）
-    // 0 は止まった点滅 周期の頭のまま進まない
-    float span = rate > 1e-4 ? 1.0 / rate : 1e6;
-    // 周期の中の時刻はフレームの終わりの時刻から求め、区切りちょうどは前の周期の終わりにする
-    // 周期の番号を頭の時刻で数えると、周期がフレームの長さで割り切れないとき
-    // （60fps・速さ 7）に周期より先の時刻を見て、点滅割合 100 でも消えた
-    float t = u_time + 1.0 / max(u_fps, 1.0);
-    float cycle = max(ceil(t / span - 1e-4) - 1.0, 0.0);
-    // 長く続くと周期の番号が float の刻みより細かい差で 1 つずれ、周期より先の時刻を見ることが
-    // ある（60fps・速さ 59.99 の 1 万 8 千フレーム目あたり） 周期の終わりで止め、点滅割合 100 は
-    // 消える側へ入れない
-    float u = min(t - cycle * span, span);
+    float u = blink_place.x;
+    float span = blink_place.y;
     float on_span = clamp(duty / 100.0, 0.0, 1.0) * span;
     if (duty >= 100.0 || u <= on_span + 1e-5) {
         float ramp = (1.0 - clamp(rise / 100.0, 0.0, 1.0)) * on_span;
@@ -388,6 +443,25 @@ float blink_level() {
     return ramp > 1e-5 ? clamp(1.0 - (u - on_span) / ramp, 0.0, 1.0) : 0.0;
 }
 """
+
+
+def _opacity_clock(
+    numbers: Mapping[str, float], moment: ClockMoment
+) -> Mapping[str, Sequence[Vector]]:
+    """行って戻る濃さと、AviUtl2 の 点滅 の周期の中のどこか"""
+    # 速さ（1 秒の回数）のまま持って描くときに逆数にする 周期へ直してから値を結ぶと、
+    # 速さを動かしたときの途中の周期が AviUtl2 と違う（1 から 4 の途中 2.5 で 0.625 秒）
+    # 0 は止まった点滅 周期の頭のまま進まない
+    span = 1.0 / numbers["rate"] if numbers["rate"] > 1e-4 else 1e6
+    # 周期の中の時刻はフレームの終わりの時刻から求め、区切りちょうどは前の周期の終わりにする
+    # 周期の番号を頭の時刻で数えると、周期がフレームの長さで割り切れないとき
+    # （60fps・速さ 7）に周期より先の時刻を見て、点滅割合 100 でも消えた
+    # 周期の終わりで止め、点滅割合 100 は消える側へ入れない
+    until = moment.time + 1.0 / max(moment.fps, 1.0)
+    cycle = max(math.ceil(until / span - 1e-4) - 1, 0)
+    place = min(until - cycle * span, span)
+    return {**_wave_clock(numbers, moment), "blink_place": [(place, span, 0.0, 0.0)]}
+
 
 _REPEAT_OPACITY = _shader(
     """
@@ -474,8 +548,10 @@ void main() {
 _JUMP_SHAPE = """
 const float JUMP_EDGE = 0.0001;
 
+uniform vec4 jump_place;   // 周期の中の時刻（jump_clock）
+
 void jump_shape(
-    float time, float height, float stretch, float period, float distortion, float interval,
+    float height, float stretch, float period, float distortion, float interval,
     out vec2 lifted, out vec2 tall, out vec2 flat_
 ) {
     lifted = vec2(0.0);
@@ -483,7 +559,7 @@ void jump_shape(
     flat_ = vec2(1.0);
     float flight = max(period, 0.01);
     float rest = max(interval, 0.0);
-    float phase = mod(time, flight + rest);
+    float phase = jump_place.x;
     if (phase > JUMP_EDGE && phase < flight - JUMP_EDGE) {
         lifted = vec2(0.0, height * sin(PI * phase / flight));
         float grow = max(1.0 + stretch / 100.0, 0.0001);
@@ -494,6 +570,13 @@ void jump_shape(
     }
 }
 """
+
+
+def jump_clock(numbers: Mapping[str, float], moment: ClockMoment) -> Mapping[str, Sequence[Vector]]:
+    """跳ねる動きの、周期の中の時刻"""
+    span = max(numbers["period"], 0.01) + max(numbers["interval"], 0.0)
+    return {"jump_place": [(moment.time % span, 0.0, 0.0, 0.0)]}
+
 
 _INOUT_JUMP = _shader(
     """
@@ -522,7 +605,7 @@ void main() {
         travel = (reverse_in ? -1.0 : 1.0) * (1.0 - u_time / span);
         jumping = true;
     }
-    float from_end = u_time - (u_duration - span);
+    float from_end = span - u_remaining;
     if (effect_out && from_end > 0.0) {
         travel = (reverse_out ? -1.0 : 1.0) * clamp(from_end / span, 0.0, 1.0);
         jumping = true;
@@ -532,7 +615,7 @@ void main() {
     vec2 tall = vec2(1.0);
     vec2 flat_ = vec2(1.0);
     if (jumping) {
-        jump_shape(u_time, height, stretch, period, distortion, interval, lifted, tall, flat_);
+        jump_shape(height, stretch, period, distortion, interval, lifted, tall, flat_);
     }
 
     vec2 centre = object_center();
@@ -566,7 +649,7 @@ float aviutl2_getup() {
     // hidden_signed と同じ決め方）
     float span = max(effect_time, 0.0001);
     float coming = effect_in ? aviutl2_tilt(u_time / span) : 0.0;
-    float leaving = effect_out ? aviutl2_tilt((u_duration - u_time) / span) : 0.0;
+    float leaving = effect_out ? aviutl2_tilt(u_remaining / span) : 0.0;
     return abs(leaving) > abs(coming) ? leaving : coming;
 }
 """
@@ -701,9 +784,13 @@ void main() {
 #: 位置 はずれの幅で、絵の大きさの 位置 / 2 倍まで（1.5 で横 ±130・4 で ±390 画素） 0 以下でずれない
 #: ぼかし は帯に沿って伸びるぶれで、1 のとき帯の長さの 0.28 倍ほど伸びた
 #: 乱数の並びは AviUtl2 と同じにできないので、数が合うように作った
-_SCATTER = """
+_SCATTER = (
+    TICKS
+    + """
 float scatter_random(float salt) {
-    return hash(vec2(floor(u_frame + 0.5) * 0.731 + 17.3, salt));
+    int number = tick_number(random_column, floor(u_frame + 0.5));
+    if (tick_far(random_column, number)) return far_hash(number, salt);
+    return hash(vec2(float(number) * 0.731 + 17.3, salt));
 }
 vec4 scatter_pixel(vec2 pixel) {
     vec2 size = object_size();
@@ -733,6 +820,15 @@ vec4 scatter_pixel(vec2 pixel) {
     return vec4(color.rgb, color.a * strength);
 }
 """
+)
+
+
+def _scatter_clock(
+    _numbers: Mapping[str, float], moment: ClockMoment
+) -> Mapping[str, Sequence[Vector]]:
+    """帯を選び直す番号（毎フレーム）"""
+    return {"random_column": [column(moment.frame, TICK_LIMIT)]}
+
 
 _INOUT_BLUR = _shader(
     """
@@ -749,7 +845,7 @@ void main() {
         // 帯の出る間はイージングで決めない 標準で 出だしが跳ぶ曲線 を選んだままだと、
         // 時間の途中で hidden_amount() が 0 になって帯が消える（欄は隠れて直せない）
         float span = max(effect_time, 0.0001);
-        bool showing = (effect_in && u_time < span) || (effect_out && u_duration - u_time < span);
+        bool showing = (effect_in && u_time < span) || (effect_out && u_remaining < span);
         if (u_pass == 1 || !showing) {
             frag_color = texture(u_texture, v_uv);
             return;
@@ -807,13 +903,22 @@ void main() {
 """
 )
 
+
+def _distort_clock(
+    numbers: Mapping[str, float], moment: ClockMoment
+) -> Mapping[str, Sequence[Vector]]:
+    """波の進みの小数部 周期 0 は進まない"""
+    period = numbers["period"]
+    return {"travelled": [(turn(moment.time, period) if period > 0.0 else 0.0, 0.0, 0.0, 0.0)]}
+
+
 _WAVE_DISTORT = _shader(
     """
 uniform float angle;
 uniform float direction;
 uniform float amplitude;
 uniform float wavelength;
-uniform float period;
+uniform vec4 travelled;
 
 void main() {
     // angle の向きに進む波で、direction の向きへ揺らす
@@ -821,7 +926,7 @@ void main() {
     vec2 travel = vec2(cos(radians(angle)), sin(radians(angle)));
     vec2 sway = vec2(cos(radians(direction)), sin(radians(direction)));
     float distance = dot(pixel - object_center(), travel);
-    float phase = distance / max(wavelength, 1.0) - (period > 0.0 ? u_time / period : 0.0);
+    float phase = distance / max(wavelength, 1.0) - travelled.x;
     frag_color = sample_pixel(pixel - sway * amplitude * sin(2.0 * PI * phase));
 }
 """
@@ -1320,8 +1425,42 @@ void main() {
 )
 
 
+#: ノイズで歪める の粒の大きさ（大きさ 100% の画面の画素） シェーダの中の 50 と同じ
+_WARP_CELL = 50.0
+#: 画素ごとのばらばらな値（ランダム）は、粒を縦横 40 に分けて引く
+_WARP_FINE = 40.0
+
+
+def _warp_cell(numbers: Mapping[str, float], moment: ClockMoment) -> tuple[float, float]:
+    """粒の大きさ（合成の画素） シェーダの ``scale`` と同じ"""
+    size = _WARP_CELL * moment.pixel_scale / 100.0
+    return max(numbers["scale_x"] * size, 1.0), max(numbers["scale_y"] * size, 1.0)
+
+
+def _warp_clock(
+    numbers: Mapping[str, float], moment: ClockMoment
+) -> Mapping[str, Sequence[Vector]]:
+    """流れるノイズの升目"""
+    fine = int(numbers["noise"]) == 2
+    return moved_cells(
+        "warp",
+        moment,
+        travel=(
+            numbers["offset_x"] + numbers["speed_x"] * moment.time,
+            numbers["offset_y"] + numbers["speed_y"] * moment.time,
+        ),
+        flows=flowing(numbers, moment),
+        cell=_warp_cell(numbers, moment),
+        start_cell=_warp_cell(moment.start or numbers, moment),
+        steps=[(_WARP_FINE if fine else 2.0**index, 0.0) for index in range(8)],
+        depth=(numbers["offset_z"] + numbers["speed_z"] * moment.time)
+        / max(numbers["scale_z"], 1.0),
+    )
+
+
 _NOISE_DISPLACEMENT = _shader(
-    """
+    MOVED_CELLS
+    + """
 uniform float amount_x;
 uniform float amount_y;
 uniform int noise;
@@ -1339,25 +1478,34 @@ uniform float scale_x;
 uniform float scale_y;
 uniform float scale_z;
 
-float value_noise(vec2 p, float slice) {
+// 升目の値 step_ は奥行きの層のずれ、salt は横と縦のずれの別、extra は同じ升目の中の何個目か
+float cell_hash(vec2 cell, int step_, float salt, float extra) {
+    ivec2 at = cell_number(cell);
+    int layer = layer_from + step_;
+    if (cell_far(at, layer)) return far_hash(ivec3(at, layer), salt + extra);
+    return hash(vec2(at) + (float(layer) * 17.0 + salt) + extra);
+}
+
+float value_noise(vec2 p, int step_, float salt) {
     vec2 cell = floor(p);
     vec2 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
-    float a = hash(cell + slice);
-    float b = hash(cell + vec2(1.0, 0.0) + slice);
-    float c = hash(cell + vec2(0.0, 1.0) + slice);
-    float d = hash(cell + vec2(1.0, 1.0) + slice);
+    float a = cell_hash(cell, step_, salt, 0.0);
+    float b = cell_hash(cell + vec2(1.0, 0.0), step_, salt, 0.0);
+    float c = cell_hash(cell + vec2(0.0, 1.0), step_, salt, 0.0);
+    float d = cell_hash(cell + vec2(1.0, 1.0), step_, salt, 0.0);
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-float channel(vec2 p, float z, float salt) {
-    float slice = floor(z) * 17.0 + salt;
-    float next = slice + 17.0;
-    float blend = fract(z);
+// p は u_time から出した位置、still は流れを抜いた位置（どちらも升目の数）
+float channel(vec2 p, vec2 still, float z, float salt) {
+    float blend = layers_at(z);
     if (noise == 2) {
         // 画素ごとのばらばらな値
-        return mix(hash(floor(p * 40.0) + slice), hash(floor(p * 40.0) + next), blend);
+        vec2 dot_ = floor(cells_at(0, p * 40.0, still * 40.0));
+        return mix(cell_hash(dot_, 0, salt, 0.0), cell_hash(dot_, 1, salt, 0.0), blend);
     }
+    if (noise != 1) p = cells_at(0, p, still);
     if (noise == 3 || noise == 4) {
         // ボロノイは近い点の面ごとの値、セルは近い点までの距離
         vec2 cell = floor(p);
@@ -1366,27 +1514,29 @@ float channel(vec2 p, float z, float salt) {
         for (int j = -1; j <= 1; ++j) {
             for (int i = -1; i <= 1; ++i) {
                 vec2 c = cell + vec2(i, j);
-                vec2 point = c + vec2(hash(c + slice + 0.3), hash(c + slice + 0.7));
+                vec2 point = c + vec2(cell_hash(c, 0, salt, 0.3), cell_hash(c, 0, salt, 0.7));
                 float d = length(p - point);
-                if (d < nearest) { nearest = d; value = hash(c + slice + 0.9); }
+                if (d < nearest) { nearest = d; value = cell_hash(c, 0, salt, 0.9); }
             }
         }
         return noise == 3 ? value : clamp(nearest, 0.0, 1.0);
     }
     if (noise == 0) {
         // ブロック 格子ごとに一様
-        return mix(hash(floor(p) + slice), hash(floor(p) + next), blend);
+        vec2 cell = floor(p);
+        return mix(cell_hash(cell, 0, salt, 0.0), cell_hash(cell, 1, salt, 0.0), blend);
     }
     // パーリン風 オクターブを重ねた滑らかなノイズ
     float total = 0.0;
     float weight = 0.5;
     float norm = 0.0;
-    vec2 q = p;
+    float grown = 1.0;
     for (int i = 0; i < clamp(octaves, 1, 8); ++i) {
-        total += weight * mix(value_noise(q, slice), value_noise(q, next), blend);
+        vec2 q = cells_at(i, p * grown, still * grown);
+        total += weight * mix(value_noise(q, 0, salt), value_noise(q, 1, salt), blend);
         norm += weight;
         weight *= 0.5;
-        q *= 2.0;
+        grown *= 2.0;
     }
     return total / max(norm, 0.0001);
 }
@@ -1401,7 +1551,9 @@ void main() {
     vec2 position = (pixel + vec2(offset_x, offset_y) + vec2(speed_x, speed_y) * u_time) / scale;
     float z = (offset_z + speed_z * u_time) / max(scale_z, 1.0);
 
-    vec2 n = vec2(channel(position, z, 0.0), channel(position, z, 57.0)) * 2.0 - 1.0;
+    vec2 n = vec2(
+        channel(position, pixel / scale, z, 0.0), channel(position, pixel / scale, z, 57.0)
+    ) * 2.0 - 1.0;
     // しきい値は写さない（読み込みが記録に残す） 前は小さい値を 0 に切っていて、ずれが
     // しきい値の所で跳び、水の中風の縞が横の帯に切れた YMM4 の絵は切れず、しきい値 30 で
     // ずれがどこも 23〜155 の下向きになった（0 にならない） 式はまだ分かっていない（#210）
@@ -1508,7 +1660,7 @@ void main() {
     float hidden = 0.0;
     if (effect_in) hidden = max(hidden, 1.0 - ease((u_time - wait_) / span, easing, easing_mode));
     if (effect_out) {
-        hidden = max(hidden, ease((u_time - (u_duration - span)) / span, easing, easing_mode));
+        hidden = max(hidden, ease((span - u_remaining) / span, easing, easing_mode));
     }
     float along = 1.0 - clamp(hidden, 0.0, 1.0);
 
@@ -1563,9 +1715,9 @@ void main() {
     // クリップ先頭からのフレーム数で測ると、退場の頃には毎フレーム境界をまたいで
     // 点きっぱなしになり、退場しても絵が消えない
     float span_frames = max(effect_time * max(u_fps, 1.0), 1.0);
-    float total = max(u_duration * max(u_fps, 1.0), 1.0);
     float when = effect_in ? u_frame : span_frames;
-    if (effect_out) when = min(when, total - u_frame);
+    // フレームの数は整数なので、割った秒から戻す時の端数を落とす
+    if (effect_out) when = min(when, floor(u_remaining * max(u_fps, 1.0) + 0.5));
     when = max(when, 0.0);
 
     // 数えるのは**次のフレームまで**の積み上げ 現在までで測ると、
@@ -1642,6 +1794,7 @@ def register_motion_effects() -> None:
                 ),
             ),
             fragment_shader=_RANDOM_MOVE,
+            clock=_shake_clock,
         ),
         EffectDefinition(
             kind="random_zoom",
@@ -1656,6 +1809,7 @@ def register_motion_effects() -> None:
                 *_pivot_specs(),
             ),
             fragment_shader=_RANDOM_ZOOM,
+            clock=random_clock,
         ),
         EffectDefinition(
             kind="random_rotate",
@@ -1671,6 +1825,7 @@ def register_motion_effects() -> None:
                 *_pivot_specs(),
             ),
             fragment_shader=_RANDOM_ROTATE,
+            clock=random_clock,
         ),
         EffectDefinition(
             kind="repeat_move",
@@ -1687,6 +1842,7 @@ def register_motion_effects() -> None:
                 *_easing(),
             ),
             fragment_shader=_REPEAT_MOVE,
+            clock=_wave_clock,
         ),
         EffectDefinition(
             kind="repeat_rotate",
@@ -1705,6 +1861,7 @@ def register_motion_effects() -> None:
                 *_pivot_specs(),
             ),
             fragment_shader=_REPEAT_ROTATE,
+            clock=_wave_clock,
         ),
         EffectDefinition(
             kind="repeat_opacity",
@@ -1724,6 +1881,7 @@ def register_motion_effects() -> None:
                 manner_spec(),
             ),
             fragment_shader=_REPEAT_OPACITY,
+            clock=_opacity_clock,
         ),
         EffectDefinition(
             kind="inout_move",
@@ -1781,6 +1939,7 @@ def register_motion_effects() -> None:
                 TrackSpec("offset_y", tr_later("開始 Y"), -4000, 4000, 0, step=1, unit="px"),
             ),
             fragment_shader=_INOUT_JUMP,
+            clock=jump_clock,
         ),
         EffectDefinition(
             kind="inout_getup",
@@ -1868,6 +2027,7 @@ def register_motion_effects() -> None:
                 TrackSpec("spread", tr_later("位置のずれ"), -10, 10, 0, step=0.1),
             ),
             fragment_shader=_INOUT_BLUR,
+            clock=_scatter_clock,
             passes=2,
             unused=_scatter_unused,
             pass_count=_scatter_passes,
@@ -1908,6 +2068,7 @@ def register_motion_effects() -> None:
                 TrackSpec("period", tr_later("周期"), 0, 60, 1, step=0.01, unit=tr_later("秒")),
             ),
             fragment_shader=_WAVE_DISTORT,
+            clock=_distort_clock,
         ),
         EffectDefinition(
             kind="mesh_deform",
@@ -2059,6 +2220,7 @@ def register_motion_effects() -> None:
                 TrackSpec("scale_z", tr_later("大きさ Z"), 1, 10000, 100, unit="%"),
             ),
             fragment_shader=_NOISE_DISPLACEMENT,
+            clock=_warp_clock,
         ),
     )
     for definition in definitions:

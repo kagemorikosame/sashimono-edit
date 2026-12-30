@@ -576,6 +576,9 @@ class EffectProcessor:
             program.set_float("u_time", float(frame) / fps if fps else 0.0)
             program.set_float("u_fps", fps)
             program.set_float("u_duration", float(self._duration) / fps if fps else 0.0)
+            # 倍精度で引いてから渡す シェーダで引くと、10 時間の終わりで 1/256 秒刻みになる
+            remaining = float(self._duration - frame) / fps if fps else 0.0
+            program.set_float("u_remaining", remaining)
             program.set_vec4("u_object", self._object)
             program.set_vec4("u_object_exact", self._exact)
             program.set_vec2("u_origin", self._origin)
@@ -1179,13 +1182,20 @@ class EffectProcessor:
         """時刻から倍精度で出しておく数（:attr:`EffectDefinition.clock`） 無いエフェクトは空"""
         if definition.clock is None:
             return {}
-        numbers = {
-            spec.name: spec.scaled_at(
-                spec.coerce(effect.params.get(spec.name)), frame, self.pixel_scale
-            )
-            for spec in definition.parameters
-            if isinstance(spec, TrackSpec)
-        }
+        numbers: dict[str, float] = {}
+        start: dict[str, float] = {}
+        moving: set[str] = set()
+        for spec in definition.parameters:
+            if isinstance(spec, TrackSpec):
+                value = spec.coerce(effect.params.get(spec.name))
+                numbers[spec.name] = spec.scaled_at(value, frame, self.pixel_scale)
+                if value.is_animated:
+                    moving.add(spec.name)
+                    start[spec.name] = spec.scaled_at(value, 0, self.pixel_scale)
+            elif isinstance(spec, SelectSpec):
+                numbers[spec.name] = float(
+                    spec.index_of(spec.coerce(effect.params.get(spec.name, spec.default)))
+                )
         # シェーダが画面の画素へ戻すとき（scenery_half）と同じ下限で割る
         scale = max(self.pixel_scale, 1e-4)
         return definition.clock(
@@ -1195,6 +1205,10 @@ class EffectProcessor:
                 time=frame / fps if fps else 0.0,
                 width=self.width / scale,
                 height=self.height / scale,
+                pixel_scale=self.pixel_scale,
+                fps=fps,
+                start={**numbers, **start},
+                moving=frozenset(moving),
             ),
         )
 
@@ -1302,6 +1316,10 @@ class EffectProcessor:
         self._blit.set_bool("u_flip", False)
         self._blit.bind_texture("u_texture", source.color)
         self._quad.draw()
+
+    def draws(self, effect: Effect) -> bool:
+        """シェーダを組めて、実際に掛けられるエフェクトか 組めない物は省いて描く"""
+        return self._compile(effect) is not None
 
     def _compile(self, effect: Effect) -> _Compiled | None:
         """エフェクトのシェーダを用意する 描画を伴わないものは ``None``
