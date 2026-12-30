@@ -19,6 +19,7 @@ import av
 import av.video.codeccontext
 import av.video.frame
 
+from sashimono import native
 from sashimono.engine.worker import WorkerError, WorkerUnavailableError, run_in_process
 
 __all__ = [
@@ -32,6 +33,7 @@ __all__ = [
     "PROBE_BIT_RATE",
     "PROBE_TIMEOUT_S",
     "VP9_OPTIONS",
+    "X264_WITHOUT_AVX512",
     "MonotonicProgress",
     "ProbeMemory",
     "encoder_options",
@@ -91,6 +93,14 @@ AMF_PEAK_RATIO = (3, 2)
 #: 17 ms だが大きさが 1.6 倍になり、同じビットレートで画が粗くなるので選ばない
 VP9_OPTIONS = {"deadline": "good", "cpu-used": "4", "row-mt": "1"}
 
+#: AVX-512 を持つ CPU で libx264 へ渡す選択肢 使う命令を AVX2 までにする（#665）
+#: x264 の AVX-512 の道（前後のコマから画質を配る mbtree）は、同じ絵を同じ設定で書いても
+#: 回ごとに違う中身を書くことがある 前に使ったメモリの中身しだいで、符号化だけを繰り返すと
+#: 100 回に 1〜5 回起き、RGB で最大 84 違った（PyAV 19.1.0 の CI の Linux と Windows AVX2 までの
+#: 道では 1 度も起きず、AVX-512 の無い CPU と同じ中身になる） AVX-512 の無い CPU へ渡すと、
+#: 持たない命令を使わせて落としうるので、持つ時だけ渡す
+X264_WITHOUT_AVX512 = "asm=avx2"
+
 
 class MonotonicProgress:
     """次の候補のエンコーダで書き直しても、進み具合を後ろへ戻さない
@@ -123,13 +133,16 @@ class MonotonicProgress:
 
 
 def encoder_options(name: str, bit_rate: int | None) -> dict[str, str]:
-    """``name`` のエンコーダへ既定で渡す選択肢 AMF と VP9（:data:`VP9_OPTIONS`）のほかは空
+    """``name`` のエンコーダへ既定で渡す選択肢 AMF と VP9（:data:`VP9_OPTIONS`）と、
+    AVX-512 を持つ CPU の libx264（:data:`X264_WITHOUT_AVX512`）のほかは空
 
     名前と値は FFmpeg の文書と amfenc_h264.c / amfenc_hevc.c の AVOption に合わせた
     ``maxrate`` は全エンコーダに共通の選択肢（``rc_max_rate``）で、AMF は peak bitrate として読む
     """
     if name == "libvpx-vp9":
         return dict(VP9_OPTIONS)
+    if name == "libx264" and native.cpu_has_avx512():
+        return {"x264-params": X264_WITHOUT_AVX512}
     if encoder_vendor(name) != PRIORITY_AMD:
         return {}
     options = {"quality": AMF_QUALITY}

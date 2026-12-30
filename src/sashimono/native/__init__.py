@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 __all__ = [
     "MESH_STRIDE",
     "ExtensionMissingError",
+    "cpu_has_avx512",
     "limiter_limit",
     "limiter_reduction",
     "memory_parse_status",
@@ -147,6 +148,13 @@ def raster_triangle(
     with _loading():
         import sashimono.native._ext as _ext
     _ext.raster_triangle(buffer, points, alpha, texture=texture, uvs=uvs, colors=colors)
+
+
+def cpu_has_avx512() -> bool:
+    """この機械の CPU（と OS）で AVX-512 の命令を使えるか"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    return _ext.cpu_has_avx512()
 
 
 def memory_usage() -> tuple[int, int] | None:
