@@ -1019,8 +1019,9 @@ class MainWindow(QMainWindow):
             notice = QLabel(
                 tr(
                     "OpenGL {version} を使えないため、プレビューを出せません\n"
-                    "GPU のドライバを確かめてください 編集と保存はできます"
-                ).format(version=REQUIRED_GL_NAME),
+                    "GPU のドライバを確かめてください 編集と保存はできます",
+                    version=REQUIRED_GL_NAME,
+                ),
                 viewer,
             )
             notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
