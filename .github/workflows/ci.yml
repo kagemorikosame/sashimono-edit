@@ -177,6 +177,8 @@ jobs:
         shell: bash
         run: |
           run=(python tools/bench_history.py --history "$RUNNER_TEMP/bench-history" run --repeat 1 --no-compare --fail-on-broken)
+          # macOS は CPU で描くので、合成は小さい絵で走らせる 1080p では 600 秒で終わらない（#678）
+          if [ "$RUNNER_OS" = "macOS" ]; then run+=(--light); fi
           if [ "$RUNNER_OS" = "Linux" ]; then
             xvfb-run -a -s "-screen 0 1920x1080x24" "${run[@]}"
           else

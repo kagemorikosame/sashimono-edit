@@ -73,6 +73,8 @@ _REGION_PARAMETERS: tuple[ParameterSpec, ...] = (
 )
 
 #: 範囲の式 ``region_coverage`` は画素（Y は上が正）が範囲にどれだけ入るかを 0..1 で返す
+#: 画素は ``gl_FragCoord.xy`` で渡す ``v_uv * u_size`` で掛け戻すと丸めで少しずれ、幅が奇数で
+#: 境がちょうど画素の真ん中に乗ると、縁の 1 列がどちらに入るかが描き手で変わる
 REGION_GLSL = """
 uniform int shape;
 uniform float center_x;
@@ -91,6 +93,9 @@ vec2 region_center() { return object_origin() + vec2(center_x, center_y); }
 // 正で時計回り 逆にすると、同じ角度を入れた絵と範囲が逆へ傾く
 vec2 region_local(vec2 pixel) {
     vec2 delta = pixel - region_center();
+    // cos(0) がちょうど 1 になる約束は無い（macOS の描き手は 1.2e-7 小さい） 掛けると点が少し
+    // 縮み、境がちょうど画素の真ん中に乗る幅で、縁の 1 周が範囲の中へ薄く入る（#678）
+    if (rotation == 0.0) return delta;
     float angle = radians(rotation);
     float c = cos(angle);
     float s = sin(angle);
@@ -207,7 +212,7 @@ void main() {
             return;
         }
         vec4 blurred = blur1d(u_texture, v_uv, vec2(0.0, 1.0), blur_radius);
-        frag_color = region_mix(texture(u_source, v_uv), blurred, region_coverage(v_uv * u_size));
+        frag_color = region_mix(texture(u_source, v_uv), blurred, region_coverage(gl_FragCoord.xy));
         return;
     }
     // モザイクは 1 回で足りる 1 回目は素通しにして、2 回目で元の絵（u_source）から作る
@@ -215,7 +220,7 @@ void main() {
         frag_color = texture(u_texture, v_uv);
         return;
     }
-    vec2 pixel = v_uv * u_size;
+    vec2 pixel = gl_FragCoord.xy;
     vec4 original = texture(u_source, v_uv);
     float amount = region_coverage(pixel);
     // 範囲の外は粒を作らない 画面の大半が範囲の外なので、ここで返すと粒を平らす手間が
@@ -253,7 +258,7 @@ _PARTIAL_FILTER = _shader("""
 void main() {
     vec4 before = texture(u_source, v_uv);
     vec4 after = texture(u_texture, v_uv);
-    frag_color = region_mix(before, after, region_coverage(v_uv * u_size));
+    frag_color = region_mix(before, after, region_coverage(gl_FragCoord.xy));
 }
 """)
 

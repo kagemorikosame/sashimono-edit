@@ -97,7 +97,7 @@ CI（`.github/workflows/ci.yml`）は同じ `tools/verify.py` を 3 つの OS �
 - macOS の実行機は 15 に留める 26 の Apple silicon では、GPU の無い機械の OpenGL を Qt 6.12 が壊れていると見て、
   窓の GL（`QOpenGLWidget`）を断る
 - Linux と macOS の ffmpeg は配布元の物（apt と Homebrew）で、版は決めていない 版を決めた静的ビルドは Windows の物だけ
-- 3.14 の列は main と夜に `tools/bench_history.py run --repeat 1 --no-compare --fail-on-broken` も走らせ、速さの測りが落ちずに記録を書けるかを見る 速さは比べない 落ちた回か測れなかった回があれば 3 で終わる 数分かかるので `tools/verify.py` には入れない
+- 3.14 の列は main と夜に `tools/bench_history.py run --repeat 1 --no-compare --fail-on-broken` も走らせ、速さの測りが落ちずに記録を書けるかを見る 速さは比べない 落ちた回か測れなかった回があれば 3 で終わる macOS は CPU で描くので `--light`（合成だけ小さい絵）で走らせる 数分かかるので `tools/verify.py` には入れない
 
 ほかの OS で合わない試験は、黙って通さず理由をつけて飛ばす 飛ばす理由の決まった物は `tests/platform_skips.py` に置いてある
 
@@ -2388,6 +2388,8 @@ GPU と数十段違う絵になる
   前の描画のまま残る 四角形へ貼る描画と、欠片・板のエフェクトは頂点の座標を使うので補間のまま
 - 向きの角度は `atan(y, x)` でなく `angle_of(y, x)` で求める `x` が `-0.0` だと角を 180 度逆に返す描き手が
   あり、縁の反射の上の縁だけが反対に光った
+- 回さない時（角度 0）は `cos` と `sin` を掛けずに返す `cos(0)` がちょうど 1 になる約束は無く、macOS の描き手は
+  1.2e-7 小さい 部分フィルタの縁の 1 周が範囲の中へ薄く入った
 - 補った値をしきい値で切るときは、ちょうどしきい値に乗る所を、どちらへ倒すと決めて遊びを持たせる
   （縁の反射の `in_shape` は 0.5 ちょうどを形の中と見る）
 

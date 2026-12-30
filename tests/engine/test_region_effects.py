@@ -421,6 +421,22 @@ class TestAviutlEdge:
             second = self._dark(apply, shape=shape, manner="aviutl", **box)
             assert np.array_equal(first, second)
 
+    def test_an_unturned_region_does_not_trust_the_cosine(self, apply: Apply) -> None:
+        # cos(0) が 1 より少し小さい描き手（macOS）で、回していない範囲の縁の 1 周が薄く塗られた
+        # 手元の GPU でも分かるように、cos を同じだけ小さくして見る
+        known = registry.require(PARTIAL_FILTER)
+        shader = known.fragment_shader
+        assert shader is not None and "cos(angle)" in shader
+        short = shader.replace("cos(angle)", "(cos(angle) * 0.99999988)")
+        registry.register(replace(known, fragment_shader=short), replace=True)
+        try:
+            # 幅が奇数だと、境がちょうど画素の真ん中に乗る
+            dark = self._dark(apply, region_width=41.0, region_height=23.0, feather=0.0)
+        finally:
+            registry.register(known, replace=True)
+        assert set(np.unique(dark.round(6))) == {0.0, 1.0}
+        assert int((dark > 0.5).sum()) == 40 * 22
+
     def test_the_plain_manner_is_the_default(self, apply: Apply) -> None:
         # 既定が AviUtl2 の側になると、今までの作品の境目が開いただけで変わる
         box = {"region_width": 60.0, "region_height": 40.0, "feather": 20.0}
