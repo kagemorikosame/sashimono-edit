@@ -81,6 +81,16 @@ def _shown(window: MainWindow) -> MainWindow:
     return window
 
 
+@pytest.fixture(autouse=True)
+def slow_machines_still_merge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """続けて打った文字が、描くのが遅い機械でも 1 段にまとまるようにする
+
+    1 文字ごとにプレビューを描くので、GPU の無い機械では数文字で区切りの 3 秒を越え、2 段に
+    なる 区切る時の試験は、この値を足した時刻まで時計を進めて見る
+    """
+    monkeypatch.setattr(widgets_module, "TYPING_MERGE_SECONDS", 600.0)
+
+
 @pytest.fixture
 def window(qt_application: QApplication) -> Iterator[MainWindow]:
     del qt_application
@@ -192,13 +202,8 @@ class TestTyping:
 
 
 class TestUndoSteps:
-    def test_a_burst_of_typing_is_one_undo_step(
-        self, window: MainWindow, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_burst_of_typing_is_one_undo_step(self, window: MainWindow) -> None:
         # 1 文字ごとに段が積まれると、打った言葉を戻すのに文字の数だけ取り消すことになる
-        # 1 文字ごとにプレビューを描くので、GPU の無い機械では 5 文字が区切りの 3 秒を越える
-        # 区切る長さは別の試験が見る ここでは続けて打った文字が 1 段になる事だけを見る
-        monkeypatch.setattr(widgets_module, "TYPING_MERGE_SECONDS", 600.0)
         before = len(window.document.history_labels)
         area = _editor(window, "text").findChild(QPlainTextEdit)
         assert area is not None

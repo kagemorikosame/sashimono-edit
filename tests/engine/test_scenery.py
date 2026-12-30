@@ -63,6 +63,7 @@ from sashimono.effects.sources import (
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
 from sashimono.engine.render import renderer as renderer_module
+from tests.platform_skips import APPLE_SINE, SLOW, require_not_apple_software
 
 SETTINGS = ProjectSettings(width=192, height=108, frame_rate=FrameRate(60))
 WIDE = ProjectSettings(width=960, height=540, frame_rate=FrameRate(60))
@@ -71,6 +72,9 @@ SMALL = ProjectSettings(width=640, height=360, frame_rate=FrameRate(60))
 
 @pytest.fixture(scope="module")
 def gl_context() -> Iterator[OffscreenGLContext]:
+    # 雨・雪・光はどれも乱数で置く macOS の CPU の描き手では、同じ絵を 2 度描いても粒が別の所へ
+    # 移り、描く試験 1 つに 1〜15 分かかる llvmpipe（Linux の CI）は通しで見る
+    require_not_apple_software(f"{SLOW} {APPLE_SINE}")
     try:
         context = OffscreenGLContext()
     except GLContextError as exc:
