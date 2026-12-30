@@ -34,16 +34,17 @@ from sashimono.core.model import (
     Keyframe,
     LayerMode,
     MediaItem,
+    PictureWalk,
     Project,
     ProjectSettings,
     Track,
     TrackKind,
     moved_by,
-    picture_stages,
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.engine.audio.mixer import _apply_effects
+from sashimono.engine.shapes3d import stands_in_3d
 
 RATE = FrameRate(30)
 SAMPLES = 48000 // 30
@@ -1048,7 +1049,7 @@ class TestPictureGroup:
         document = parse_aup2(_text(*((n, FULL, block) for n, block in enumerate(blocks)), off=off))
         items, missing = _items(document)
         tracks = [Track(TrackKind.MIXED, str(n), (item.clip,)) for n, item in enumerate(items)]
-        moving = moved_by(picture_stages(tracks, tracks, tracks[-1].id, 0))
+        moving = moved_by(PictureWalk(tracks, tracks, 0, stands=stands_in_3d).stages(tracks[-1].id))
         return [n for n, item in enumerate(items) if item.clip.id in moving], missing
 
     @pytest.mark.parametrize(
@@ -1125,7 +1126,39 @@ class TestPictureGroup:
         )
         assert items[0].clip.source is not None
         assert items[0].clip.source.params[GROUP_LAYERS] == 0
-        assert missing == ["入れ子の画像合成(オブジェクト)（内の合成が時間の一部だけ）"]
+        assert missing == ["入れ子の画像合成(オブジェクト)（内の合成の届く先が時刻で違う）"]
+
+    @pytest.mark.parametrize(
+        ("later", "reach", "counted"),
+        [
+            # 前半は 2 段まで、後半は 4 段まで 前半だけが外の合成の書かれた数と同じ
+            ([(1, (15, 29), 3)], 2, True),
+            # 全部の時間で同じ所まで届けば、2 つに分かれていてもそろえる
+            ([(1, (15, 29), 1)], 2, False),
+            # 切れ目から見える、さらに手前の合成
+            ([(2, (15, 29), 3)], 2, True),
+            # 切れ目があっても、書かれた数と同じなら違いは無い
+            ([], 2, False),
+        ],
+    )
+    def test_every_inner_composite_in_time_is_looked_at(
+        self, later: list[tuple[int, tuple[int, int], int]], reach: int, counted: bool
+    ) -> None:
+        """1 つ目の内の合成だけで決めると、後半の違いを数えずに違う絵で読む（#679 の審査）"""
+        blend = "画像合成(オブジェクト)\n対象レイヤー数="
+        items, missing = _items(
+            parse_aup2(
+                _text(
+                    (0, FULL, (f"{blend}2",)),
+                    (1, (0, 14), (f"{blend}1",)),
+                    *((layer, span, (f"{blend}{layers}",)) for layer, span, layers in later),
+                    (6, FULL, (SHAPE,)),
+                )
+            )
+        )
+        assert items[0].clip.source is not None
+        assert items[0].clip.source.params[GROUP_LAYERS] == reach
+        assert bool(missing) is counted
 
     @pytest.mark.parametrize(("reach", "counted"), [(0, True), (1, True), (None, False)])
     def test_a_camera_inside_a_composite_is_counted(self, reach: int | None, counted: bool) -> None:

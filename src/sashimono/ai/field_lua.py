@@ -62,7 +62,7 @@ from sashimono.core.model import (
     Track,
     TrackId,
     applied_groups,
-    composite_members,
+    composites,
     group_as_one,
     group_reaches,
 )
@@ -70,6 +70,7 @@ from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.core.timebase import FrameRate, seconds_to_frame
 from sashimono.core.userdirs import config_root
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND, SCRIPT_SOURCE
+from sashimono.engine.shapes3d import stands_in_3d
 
 __all__ = [
     "FIELD_LUA_RECORD_FILE",
@@ -297,17 +298,20 @@ class _Walk:
             if (clip := track.clip_at(frame)) is not None and self._project.draws_clip(track, clip)
         ]
         drawn = {track.id for track in tracks}
-        composites = composite_members(self._order, tracks, visible)
+        together = composites(self._order, tracks, visible, frame, stands=stands_in_3d)
         bundled: set[TrackId] = set()
         painted: set[ClipId] = set()
         for track, clip in visible:
             if track.id in bundled:
                 continue
-            if clip.is_group:
+            # 立体の効果を積んだまとめる物は、カメラ制御が撮らなければ中を集めず、自分だけを
+            # 立体のクリップとして描く 中の物は外の重ねで描かれる（:func:`composites`）
+            alone = group_as_one(clip) and track.id not in together.members
+            if clip.is_group and not alone:
                 if group_as_one(clip):
                     # 1 枚にまとめるグループ制御は、受け持つトラックを 1 段深く描いてから
                     # 自分の列を掛ける 描く側は深さの上限で中も自分の列も描かずに返す
-                    targets = list(composites[track.id])
+                    targets = list(together.members[track.id])
                     bundled.update(other.id for other in targets)
                     limit = MAX_SCENE_DEPTH - extra - 1
                     if targets and limit >= 0:

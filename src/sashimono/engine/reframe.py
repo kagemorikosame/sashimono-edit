@@ -36,13 +36,13 @@ from sashimono.core.model import (
     MediaId,
     MediaItem,
     ParamValue,
+    PictureWalk,
     Project,
     SceneId,
     Timeline,
     Track,
     TrackKind,
     moved_by,
-    picture_stages,
 )
 from sashimono.core.reframe import (
     CENTER,
@@ -70,6 +70,7 @@ from sashimono.engine.cache.screen_analyzer import ScreenState
 from sashimono.engine.gpu import fit_placement
 from sashimono.engine.render.outline import has_outline, media_pixel_size, transform_values
 from sashimono.engine.scenes import SceneSignal
+from sashimono.engine.shapes3d import stands_in_3d
 from sashimono.engine.subject import SUBJECT_SECONDS, with_faces
 from sashimono.engine.vision.report import ScreenReport
 
@@ -988,7 +989,7 @@ def _moves_background(
     """``group`` の配置が、描く時に背景のどれかを動かすか
 
     対象から外した背景は直には動かないが、まとめた 1 枚の絵に入っていれば絵ごと動く 段は描く側と
-    同じ物（:func:`picture_stages`）でたどる 掛かる物が替わるのはどれかのクリップの頭か
+    同じ物（:class:`PictureWalk`）でたどる 掛かる物が替わるのはどれかのクリップの頭か
     終わりだけなので、重なる時間の頭と、その間の頭と終わりで見る
     無効やミュートの物は後で戻せるので、グループ制御と背景は有効と見て、描く物の並びと全部の
     並びの両方で数える
@@ -1021,11 +1022,12 @@ def _moves_background(
         }
     )
     for mark in marks:
+        walks = [PictureWalk(order, tracks, mark, stands=stands_in_3d) for tracks in drawn]
         for track in order:
             clip = track.clip_at(mark)
             if clip is None or clip.id not in backgrounds:
                 continue
-            if any(group.id in moved_by(picture_stages(order, t, track.id, mark)) for t in drawn):
+            if any(group.id in moved_by(walk.stages(track.id)) for walk in walks):
                 return True
     return False
 

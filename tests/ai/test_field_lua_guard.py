@@ -49,6 +49,8 @@ from sashimono.core.model import (
 from sashimono.core.relink import RelinkMedia
 from sashimono.effects import registry
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND
+from sashimono.effects.sources import CAMERA
+from sashimono.effects.space import CUBE
 from tests.ai.conftest import FakeHost
 from tests.conftest import make_clip
 
@@ -702,6 +704,35 @@ def test_ai_cannot_show_a_clip_under_a_per_clip_group_with_a_field_lua(host: Fak
     with pytest.raises(ToolError, match="lua_script"):
         run(host, "set_track_state", track_id=str(below.id), muted=False)
     assert host.document.project.timeline.tracks[-1].muted is True
+
+
+@pytest.mark.parametrize("filmed", [True, False])
+def test_a_solid_group_runs_its_field_lua_on_what_it_takes(host: FakeHost, filmed: bool) -> None:
+    """立方体を積んだまとめるグループ制御は、カメラ制御が撮る時だけ手前の物を集める
+
+    集めないのに集めると数えると、欄の Lua の走らないミュートの切り替えまで断る 集めるのに
+    数えないと、人の本文を別の素材の上で走らせられる
+    """
+    if filmed:
+        host.document.execute(
+            AddTrack(
+                Track(
+                    kind=TrackKind.VIDEO,
+                    name="K",
+                    clips=(Clip(timeline_start=0, duration=60, source=CAMERA.create()),),
+                )
+            )
+        )
+    solid = _group(as_one=True, effects=(registry.require(CUBE).create(), _lua()))
+    above = Track(kind=TrackKind.VIDEO, name="V3", clips=(_text_clip(),), muted=True)
+    host.document.execute(AddTrack(Track(kind=TrackKind.VIDEO, name="G", clips=(solid,))))
+    host.document.execute(AddTrack(above))
+    if filmed:
+        with pytest.raises(ToolError, match="lua_script"):
+            run(host, "set_track_state", track_id=str(above.id), muted=False)
+    else:
+        run(host, "set_track_state", track_id=str(above.id), muted=False)
+    assert host.document.project.timeline.tracks[-1].muted is filmed
 
 
 def test_ai_cannot_move_a_track_so_a_per_clip_group_s_field_lua_runs_on_another_clip(

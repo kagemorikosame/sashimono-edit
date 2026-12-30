@@ -19,13 +19,12 @@ from sashimono.core.model import Clip, Project, Timeline, Track
 from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.core.timebase import seconds_to_frame
 from sashimono.engine.checks.scan import TEXT_OVERFLOW, CheckLimits, Run
-from sashimono.engine.render.outline import Point
 from sashimono.engine.render.placement import (
-    PointMap,
     canvas_map,
     placed_outline,
     stages_of,
 )
+from sashimono.engine.render.plane_map import PlaneMap
 from sashimono.engine.render.renderer import FrameRenderer
 
 __all__ = ["SAMPLE_SECONDS", "OverflowScan"]
@@ -62,10 +61,6 @@ class _Seen:
 
 def _is_text(clip: Clip) -> bool:
     return clip.source is not None and clip.source.kind == "text" and clip.enabled
-
-
-def _same(point: Point) -> Point:
-    return point
 
 
 def _text_of(clip: Clip) -> str:
@@ -162,7 +157,16 @@ class OverflowScan:
         """``frame`` で測る字幕を測る ``canvas`` はレンダラの合成の大きさ"""
         for track, clip in self._plan.get(frame, ()):
             self._measure(
-                renderer, self._project.timeline, track, clip, frame, frame, canvas, _same, (), 0
+                renderer,
+                self._project.timeline,
+                track,
+                clip,
+                frame,
+                frame,
+                canvas,
+                PlaneMap.identity(),
+                (),
+                0,
             )
 
     def _measure(
@@ -174,7 +178,7 @@ class OverflowScan:
         local: int,
         frame: int,
         canvas: tuple[int, int],
-        place: PointMap,
+        place: PlaneMap,
         scenes: tuple[str, ...],
         depth: int,
     ) -> None:
@@ -184,12 +188,14 @@ class OverflowScan:
         外側のクリップの配置（位置・大きさ・回転・グループ制御）で動かした所で測る
         レンダラと同じく、シーンは画面と同じ大きさの絵に描いてから 1 本のクリップとして置く
         """
-        stages = stages_of(self._project, timeline, track, local)
+        stages = stages_of(self._project, timeline, track, local, depth=depth)
         if not stages:
             return
         if clip.scene_id is not None:
             scene = self._project.find_scene(clip.scene_id)
-            if scene is None or depth >= MAX_SCENE_DEPTH:
+            # まとめた絵の中に置いたシーンは、まとめた段の数だけ深い所で描く
+            drawn_at = depth + len(stages) - 1
+            if scene is None or drawn_at >= MAX_SCENE_DEPTH:
                 return
             inside = canvas_map(self._project, stages, local, canvas)
             if inside is None:
@@ -199,10 +205,7 @@ class OverflowScan:
                 self._project.rate,
             )
 
-            def outer(point: Point) -> Point | None:
-                at = inside(point)
-                return None if at is None else place(at)
-
+            outer = inside.then(place)
             for inner_track in scene.timeline.active_picture_tracks():
                 inner = inner_track.clip_at(inner_frame)
                 if inner is None or not inner.enabled:
@@ -220,7 +223,7 @@ class OverflowScan:
                         canvas,
                         outer,
                         (*scenes, str(clip.id)),
-                        depth + 1,
+                        drawn_at + 1,
                     )
             return
         extent = renderer.content_extent(clip, local)
@@ -230,7 +233,7 @@ class OverflowScan:
         if outline is None:
             return
         # カメラの後ろへ回った隅は画面の無限遠へ伸び、はみ出しの量を決められない
-        points = [at for point in outline.corners if (at := place(point)) is not None]
+        points = [at for point in outline.corners if (at := place.apply(point)) is not None]
         if len(points) < len(outline.corners):
             return
         xs = [point[0] for point in points]

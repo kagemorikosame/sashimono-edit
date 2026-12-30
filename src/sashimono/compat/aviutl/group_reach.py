@@ -193,7 +193,8 @@ def nested_composites(
     AviUtl2 では、外の合成が内の合成に届けば、集めるのは内の合成が集める物まで 外の対象レイヤー数が
     足りなくても内の分は入り（``gxu18``・``gxu25``）、手前のすべてでも内の合成より先は入らなかった
     （``gxu15``・``gxu22``・``gxu24`` 合成した絵の外にそのまま描かれた）
-    内の合成が外の時間の一部にしか無いときは、そろえると残りの時間が変わるので、そのまま数える
+    内の合成が外の時間の一部にしか無いか、時刻で届く先が違うときは、1 つの数では合わせられない
+    書かれた数のまま残して記録に数える
     """
     result = list(objects)
     by_layer: dict[int, list[int]] = {}
@@ -212,31 +213,51 @@ def nested_composites(
         places.sort(key=lambda at: result[at].start)
     known = {at: _reach_of(result[at]) or 0 for places in by_layer.values() for at in places}
     uneven = False
-    # 手前から決める 内の合成の届く先が先に決まっていれば、外はすぐ内の 1 つを見れば足りる
+    # 手前から決める 内の合成の届く先が先に決まっていれば、外はすぐ内の合成だけを見れば足りる
     for number in range(len(layers) - 2, -1, -1):
         for index in by_layer[layers[number]]:
             outer = result[index]
+            # 時刻ごとに、すぐ内の合成の届く先を集める 同じレイヤーに並ぶ物も、すぐ内のレイヤーの
+            # 切れ目から見えるさらに手前の物も数える 1 つ目だけで決めると、残りの時間の違いを
+            # 黙って捨てる（#679 の審査）
+            wanted: set[int] = set()
+            open_spans = [(outer.start, outer.end)]
             for layer in layers[number + 1 :]:
                 distance = layer - outer.layer
-                if not _reaches(known[index], distance):
+                if not open_spans or not _reaches(known[index], distance):
                     break
-                # 同じレイヤーの物は重ならないので、終わりも始まりと同じ順に並ぶ
+                left: list[tuple[int, int]] = []
                 near = by_layer[layer]
-                at = bisect_left(near, outer.start, key=lambda place: result[place].end)
-                if at == len(near) or result[near[at]].start > outer.end:
-                    continue
-                inner = result[near[at]]
-                wanted = 0 if known[near[at]] == 0 else distance + known[near[at]]
-                if inner.start > outer.start or inner.end < outer.end:
-                    uneven = uneven or wanted != known[index]
-                elif wanted != known[index]:
-                    known[index] = wanted
-                    head = outer.entries[0]
-                    entry = replace(head, params={**head.params, REACH_KEY: str(wanted)})
-                    result[index] = replace(outer, entries=(entry, *outer.entries[1:]))
-                break
+                for start, end in open_spans:
+                    # 同じレイヤーの物は重ならないので、終わりも始まりと同じ順に並ぶ
+                    at = bisect_left(near, start, key=lambda place: result[place].end)
+                    while at < len(near) and result[near[at]].start <= end:
+                        inner = result[near[at]]
+                        reach = known[near[at]]
+                        wanted.add(0 if reach == 0 else distance + reach)
+                        if inner.start > start:
+                            left.append((start, inner.start - 1))
+                        start = inner.end + 1
+                        at += 1
+                    if start <= end:
+                        left.append((start, end))
+                open_spans = left
+            if open_spans:
+                # 内の合成の無い時間は、書かれたとおりに集める
+                wanted.add(known[index])
+            if wanted == {known[index]}:
+                continue
+            if len(wanted) > 1:
+                # 1 つの数では全部の時間を合わせられない
+                uneven = True
+                continue
+            (reach,) = wanted
+            known[index] = reach
+            head = outer.entries[0]
+            entry = replace(head, params={**head.params, REACH_KEY: str(reach)})
+            result[index] = replace(outer, entries=(entry, *outer.entries[1:]))
     if uneven:
-        log.note_missing("入れ子の画像合成(オブジェクト)（内の合成が時間の一部だけ）")
+        log.note_missing("入れ子の画像合成(オブジェクト)（内の合成の届く先が時刻で違う）")
     return tuple(result)
 
 

@@ -28,6 +28,7 @@ from sashimono.core.model import (
     TranscriptSegment,
     heard_stream,
 )
+from sashimono.core.model.timeline import MAX_SCENE_DEPTH as MAX_SCENE_DEPTH
 from sashimono.core.timebase import FrameRate, Rounding, seconds_to_frame
 
 __all__ = [
@@ -196,10 +197,6 @@ def heard_timeline(project: Project) -> Iterator[ProjectedSubtitle]:
     projected = list(_project_tracks(project, project.timeline, 0, heard=True))
     projected.sort(key=lambda p: (p.start_frame, p.end_frame))
     yield from projected
-
-
-#: シーンの入れ子をたどる深さの上限 描画と音（MAX_SCENE_DEPTH）に揃える
-MAX_SCENE_DEPTH = 8
 
 
 @dataclass(frozen=True, slots=True)

@@ -33,6 +33,7 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
+from sashimono.effects.space import SHAPES
 from sashimono.engine.decode import probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
@@ -429,3 +430,42 @@ def test_one_picture_still_takes_what_is_off_target(
     off = replace(_object(picture), group_target=False)
     grouped = _render(gl_context, picture, replace(group, source=source), off)
     _same(grouped, _render(gl_context, picture, _object(picture, pos_x=60.0)))
+
+
+def test_every_effect_can_sit_on_one_picture(
+    gl_context: OffscreenGLContext, picture: MediaItem
+) -> None:
+    # 立体の効果（立方体など）を積んだまとめる物は中を集めない 集める物と同じに数えると、手前の
+    # まとめる物を描く所で組が見つからず、そのコマの描画が例外で止まる（#679 の審査）
+    broken: list[str] = []
+    alone: set[str] = set()
+    project = AddMedia(picture).apply(Project.create(SETTINGS))
+    renderer = FrameRenderer(project, context=gl_context)
+    upper = _as_one(_group(0, pos_x=40.0))
+    item = _object(picture)
+
+    def shown(*clips: Clip) -> np.ndarray:
+        tracks = tuple(Track(TrackKind.VIDEO, f"V{n}", (clip,)) for n, clip in enumerate(clips))
+        renderer.set_project(project.with_timeline(replace(project.timeline, tracks=tracks)))
+        return renderer.render(0).astype(np.int16)
+
+    try:
+        plain = shown(upper, item)
+        for definition in registry.all():
+            if definition.audio_process is not None:
+                continue
+            lower = _as_one(_group(0, (definition.create(),)))
+            try:
+                over = shown(lower, upper, item)
+                shown(upper, lower, item)
+            except KeyError as exc:
+                broken.append(f"{definition.kind}: {exc}")
+                continue
+            if definition.kind in SHAPES:
+                alone.add(definition.kind)
+                # 手前のまとめる物は、自分の配置を掛けていつもどおり描く
+                _same(over, plain)
+    finally:
+        renderer.close()
+    assert not broken
+    assert alone == set(SHAPES)

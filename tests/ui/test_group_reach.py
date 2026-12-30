@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from dataclasses import replace
 
 import pytest
@@ -20,12 +20,12 @@ from sashimono.core.model import (
     GeneratedSource,
     LayerMode,
     PictureStage,
+    PictureWalk,
     Project,
     ProjectSettings,
     Track,
     TrackId,
     TrackKind,
-    picture_stages,
 )
 from sashimono.effects.sources import TEXT
 from sashimono.engine.cache import MediaAnalyzer
@@ -246,6 +246,35 @@ def test_one_picture_carries_what_is_off_target(
     assert len(inner.areas) == left
 
 
+def _asked(monkeypatch: pytest.MonkeyPatch) -> list[TrackId]:
+    """段をたどったトラック（たどるたびに 1 つ増える）"""
+    asked: list[TrackId] = []
+    stages = PictureWalk.stages
+
+    def counted(self: PictureWalk, track_id: TrackId) -> tuple[PictureStage, ...]:
+        asked.append(track_id)
+        return stages(self, track_id)
+
+    monkeypatch.setattr(PictureWalk, "stages", counted)
+    return asked
+
+
+def test_groups_over_the_same_track_share_the_answer(
+    views: list[TimelineView], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # グループごとにたどり直すと、重ねたグループの数だけ掛け算で重くなり、再生ヘッドが引っ掛かる
+    text = replace(_text(), group_target=False)
+    view = _view(
+        views,
+        *(Track(TrackKind.MIXED, f"グループ {n}", (_group(0),)) for n in range(6)),
+        *(Track(TrackKind.MIXED, f"字幕 {n}", (text,)) for n in range(6)),
+    )
+    asked = _asked(monkeypatch)
+    assert len(_reach(view)) == 6
+    # 受け持たれるトラック（奥の 1 本を除く）ごとに 1 度
+    assert len(asked) == len(set(asked)) == 11
+
+
 def test_only_what_is_on_the_screen_is_asked(
     views: list[TimelineView], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -260,15 +289,7 @@ def test_only_what_is_on_the_screen_is_asked(
         Track(TrackKind.MIXED, "レイヤー 1", (group,)),
         Track(TrackKind.MIXED, "レイヤー 2", clips),
     )
-    asked: list[int] = []
-
-    def counted(
-        order: Sequence[Track], tracks: Sequence[Track], track_id: TrackId, frame: int
-    ) -> tuple[PictureStage, ...]:
-        asked.append(frame)
-        return picture_stages(order, tracks, track_id, frame)
-
-    monkeypatch.setattr("sashimono.ui.timeline.group_reach.picture_stages", counted)
+    asked = _asked(monkeypatch)
     (reach,) = _reach(view)
     # 900 画素に 1 フレーム 4 画素 見えるのは 225 フレームまで
     assert len(asked) <= 24

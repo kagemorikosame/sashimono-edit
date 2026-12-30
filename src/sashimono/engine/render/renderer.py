@@ -49,8 +49,9 @@ from sashimono.core.model import (
     TrackId,
     applied_groups,
     camera_reaches,
-    composite_members,
+    composites,
     group_as_one,
+    group_reaches,
 )
 from sashimono.core.projection import MAX_SCENE_DEPTH
 from sashimono.core.relink import moved_media
@@ -1398,7 +1399,7 @@ class FrameRenderer:
         # （:attr:`_picture_order`）
         cameras = {track.id for _, track, clip in visible if clip.is_camera}
         entries = [(track, clip) for _, track, clip in visible]
-        composites = composite_members(self._picture_order, tracks, entries)
+        together = composites(self._picture_order, tracks, entries, frame, stands=stands_in_3d)
         partners = self._cut_partners(visible)
         #: 1 枚の絵にまとめて描いたトラック 外の重ねでは描かない
         bundled: set[TrackId] = set()
@@ -1446,7 +1447,7 @@ class FrameRenderer:
                 # 描くときに当てる 1 枚にまとめる物は、ここで受け持つトラックを 1 枚に描いて
                 # から掛ける 下の形も残さない（上のクリップの切り抜きの相手にならない）
                 if group_as_one(clip):
-                    targets = list(composites[track.id])
+                    targets = list(together.members[track.id])
                     groups = self._applied_groups(track.id, frame, drawn_tracks)
                     bundled.update(other.id for other in targets)
                     self._draw_group(track, clip, targets, groups, frame, rate, depth)
@@ -2586,9 +2587,17 @@ class FrameRenderer:
         描かれなくなる すぐ下が下の絵へ掛ける物（フィルタ・場面切り替え）・グループ制御・
         1 枚にまとめるグループの受け持つ物なら、いつもの重ねと同じく相手は無い
         """
-        entries = [(track, clip) for _, track, clip in visible]
-        composites = composite_members(self._picture_order, [t for t, _ in entries], entries)
-        bundled = {other.id for inside in composites.values() for other in inside}
+        order = self._picture_order
+        # 実際に集めるか（:func:`composites`）ではなく、届く物をすべて相手から外す 立体のグループ
+        # 制御や入れ子の先まで外すのは今までの絵のまま 狭めると、描かなかった切り抜きが急に出る
+        bundled: set[TrackId] = set()
+        for _, track, clip in visible:
+            if clip.is_group and group_as_one(clip):
+                bundled.update(
+                    other.id
+                    for _, other, _ in visible
+                    if group_reaches(order, track.id, clip, other.id)
+                )
         partners: dict[int, tuple[Track, Clip]] = {}
         for position, (_, _, clip) in enumerate(visible):
             if not clip.clip_to_below:
@@ -2631,8 +2640,8 @@ class FrameRenderer:
         """
         order = self._picture_order
         entries = [(track, clip) for _, track, clip in visible]
-        members = composite_members(order, [t for t, _ in entries], entries)
-        held = {other.id for inside in members.values() for other in inside}
+        together = composites(order, [t for t, _ in entries], entries, frame, stands=stands_in_3d)
+        members, held = together.filmed, together.held_filmed
         shots: list[_Shot] = []
         for position, (_, other, clip) in enumerate(visible):
             if (

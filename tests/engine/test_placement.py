@@ -20,24 +20,28 @@ from sashimono.core.model import (
     GROUP_AS_ONE,
     GROUP_KIND,
     GROUP_LAYERS,
+    MAX_SCENE_DEPTH,
     AnimatedValue,
     Clip,
     GeneratedSource,
     LayerMode,
     PictureStage,
+    PictureWalk,
     Project,
     ProjectSettings,
     Track,
     TrackKind,
-    picture_stages,
 )
 from sashimono.core.timebase import FrameRate
+from sashimono.effects import registry
 from sashimono.effects.sources import CAMERA, SHAPE, TEXT
+from sashimono.effects.space import CUBE
 from sashimono.engine.checks.overflow import OverflowScan
 from sashimono.engine.checks.scan import CheckLimits
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
 from sashimono.engine.render.placement import placed_outline, stages_of
+from sashimono.engine.shapes3d import stands_in_3d
 
 SIZE = (320, 180)
 
@@ -75,14 +79,15 @@ def _group(layers: int, *, as_one: bool = False, target: bool = True, **values: 
 
 
 def _camera() -> Clip:
-    # 横へずらして寄る 目標を見たまま回り込むだけだと中央の物はほとんど動かず、撮られたか
-    # どうかの食い違いがずれに出ない
+    # 横へずらして寄り、斜めから傾けて撮る 目標を見たまま回り込むだけだと中央の物はほとんど
+    # 動かず、撮られたかどうかの食い違いがずれに出ない 正面からだと遠近の取り違えも出ない
     source = CAMERA.create()
     params = {
         **source.params,
-        "pos_x": AnimatedValue(-25.0),
+        "pos_x": AnimatedValue(-325.0),
         "target_x": AnimatedValue(-25.0),
-        "pos_z": AnimatedValue(-820.0),
+        "pos_z": AnimatedValue(-760.0),
+        "roll": AnimatedValue(12.0),
     }
     return Clip(timeline_start=0, duration=10, source=replace(source, params=params))
 
@@ -204,7 +209,7 @@ def test_a_caption_behind_the_camera_is_not_measured() -> None:
 
 def _box(*clips: Clip) -> tuple[PictureStage, ...]:
     tracks = _project(*clips).timeline.tracks
-    return picture_stages(tracks, tracks, tracks[-1].id, 0)
+    return PictureWalk(tracks, tracks, 0, stands=stands_in_3d).stages(tracks[-1].id)
 
 
 def test_what_is_not_drawn_has_no_stages() -> None:
@@ -214,3 +219,76 @@ def test_what_is_not_drawn_has_no_stages() -> None:
     shown = _box(_group(0, pos_x=1.0), _group(0, as_one=True), _shape(False))
     # 内から 図形そのもの（何も掛からない）、まとめた絵（奥のグループが掛かる）
     assert [len(stage.groups) for stage in shown] == [0, 1]
+
+
+def _solid(clip: Clip) -> Clip:
+    """立方体の効果を積んだ物 カメラ制御が無くても立体として撮る"""
+    return replace(clip, effects=(registry.require(CUBE).create(), *clip.effects))
+
+
+def test_a_solid_group_does_not_take_what_is_above(gl_context: OffscreenGLContext) -> None:
+    # 立体のまとめる物は、カメラ制御が撮らなければ中を集めない 集めたことにすると、描く側は手前の
+    # まとめる物の組を見つけられずに止まり、外枠は受けない配置を受ける（#679 の審査）
+    shape = _shape(True)
+    renderer = FrameRenderer(_project(shape), context=gl_context)
+    parts = ["グループ", "合成", "合成1", "外合成"]
+    apart: list[str] = []
+    try:
+        for at, reach, names in itertools.product(
+            range(3), (0, 1, 2), itertools.product(parts, repeat=2)
+        ):
+            clips = [PARTS[name](number) for number, name in enumerate(names)]
+            clips.insert(at, _solid(_group(reach, as_one=True, pos_x=40.0)))
+            gap = _gap(renderer, _project(*clips, shape))
+            if gap is None or gap > 1.75:
+                apart.append(f"{at} {reach} {'→'.join(names)}: {gap}")
+    finally:
+        renderer.close()
+    assert not apart, "\n".join(apart[:20])
+
+
+def test_a_filmed_solid_group_takes_what_is_above() -> None:
+    # カメラ制御が撮ると、集めた絵を立方体の面に貼る 集めないことにすると、面に貼った字の外枠が
+    # 平らに描いた所に出る
+    solid = _solid(_group(0, as_one=True))
+    alone = _box(solid, _shape(True))
+    filmed = _box(_camera(), solid, _shape(True))
+    assert [stage.clip.id == solid.id for stage in alone] == [False]
+    assert [stage.clip.id == solid.id for stage in filmed] == [False, True]
+    assert filmed[1].camera is not None
+
+
+def test_nothing_past_the_depth_limit_has_stages() -> None:
+    # 描く側は深さの上限で、まとめる物も中の物も描かない 段を返すと、見えない絵を掴める
+    groups = [_group(0, as_one=True) for _ in range(MAX_SCENE_DEPTH)]
+    assert len(_box(*groups, _shape(True))) == MAX_SCENE_DEPTH + 1
+    assert _box(_group(0, as_one=True), *groups, _shape(True)) == ()
+
+
+@pytest.mark.parametrize("side", [-1.0, 1.0])
+def test_a_picture_partly_behind_the_camera_keeps_its_parts(
+    gl_context: OffscreenGLContext, side: float
+) -> None:
+    # まとめた絵の画面の隅がカメラの後ろへ回っても、見えている中の物は描かれる 四隅から写しを
+    # 作ると、外枠が消えて掴めず、はみ出しの検査も黙って測らない（#679 の審査）
+    camera = _camera()
+    assert camera.source is not None
+    close = {"pos_x": 0.0, "target_x": 0.0, "roll": 0.0, "pos_z": -90.0}
+    params = {**camera.source.params, **{k: AnimatedValue(v) for k, v in close.items()}}
+    camera = replace(camera, source=replace(camera.source, params=params))
+    group = _group(0, as_one=True, rotation_y=60.0 * side)
+    shape = _placed(
+        Clip(
+            timeline_start=0,
+            duration=10,
+            source=SHAPE.create(shape="rectangle", width=8.0, height=5.0),
+        )
+    )
+    project = _project(camera, group, shape)
+    renderer = FrameRenderer(project, context=gl_context)
+    try:
+        gap = _gap(renderer, project)
+    finally:
+        renderer.close()
+    # 10 倍ほどに広がるので、絵の縁のにじみも同じだけ広がる
+    assert gap is not None and gap < 6.0

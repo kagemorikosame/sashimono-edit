@@ -31,12 +31,13 @@ from sashimono.engine.render.outline import (
     placed_rect,
     transform_values,
 )
+from sashimono.engine.render.plane_map import PlaneMap
 from sashimono.engine.render.scripts import split_effects
 
 __all__ = [
     "REGION_KINDS",
-    "Affine",
     "RegionFrame",
+    "framed",
     "region_effects",
     "region_frame",
     "region_values",
@@ -44,9 +45,6 @@ __all__ = [
 
 #: 範囲を持つエフェクトの種類
 REGION_KINDS = frozenset({REGION_BLUR, PARTIAL_FILTER})
-
-#: 1 次の写し ``(a, b, c, d, e, f)`` で ``x' = a x + b y + c``、``y' = d x + e y + f``
-Affine = tuple[float, float, float, float, float, float]
 
 #: 範囲の数の項目
 _NUMBERS = ("center_x", "center_y", "region_width", "region_height", "rotation")
@@ -59,7 +57,7 @@ class RegionFrame:
     #: 四隅 範囲を回す前の 左上・右上・右下・左下 が行き着いた所
     corners: tuple[Point, Point, Point, Point]
     #: 範囲の値の座標（絵の原点から 画面の画素 Y は上が正）→ 合成の画素（Y は下が正）
-    to_canvas: Affine
+    to_canvas: PlaneMap
     #: 近い値でしかない（後ろに形を変えるエフェクト・奥行きの回転・スクリプトがある）
     approximate: bool
     #: その時刻の範囲の値（中心 X・Y・幅・高さ・回転） 掴んだときの始めの値
@@ -165,22 +163,17 @@ def region_frame(
         return (point[0] + offset[0], space_height - point[1] + offset[1])
 
     base, right_step, up_step = (screen(point) for point in points)
-    to_canvas: Affine = (
-        right_step[0] - base[0],
-        up_step[0] - base[0],
-        base[0],
-        right_step[1] - base[1],
-        up_step[1] - base[1],
-        base[1],
+    return framed(
+        PlaneMap.through(base, right_step, up_step), region_values(effect, local), approximate
     )
-    numbers = region_values(effect, local)
-    corners = tuple(apply(to_canvas, point) for point in region_corners(numbers))
-    return RegionFrame(
-        corners=(corners[0], corners[1], corners[2], corners[3]),
-        to_canvas=to_canvas,
-        approximate=approximate,
-        values=numbers,
-    )
+
+
+def framed(to_canvas: PlaneMap, values: dict[str, float], approximate: bool) -> RegionFrame | None:
+    """範囲の値 ``values`` を ``to_canvas`` で写した枠 隅がカメラの後ろなら ``None``"""
+    first, second, third, fourth = (to_canvas.apply(point) for point in region_corners(values))
+    if first is None or second is None or third is None or fourth is None:
+        return None
+    return RegionFrame((first, second, third, fourth), to_canvas, approximate, values)
 
 
 def region_corners(values: dict[str, float]) -> list[Point]:
@@ -216,19 +209,3 @@ def to_local(center: Point, rotation: float, point: Point) -> Point:
     cosine, sine = math.cos(angle), math.sin(angle)
     dx, dy = point[0] - center[0], point[1] - center[1]
     return (cosine * dx - sine * dy, sine * dx + cosine * dy)
-
-
-def apply(affine: Affine, point: Point) -> Point:
-    a, b, c, d, e, f = affine
-    return (a * point[0] + b * point[1] + c, d * point[0] + e * point[1] + f)
-
-
-def invert(affine: Affine) -> Affine | None:
-    """逆の写し 潰れていて戻せなければ ``None``（拡大率 0 の配置の後ろなど）"""
-    a, b, c, d, e, f = affine
-    determinant = a * e - b * d
-    if abs(determinant) < 1e-12:
-        return None
-    ia, ib = e / determinant, -b / determinant
-    id_, ie = -d / determinant, a / determinant
-    return (ia, ib, -(ia * c + ib * f), id_, ie, -(id_ * c + ie * f))

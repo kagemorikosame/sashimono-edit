@@ -51,7 +51,6 @@ from sashimono.engine.render.backdrop import (
     hex_rgb,
 )
 from sashimono.engine.render.background import BackgroundPrefetch
-from sashimono.engine.render.groups import grouped
 from sashimono.engine.render.outline import (
     Outline,
     Point,
@@ -60,7 +59,7 @@ from sashimono.engine.render.outline import (
     is_generated,
 )
 from sashimono.engine.render.placement import placed_outline, placed_region, stages_of
-from sashimono.engine.render.region_outline import RegionFrame, region_effects, region_frame
+from sashimono.engine.render.region_outline import RegionFrame, region_effects
 from sashimono.ui.camera_handles import (
     camera_commands,
     camera_start,
@@ -1092,7 +1091,7 @@ class PreviewWidget(QOpenGLWidget):
     def _stages(self, clip: Clip) -> tuple[PictureStage, ...]:
         """いまのコマの ``clip`` の絵が通る段（グループ制御・まとめた 1 枚の絵・カメラ制御）
 
-        描く側と同じ分け方（:func:`~sashimono.core.model.picture_stages`） 正面から見る表示なら
+        描く側と同じ分け方（:class:`~sashimono.core.model.PictureWalk`） 正面から見る表示なら
         カメラ制御は無い物として通す
         """
         timeline = self._project.timeline
@@ -1133,17 +1132,15 @@ class PreviewWidget(QOpenGLWidget):
         if not effects:
             return None
         chosen = next((e for e in effects if e.id == self._region_effect), effects[0])
-        stages = self._stages(clip)
-        frame = region_frame(
+        frame = placed_region(
             self._project,
-            grouped(clip, stages[0].groups, self._frame) if stages else clip,
+            clip,
             chosen.id,
+            self._stages(clip),
             self._frame,
             canvas=self.canvas_size(),
             extent=self._extent_of(clip),
         )
-        if frame is not None:
-            frame = placed_region(self._project, frame, stages, self._frame, self.canvas_size())
         return None if frame is None else (track, clip, chosen.id, frame)
 
     def _selected(self) -> tuple[Track, Clip, Outline] | None:
