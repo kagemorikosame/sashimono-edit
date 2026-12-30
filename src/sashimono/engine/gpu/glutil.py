@@ -315,7 +315,11 @@ class Program:
         別々に入れると、片方だけ前の描画の置き方が残って絵がずれる
         ``viewport`` は ``glViewport`` へ渡した物（左・下・幅・高さ）
         """
-        self.set_vec4("u_rect", rect)
+        # 描く範囲の外は塗らないので、四角もそこで切る 読む座標は切る前の四角から求めるので
+        # 絵は変わらない 画面よりずっと大きい四角（4000 画素の図形など）を、大きさしだいで
+        # 丸ごと落とす描き手がある（#678）
+        upright = tuple(transform) == IDENTITY
+        self.set_vec4("u_rect", [min(max(v, -1.0), 1.0) for v in rect] if upright else rect)
         self.set_bool("u_flip", flip)
         self.set_mat3("u_transform", transform)
         self.set_mat3(

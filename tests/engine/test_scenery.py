@@ -63,6 +63,11 @@ from sashimono.effects.sources import (
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
 from sashimono.engine.render import renderer as renderer_module
+from tests.platform_skips import SLOW, require_not_apple_software
+
+#: macOS の CI の描き手で 1 本 5〜24 分かかる試験を飛ばす理由（#678） この 17 本でファイルの時間の
+#: 7 割を使う ほかの試験は macOS でも走らせる 同じ CPU でも速い llvmpipe（Linux の CI）は通しで見る
+MINUTES_EACH = f"{SLOW}（1 本 5〜24 分）"
 
 SETTINGS = ProjectSettings(width=192, height=108, frame_rate=FrameRate(60))
 WIDE = ProjectSettings(width=960, height=540, frame_rate=FrameRate(60))
@@ -243,6 +248,7 @@ class TestReach:
         self, gl_context: OffscreenGLContext
     ) -> None:
         """升目が小さいと、ゆらぎ幅の上限（1000 画素）は 86 升先になる 48 升で止めると粒が消える"""
+        require_not_apple_software(MINUTES_EACH)
 
         def lit(sway: float) -> float:
             snow = SNOW.create(count=20000.0, depth=0.0, speed=0.0, sway_width=sway, size=3.0)
@@ -275,6 +281,7 @@ class TestReach:
         時間に敏い試験（外の AI の通り道など）まで遅らせるため 筋は升目の何百倍も伸びるので、
         小さい絵でも 96 升で止めた作りなら筋が見えない
         """
+        require_not_apple_software(MINUTES_EACH)
 
         def lit(spread: float) -> float:
             rain = RAIN.create(
@@ -1036,6 +1043,7 @@ def test_no_shape_reaches_beyond_its_bounds(
     gl_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch, kind: str, shape: str
 ) -> None:
     """描く範囲を絞る半径が足りないと、小さい星の先がまっすぐ欠ける 3 倍に広げた絵と比べる"""
+    require_not_apple_software(MINUTES_EACH)
     if kind == "halo":
         # 小さい輪ほど、ぼかした先が形の大きさの割に遠くへ伸びる 最後の輪は半径 0.1 画素
         quiet = {"blink": 0.0, "ray_scale": 0.0, "ring_strength": 0.0, "halo_strength": 1.0}
@@ -1079,6 +1087,7 @@ class TestGrains:
     ) -> None:
         """三角は真ん中でも 1 に届かない 1 で止めると、いつも全部の層を調べて重くなる
         早く止め過ぎると、後の層の粒が消える"""
+        require_not_apple_software(MINUTES_EACH)
         known = registry.require(drawing_kind("snow"))
         shader = known.fragment_shader
         assert shader is not None

@@ -296,6 +296,31 @@ def test_no_effect_trusts_the_sign_of_zero_in_an_angle() -> None:
     assert not found
 
 
+def test_a_quad_is_cut_at_the_edge_of_the_screen(gl: OffscreenGLContext) -> None:
+    # 画面よりずっと大きい四角を丸ごと落とす描き手では、4000 画素の図形を置いた背景が消えた
+    # 送る四角が画面に収まっていて、読む座標は切る前の四角の物のままかを見る
+    del gl
+    program = Program(
+        VERTEX_SHADER,
+        placed_fragment(
+            "in vec2 v_uv;\nout vec4 frag_color;\nvoid main() {\n    frag_color = v_uv.xyxy;\n}\n"
+        ),
+    )
+    huge = (-20.0, -30.0, 25.0, 0.5)
+    program.use()
+    program.place(huge, (0, 0, 200, 100))
+    rect = np.zeros(4, np.float32)
+    GL.glGetUniformfv(program.handle, program.location("u_rect"), rect)
+    matrix = np.zeros(9, np.float32)
+    GL.glGetUniformfv(program.handle, program.location("u_uv_of_pixel"), matrix)
+    program.release()
+    assert rect.tolist() == [-1.0, -1.0, 1.0, 0.5]
+    # GL は列優先で返す 画面の真ん中（クリップ空間の 0, 0）が元の四角の何割の所か
+    u, v, _ = matrix.reshape(3, 3).T @ np.array([100.0, 50.0, 1.0])
+    assert u == pytest.approx(20.0 / 45.0, abs=1e-5)
+    assert v == pytest.approx(30.0 / 30.5, abs=1e-5)
+
+
 def test_the_place_of_a_pixel_is_not_interpolated(gl: OffscreenGLContext) -> None:
     """平らに置く描画は、読む座標を自分の画素の場所から求める
 
