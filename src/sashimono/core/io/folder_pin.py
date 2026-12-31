@@ -198,6 +198,23 @@ class NameStatus(NamedTuple):
         return (self.device, self.inode, self.size, self.touched_ns)
 
 
+class Moved(NamedTuple):
+    """改名した物の、前の身元と後の印 どちらも改名の前から開いている 1 つの手で読んだ物
+
+    FAT と exFAT は改名でファイルの番号が変わる 番号だけで照らすと、自分が退けた前の作品を
+    別の物と見て、USB メモリの上の作品を 1 度も上書きできない（#663）
+    """
+
+    #: 改名する前の装置と番号
+    before: tuple[int, int]
+    #: 改名した後の印（:meth:`NameStatus.mark` と同じ形）
+    after: tuple[int, int, int, int]
+
+    def follow(self, known: tuple[int, int]) -> tuple[int, int]:
+        """改名の前に見た身元 ``known`` の物の、今の装置と番号 動かしたのが別の物なら ``known``"""
+        return (self.after[0], self.after[1]) if self.before == known else known
+
+
 class Placed(NamedTuple):
     """控えを置いた結果（:meth:`Folder.place_inherited`）"""
 
@@ -268,12 +285,13 @@ class Folder:
             return self.create(name, private=True, access=owner_only_access())
         return self.create(name, private=True, shelter=shelter)
 
-    def rename(self, source: str, target: str, *, replace: bool) -> None:
-        """``source`` を ``target`` へ付け替える
+    def rename(self, source: str, target: str, *, replace: bool) -> Moved | None:
+        """``source`` を ``target`` へ付け替える 動かした物の身元を返す（分からなければ ``None``）
 
         ``replace`` が偽なら、``target`` が既にあるときに置き換えずに ``FileExistsError``
         """
-        native.safe_io_rename(self._handle, str(self.path), source, target, replace)
+        moved = native.safe_io_rename(self._handle, str(self.path), source, target, replace)
+        return None if moved is None else Moved(*moved)
 
     def place_inherited(
         self, source: str, target: str, expected: tuple[int, int], mode: int | None = None

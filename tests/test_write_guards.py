@@ -35,6 +35,7 @@ from sashimono.core.io.atomic import (
 from sashimono.core.io.folder_pin import (
     Folder,
     FolderSwappedError,
+    Moved,
     NameStatus,
     folder_of,
     pin_folder,
@@ -181,15 +182,17 @@ class TestTheTargetIsAsExpected:
         expect = expect_now(target)
         interjected: list[str] = []
 
-        def interject(real: Callable[[Path, Path], None]) -> Callable[[Path, Path], None]:
-            def wrapped(temporary: Path, path: Path) -> None:
+        def interject(
+            real: Callable[[Path, Path], Moved | None],
+        ) -> Callable[[Path, Path], Moved | None]:
+            def wrapped(temporary: Path, path: Path) -> Moved | None:
                 if not interjected:
                     # 照らした後、名前を付ける直前に別のアプリが書く先へ新しいファイルを置いた
                     interjected.append("x")
                     other = tmp_path / "別のアプリ.tmp"
                     other.write_bytes(b"other app")
                     other.replace(target)
-                real(temporary, path)
+                return real(temporary, path)
 
             return wrapped
 
@@ -332,10 +335,10 @@ class TestEveryFailureAfterMovingAside:
 
         real_rename = atomic._rename_new
 
-        def no_way_back(source: Path, destination: Path) -> None:
+        def no_way_back(source: Path, destination: Path) -> Moved | None:
             if source.name.endswith(atomic.ASIDE_SUFFIX) and destination == target:
                 raise PermissionError("試験: 戻せない")
-            real_rename(source, destination)
+            return real_rename(source, destination)
 
         monkeypatch.setattr(atomic, "_place_new", refuse)
         monkeypatch.setattr(atomic, "_rename_new", no_way_back)

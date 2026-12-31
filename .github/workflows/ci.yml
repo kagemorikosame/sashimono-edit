@@ -141,6 +141,28 @@ jobs:
           restore-keys: |
             mypy-${{ runner.os }}-py${{ matrix.python }}-${{ hashFiles('pyproject.toml') }}-
 
+      - name: FAT32 の仮のディスクを作る（Windows の 3.14 だけ）
+        # USB メモリの形式での保存を本物の上で試す（tests/test_fat_drive.py #663） NTFS だけで
+        # 見ていて、作品を上書きできない版を出しかけた 作れなければここで落とす 飛ばすと、
+        # 試していないのに緑になる
+        if: runner.os == 'Windows' && matrix.python == '3.14'
+        shell: pwsh
+        run: |
+          $disk = Join-Path $env:RUNNER_TEMP 'fat.vhdx'
+          $steps = Join-Path $env:RUNNER_TEMP 'fat.txt'
+          @(
+            "create vdisk file=`"$disk`" maximum=200 type=expandable"
+            'attach vdisk'
+            'create partition primary'
+            'format fs=fat32 quick label=FATTEST'
+            'assign letter=R'
+          ) | Set-Content -Encoding ascii $steps
+          diskpart /s $steps
+          if ($LASTEXITCODE -ne 0) { throw "diskpart が $LASTEXITCODE で終わった" }
+          $system = (Get-Volume -DriveLetter R).FileSystem
+          if ($system -ne 'FAT32') { throw "FAT32 にならなかった: $system" }
+          'SASHIMONO_FAT_DIR=R:\' | Add-Content $env:GITHUB_ENV
+
       - name: 検証
         # 実行機に GPU は無い Linux（llvmpipe）と macOS（Apple Software Renderer）は CPU で描いて
         # OpenGL のテストも走る Windows は求める版の OpenGL が無いので、GL のテストは自分で飛ぶ

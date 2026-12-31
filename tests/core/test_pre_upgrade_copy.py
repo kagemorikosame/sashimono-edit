@@ -2343,10 +2343,12 @@ class TestWithdrawingCopies:
         before: list[int] = []
         placed_status = atomic._placed_status
 
-        def watch(target: Path, written: os.stat_result) -> os.stat_result:
+        def watch(
+            target: Path, written: os.stat_result, moved: folder_pin.Moved | None = None
+        ) -> os.stat_result:
             # 置く前の手から取った作った時刻を控える
             before.append(folder_pin.mark_of(written)[3])
-            return placed_status(target, written)
+            return placed_status(target, written, moved)
 
         monkeypatch.setattr(atomic, "_placed_status", watch)
         made: list[PlacedCopy] = []
