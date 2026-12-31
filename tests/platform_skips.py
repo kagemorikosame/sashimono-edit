@@ -55,6 +55,9 @@ def gl_renderer() -> str:
     try:
         context.make_current()
         return _current_renderer()
+    except GLContextError:
+        # 名前は飛ばす理由に使うだけ 投げると、GL の要らない試験まで飛ばすかの所で落ちる
+        return ""
     finally:
         context.release()
 

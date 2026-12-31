@@ -65,3 +65,26 @@ def test_asking_the_renderer_keeps_the_context_being_drawn_to(gl: OffscreenGLCon
         assert QOpenGLContext.currentContext() is before
     platform_skips.gl_renderer.cache_clear()
     assert platform_skips.gl_renderer() == inside != ""
+
+
+def test_a_context_that_cannot_be_made_current_has_no_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 投げると、描き手の名前を取れないだけの機械で、飛ばすはずの試験が落ちる
+    released: list[bool] = []
+
+    class Refusing:
+        def make_current(self) -> None:
+            raise GLContextError("current にできない")
+
+        def release(self) -> None:
+            released.append(True)
+
+    monkeypatch.setattr(platform_skips, "OffscreenGLContext", Refusing)
+    platform_skips.gl_renderer.cache_clear()
+    try:
+        assert platform_skips.gl_renderer() == ""
+    finally:
+        # 空の名前を残すと、後の試験が描き手を取り違える
+        platform_skips.gl_renderer.cache_clear()
+    assert released == [True]

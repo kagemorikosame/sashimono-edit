@@ -455,10 +455,12 @@ def test_the_angle_on_the_axis_does_not_depend_on_the_size(
         f"  return float4(0, 0, 0, atan2({y}, {x}){last} * 0.15915494 + 0.5);\n}}\n",
         "main",
     )
-    for text in shader.older:
-        if "_atan2" in text:
-            drawn = _drawn(gl, _older(_without_extensions(text)), shader.constants)
-            assert drawn[3] == pytest.approx(0.5 + angle / 4, abs=1e-4)
+    corrected = [text for text in shader.older if "_atan2" in text]
+    # 差し替えた本文を作らなくなると、下の比べが 1 度も走らずに通ってしまう
+    assert corrected
+    for text in corrected:
+        drawn = _drawn(gl, _older(_without_extensions(text)), shader.constants)
+        assert drawn[3] == pytest.approx(0.5 + angle / 4, abs=1e-4)
 
 
 @pytest.mark.parametrize("refused", [0, 1, 2, 9])
