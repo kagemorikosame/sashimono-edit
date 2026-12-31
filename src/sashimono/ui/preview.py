@@ -1716,6 +1716,8 @@ class PreviewWidget(QOpenGLWidget):
                 backdrop=self._backdrop,
                 camera_view=self._camera_view,
                 scene_quality=self._scene_quality,
+                on_failed=self._background_failed,
+                on_ended=self._background_ended,
             )
         except Exception as exc:
             # 共有したコンテキストを作れないドライバや、GL の版が足りない環境がある
@@ -1725,8 +1727,6 @@ class PreviewWidget(QOpenGLWidget):
                 f"別のスレッドで先読みできないので、画面のスレッドで先読みする: {exc}"
             )
             return False
-        background.failed.connect(self._background_failed)
-        background.ended.connect(self._background_ended)
         self._background = background
         self._restart_prefetch()
         return True

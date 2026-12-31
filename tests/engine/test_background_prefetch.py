@@ -84,7 +84,13 @@ def _gray_project(level: float = 0.5, frames: int = 40) -> Project:
 
 
 def _start(
-    project: Project, share: OffscreenGLContext, frames: int, *, playhead: int = 0
+    project: Project,
+    share: OffscreenGLContext,
+    frames: int,
+    *,
+    playhead: int = 0,
+    on_failed: Callable[[object, str], None] | None = None,
+    on_ended: Callable[[object, str], None] | None = None,
 ) -> BackgroundPrefetch:
     return BackgroundPrefetch(
         project,
@@ -94,6 +100,8 @@ def _start(
         decode_threads=1,
         budget_bytes=FRAME_BYTES * frames,
         playhead=playhead,
+        on_failed=on_failed,
+        on_ended=on_ended,
     )
 
 
@@ -669,12 +677,66 @@ class TestWhenItRuns:
             raise RuntimeError("控えが壊れていた")
 
         monkeypatch.setattr(FrameRenderer, "compose", failing)
-        background = _start(_gray_project(), screen_context, 2)
         reasons: list[str] = []
-        background.failed.connect(lambda _, reason: reasons.append(reason))
+        background = _start(
+            _gray_project(),
+            screen_context,
+            2,
+            on_failed=lambda _, reason: reasons.append(reason),
+        )
         try:
             _wait_until(lambda: bool(reasons))
             assert background.take_discarded() == {dropped}
+        finally:
+            background.close()
+
+    @pytest.mark.parametrize("which", ["failed", "ended"])
+    def test_a_worker_that_fails_at_once_is_still_heard(
+        self, screen_context: OffscreenGLContext, monkeypatch: pytest.MonkeyPatch, which: str
+    ) -> None:
+        """作り終える前に失敗した走り係の合図も届く
+
+        合図を作った後につなぐと、先に出た合図は消える macOS の CI で 600 秒待って落ちた
+        アプリでは、止まった走り係を待ち続けて先読みが戻らない
+        """
+
+        def failing(*_: Any, **__: Any) -> None:
+            raise RuntimeError("描けない")
+
+        # 1 コマ描けないだけなら「失敗」、レンダラを作れなければ「止まった」
+        if which == "failed":
+            monkeypatch.setattr(FrameRenderer, "compose", failing)
+        else:
+            monkeypatch.setattr(background_module, "FrameRenderer", failing)
+        told = threading.Event()
+        start = _Worker.start
+
+        def started(worker: _Worker, *args: Any) -> None:
+            # 走り係が合図を出し終えるまで、作る側を先へ進めない
+            emit = getattr(worker, f"_{which}")
+
+            def emitted(reason: str) -> None:
+                emit(reason)
+                told.set()
+
+            setattr(worker, f"_{which}", emitted)
+            start(worker, *args)
+            assert told.wait(GUARD_SECONDS)
+
+        monkeypatch.setattr(_Worker, "start", started)
+        reasons: list[str] = []
+
+        def heard(_: object, reason: str) -> None:
+            reasons.append(reason)
+
+        background = (
+            _start(_gray_project(), screen_context, 2, on_failed=heard)
+            if which == "failed"
+            else _start(_gray_project(), screen_context, 2, on_ended=heard)
+        )
+        try:
+            _wait_until(lambda: bool(reasons))
+            assert "描けない" in reasons[0]
         finally:
             background.close()
 
@@ -695,9 +757,13 @@ class TestWhenItRuns:
             original(renderer, frame, **options)
 
         monkeypatch.setattr(FrameRenderer, "compose", once)
-        background = _start(_gray_project(), screen_context, 2)
         reasons: list[str] = []
-        background.failed.connect(lambda _, reason: reasons.append(reason))
+        background = _start(
+            _gray_project(),
+            screen_context,
+            2,
+            on_failed=lambda _, reason: reasons.append(reason),
+        )
         try:
             _wait_until(lambda: bool(reasons))
             assert "デコーダが開けない" in reasons[0]

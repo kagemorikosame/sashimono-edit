@@ -141,8 +141,19 @@ class BackgroundPrefetch(QObject):
         camera_view: bool = True,
         scene_quality: str = "high",
         rain_passes: int | None = None,
+        on_failed: Callable[[object, str], None] | None = None,
+        on_ended: Callable[[object, str], None] | None = None,
     ) -> None:
+        """``on_failed`` と ``on_ended`` は、走り係を出す前に合図へつなぐ
+
+        作った後につなぐと、その前に失敗した走り係の合図はどこにも届かずに消える
+        「止まった」が消えると、画面の側は動かない走り係を待ち、先読みが戻らない
+        """
         super().__init__()
+        if on_failed is not None:
+            self.failed.connect(on_failed)
+        if on_ended is not None:
+            self.ended.connect(on_ended)
         self._shelf = _Shelf()
         self._queue: queue.SimpleQueue[_Command] = queue.SimpleQueue()
         self._closed = False
