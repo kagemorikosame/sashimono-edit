@@ -478,15 +478,23 @@ def test_a_zoomed_or_turned_shadow_is_not_cut(
     assert shadowed[axis] > drawn[axis] * factor
 
 
+@pytest.mark.parametrize("words", ["字あL", "L"])
 def test_a_layer_effect_without_change_matches_the_plain_layer(
-    gl_context: OffscreenGLContext,
+    gl_context: OffscreenGLContext, words: str
 ) -> None:
     # 何もしない値のエフェクト（ぼかし 0）を掛けた層は、掛けない層と同じ絵
     # 層を別の面に描いて GPU を通す道で、色や位置がずれると、ここが食い違う
-    plain = _rendered(text(layer(12.0, RED), layer(4.0, WHITE)), gl_context)
+    if words != "L":
+        # エフェクトの有る無しで、縁の元にする字の輪郭が変わる（重なりを 1 本にまとめた物か元の物）
+        # 書体によっては Qt がまとめる時に曲線の形を変え、macOS の書体では縁の丸みが 1 画素ほど
+        # 違った 曲線の無い L だけは、どの書体でも見る
+        require_font()
+    plain = _rendered(text(layer(12.0, RED), layer(4.0, WHITE), text=words), gl_context)
     passed = _rendered(
-        text(replace(layer(12.0, RED), effects=(blur(0.0),)), layer(4.0, WHITE)), gl_context
+        text(replace(layer(12.0, RED), effects=(blur(0.0),)), layer(4.0, WHITE), text=words),
+        gl_context,
     )
+    assert plain.max() > 0
     assert np.abs(plain - passed).max() <= 2
 
 

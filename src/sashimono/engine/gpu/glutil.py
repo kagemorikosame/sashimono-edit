@@ -9,10 +9,15 @@
 
 from __future__ import annotations
 
+import functools
+import re
 from collections.abc import Sequence
 
 import numpy as np
 from OpenGL import GL
+
+from sashimono.core.identifiers import unused_name
+from sashimono.engine.gl_format import SHADER_VERSION_LINE
 
 __all__ = [
     "IDENTITY",
@@ -23,6 +28,7 @@ __all__ = [
     "ScreenQuad",
     "Texture",
     "mapped_fragment",
+    "placed_fragment",
 ]
 
 #: 単位行列 変換を使わない描画のための既定値
@@ -31,7 +37,6 @@ IDENTITY: tuple[float, ...] = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
 #: 全画面四角形を描く頂点シェーダ フラグメント側だけ差し替えれば、どのエフェクトも
 #: 同じ形で書ける ``u_rect`` で描画先の矩形を、``u_flip`` で上下反転を指定する
 VERTEX_SHADER = """
-#version 430 core
 layout(location = 0) in vec2 a_position;
 out vec2 v_uv;
 // 描画先の矩形 クリップ空間 (-1..1) で left, bottom, right, top
@@ -61,7 +66,6 @@ void main() {
 #: 形が平行四辺形でないときに 2 つの三角形の継ぎ目で絵が折れる 本体の 砕け散る(シーンチェンジ)
 #: の破片で、並べたままの絵の中身がずれて見えた（#593）
 MAPPED_VERTEX_SHADER = """
-#version 430 core
 layout(location = 0) in vec2 a_position;
 out vec3 v_uvh;
 uniform vec4 u_rect;
@@ -97,6 +101,74 @@ def mapped_fragment(source: str) -> str:
     )
 
 
+def placed_fragment(source: str) -> str:
+    """平らな矩形の断片シェーダを、読む座標を自分の画素の場所から求める形にする
+
+    頂点から補間で届く ``v_uv`` の細かさを GLSL は約束していない macOS のソフトウェアの描き手は
+    640 画素の矩形の端で 0.1 画素ずれ、面取りの縁の段や切る境が隣の画素へ移った（#678）
+    ``gl_FragCoord`` はどの描き手でも画素の真ん中ちょうどなので、置き方の逆をここで掛ける
+    行列は :meth:`Program.place` が入れる 入れずに描くと、全部の画素が絵の左下の隅を読む
+    行列の名前は、本文が使っていない物にする 台本の資源（``Texture2D u_uv_of_pixel``）と同じ名前に
+    なると、型の違う宣言が 2 つ並んで組めない
+    """
+    head = "in vec2 v_uv;"
+    if head not in source:
+        return source  # 絵のどこを塗るかを見ないシェーダ
+    if "void main() {" not in source:
+        raise ShaderError("断片シェーダの main の書き方が違い、読む座標を入れられない")
+    name = unused_name("u_uv_of_pixel", source)
+    return source.replace(head, f"uniform mat3 {name};\nvec2 v_uv;", 1).replace(
+        "void main() {",
+        f"void main() {{\n    v_uv = ({name} * vec3(gl_FragCoord.xy, 1.0)).xy;",
+        1,
+    )
+
+
+#: :func:`placed_fragment` が足した行列の名前
+_PLACED = re.compile(r"^uniform mat3 (u_uv_of_pixel(?:_\d+)?);\nvec2 v_uv;$", re.M)
+
+
+@functools.lru_cache(maxsize=256)
+def _uv_of_pixel(
+    rect: tuple[float, ...],
+    flip: bool,
+    viewport: tuple[int, ...],
+    transform: tuple[float, ...],
+) -> tuple[float, ...]:
+    """描く先の画素から矩形の中の 0..1 への行列（行優先） 頂点シェーダの置き方の逆
+
+    倍精度で求める 単精度で逆行列を取ると、大きく広げた絵で読む所が画素の何割もずれる
+    1 コマに 200 パスを掛ける台本もあり、どのパスも同じ置き方なので覚えておく
+    """
+    x, y, width, height = (float(v) for v in viewport)
+    left, bottom, right, top = (float(v) for v in rect)
+    if width <= 0 or height <= 0 or left == right or bottom == top:
+        return IDENTITY  # 面積の無い矩形は 1 画素も塗らない
+    clip = np.array(
+        [
+            [2.0 / width, 0.0, -2.0 * x / width - 1.0],
+            [0.0, 2.0 / height, -2.0 * y / height - 1.0],
+            [0.0, 0.0, 1.0],
+        ]
+    )
+    unit = np.array(
+        [
+            [1.0 / (right - left), 0.0, -left / (right - left)],
+            [0.0, 1.0 / (top - bottom), -bottom / (top - bottom)],
+            [0.0, 0.0, 1.0],
+        ]
+    )
+    if transform != IDENTITY:
+        placed = np.asarray(transform, dtype=np.float64).reshape(3, 3)
+        if abs(np.linalg.det(placed)) < 1e-300:
+            return IDENTITY  # 線に潰れた矩形も同じ
+        unit = unit @ np.linalg.inv(placed)
+    matrix = unit @ clip
+    if flip:
+        matrix[1] = matrix[2] - matrix[1]
+    return tuple(float(v) for v in matrix.reshape(-1))
+
+
 _QUAD = np.array([-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0], dtype=np.float32)
 
 #: 描画先いっぱいに広げる矩形 エフェクトのように全面を塗るときに使う
@@ -106,16 +178,25 @@ FULL_RECT = (-1.0, -1.0, 1.0, 1.0)
 class Program:
     """コンパイル済みのシェーダ
 
+    渡す本文に ``#version`` は書かない 組むときに ``version_line`` を頭へ付ける 本体のシェーダは
+    どの機械でも同じ物が通るよう既定のまま使い、変えるのは台本から移した本文だけ
+
     uniform の位置を初回に引いて覚える 描画のたびに ``glGetUniformLocation`` を
     呼ぶと、エフェクトを重ねたときに無視できない回数の問い合わせになる
     """
 
-    def __init__(self, vertex_source: str, fragment_source: str) -> None:
+    def __init__(
+        self,
+        vertex_source: str,
+        fragment_source: str,
+        *,
+        version_line: str = SHADER_VERSION_LINE,
+    ) -> None:
         # 途中で失敗したら、それまでに取った物を消してから投げる 外から移したシェーダ
         # （obj.pixelshader #593）は通らない物が毎コマ組み直されるので、残すと積もる
-        vertex = _compile(GL.GL_VERTEX_SHADER, vertex_source)
+        vertex = _compile(GL.GL_VERTEX_SHADER, vertex_source, version_line)
         try:
-            fragment = _compile(GL.GL_FRAGMENT_SHADER, fragment_source)
+            fragment = _compile(GL.GL_FRAGMENT_SHADER, fragment_source, version_line)
         except BaseException:
             GL.glDeleteShader(vertex)
             raise
@@ -135,6 +216,10 @@ class Program:
         finally:
             GL.glDeleteShader(vertex)
             GL.glDeleteShader(fragment)
+        placed = _PLACED.search(fragment_source)
+        #: 読む座標を求める行列の名前 使わない本文では None 台本の資源が同じ名前の事があり、
+        #: 名前だけで入れると、絵を貼る所へ行列を入れて GL の誤りになる
+        self._uv_of_pixel = placed.group(1) if placed else None
         self._locations: dict[str, int] = {}
         #: 最後に入れた uniform の値 同じ値をもう 1 度入れる GL の呼び出しを省く（#593）
         #: エフェクトの 1 パスは 30 を越える uniform を入れ直し、ほとんどは前のパスと同じ値
@@ -236,6 +321,30 @@ class Program:
             # 実装によっては配列の名前だけでは位置が引けず、先頭の要素名が要る
             location = self.location(f"{name}[0]")
         return location
+
+    def place(
+        self,
+        rect: Sequence[float],
+        viewport: Sequence[int],
+        *,
+        flip: bool = False,
+        transform: Sequence[float] = IDENTITY,
+    ) -> None:
+        """矩形の置き方を入れる 頂点の置き方と、断片が読む座標の求め方を 1 度に決める
+
+        別々に入れると、片方だけ前の描画の置き方が残って絵がずれる
+        ``viewport`` は ``glViewport`` へ渡した物（左・下・幅・高さ）
+        """
+        # 描く範囲の外は塗らないので、四角もそこで切る 読む座標は切る前の四角から求めるので
+        # 絵は変わらない 画面よりずっと大きい四角（4000 画素の図形など）を、大きさしだいで
+        # 丸ごと落とす描き手がある（#678）
+        upright = tuple(transform) == IDENTITY
+        self.set_vec4("u_rect", [min(max(v, -1.0), 1.0) for v in rect] if upright else rect)
+        self.set_bool("u_flip", flip)
+        self.set_mat3("u_transform", transform)
+        if self._uv_of_pixel is not None:
+            placing = _uv_of_pixel(tuple(rect), flip, tuple(viewport), tuple(transform))
+            self.set_mat3(self._uv_of_pixel, placing)
 
     def set_mat3(self, name: str, values: Sequence[float]) -> None:
         """3x3 行列を渡す 並びは行優先で 9 個"""
@@ -444,10 +553,15 @@ class Framebuffer:
         self.width, self.height = max(1, width), max(1, height)
         self._create()
 
+    @property
+    def viewport(self) -> tuple[int, int, int, int]:
+        """:meth:`bind` が当てる描く範囲"""
+        return (0, 0, self.width, self.height)
+
     def bind(self, *, clear: tuple[float, float, float, float] | None = None) -> None:
         """描画先にする ``clear`` を渡すとその色で塗り潰す"""
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.handle)
-        GL.glViewport(0, 0, self.width, self.height)
+        GL.glViewport(*self.viewport)
         if clear is not None:
             GL.glClearColor(*clear)
             GL.glClear(GL.GL_COLOR_BUFFER_BIT)
@@ -472,7 +586,12 @@ def _set_sampling() -> None:
     GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
 
 
-def _compile(kind: int, source: str) -> int:
+def _compile(kind: int, source: str, version_line: str = SHADER_VERSION_LINE) -> int:
+    if "#version" in source:
+        # 頭に付ける行と 2 つ並ぶと、GL は 2 つ目を誤りとして断る 描き手ごとに違う文の誤りを
+        # 読ませるより、ここで何が悪いかを言う
+        raise ShaderError("シェーダの本文に #version を書かない 版は gl_format の 1 か所で決める")
+    source = f"{version_line}\n{source}"
     shader = int(GL.glCreateShader(kind))
     GL.glShaderSource(shader, source)
     GL.glCompileShader(shader)

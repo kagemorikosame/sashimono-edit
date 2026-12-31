@@ -42,6 +42,7 @@ from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.gpu.effects import EffectProcessor
 from sashimono.engine.gpu.glutil import VERTEX_SHADER, Framebuffer, Program, ScreenQuad
 from sashimono.engine.render import FrameRenderer, RenderQuality
+from tests.platform_skips import SLOW, assert_same_picture, require_not_apple_software
 
 WIDTH, HEIGHT, FPS = 320, 180, 60
 SETTINGS = ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(FPS))
@@ -56,6 +57,9 @@ Values = dict[str, int | float | str | bool]
 
 @pytest.fixture(scope="module")
 def gl_context() -> Iterator[OffscreenGLContext]:
+    # macOS の CPU の描き手では、描く試験 1 つに 1 分半〜3 分以上かかる（続けて描くコマが多い）
+    # 同じ CPU でも速い llvmpipe（Linux の CI）は通しで見る
+    require_not_apple_software(SLOW)
     try:
         context = OffscreenGLContext()
     except GLContextError as exc:
@@ -285,11 +289,10 @@ def nudge(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str, int], None
             changed = changed.replace(quotient, f"nudged({quotient})")
         assert changed != shader
         nudged = (
-            "#version 430 core\nfloat nudged(float x) {\n"
+            "float nudged(float x) {\n"
             f"    return x > 0.0 ? intBitsToFloat(floatBitsToInt(x) + ({ulp})) : x;\n}}\n"
         )
-        changed = changed.replace("#version 430 core\n", nudged, 1)
-        assert "float nudged" in changed
+        changed = nudged + changed
         registry.register(replace(definition, fragment_shader=changed), replace=True)
 
     yield apply
@@ -838,7 +841,7 @@ def test_the_integer_random_is_the_same_on_every_gpu(gl_context: OffscreenGLCont
     gl_context.make_current()
     program = Program(
         VERTEX_SHADER,
-        "#version 430 core\nin vec2 v_uv;\nout vec4 frag_color;\n"
+        "in vec2 v_uv;\nout vec4 frag_color;\n"
         "uniform vec4 parts;\nuniform float salt;\nuniform float extra;\nuniform bool three;\n"
         + FAR_RANDOM
         + """
@@ -948,7 +951,7 @@ def test_the_order_of_drawing_does_not_change_the_picture(gl_context: OffscreenG
         going = _render(kind, values, gl_context, frames)
         jumping = _render(kind, values, gl_context, frames[::-1])[::-1]
         for a, b in zip(going, jumping, strict=True):
-            assert np.array_equal(a, b)
+            assert_same_picture(a, b)
 
 
 def test_whole_numbers_survive_the_split() -> None:

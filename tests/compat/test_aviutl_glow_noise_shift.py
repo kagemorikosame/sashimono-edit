@@ -455,9 +455,9 @@ class TestColourShiftOverOne:
         # 写しだけが毎フレーム残って遅くなる（PR #668 の CodeRabbit）
         from sashimono.engine.gpu import compositor
         from sashimono.engine.gpu import effects as gpu_effects
-        from sashimono.engine.gpu.glutil import Program, ShaderError
+        from sashimono.engine.gpu.glutil import Program, ShaderError, placed_fragment
 
-        shader = registry.require("color_shift").fragment_shader
+        shader = placed_fragment(registry.require("color_shift").fragment_shader or "")
 
         def build(vertex: str, fragment: str) -> Program:
             if broken and fragment == shader:

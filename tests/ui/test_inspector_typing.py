@@ -81,6 +81,16 @@ def _shown(window: MainWindow) -> MainWindow:
     return window
 
 
+@pytest.fixture(autouse=True)
+def slow_machines_still_merge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """続けて打った文字が、描くのが遅い機械でも 1 段にまとまるようにする
+
+    1 文字ごとにプレビューを描くので、GPU の無い機械では数文字で区切りの 3 秒を越え、2 段に
+    なる 区切る時の試験は、この値を足した時刻まで時計を進めて見る
+    """
+    monkeypatch.setattr(widgets_module, "TYPING_MERGE_SECONDS", 600.0)
+
+
 @pytest.fixture
 def window(qt_application: QApplication) -> Iterator[MainWindow]:
     del qt_application

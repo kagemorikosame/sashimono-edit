@@ -502,7 +502,7 @@ void main() {
     } else if (shape == 3) {
         // 扇 上を 0 として反時計回りに span 度ぶん（YMM4 の CenterAngle）
         d = (length(p / half_size) - 1.0) * min(half_size.x, half_size.y);
-        float theta = degrees(atan(p.x, -p.y));
+        float theta = degrees(angle_of(p.x, -p.y));
         if (theta > 0.0) theta -= 360.0;
         if (theta < -clamp(span, 0.0, 360.0)) d = max(d, 1.0e6);
     } else {
@@ -908,7 +908,7 @@ float edge_coverage(ivec2 at) {
 
 vec2 edge_texel(ivec2 offset) {
     // 読むのは丸める前の絵の範囲に掛かる画素 範囲の外は端の画素で読み直す（白い四角は何も残さない）
-    // バッファの外を texelFetch で読むと値が決まらない（GL 4.3）ので、バッファの大きさでも切る
+    // バッファの外を texelFetch で読むと値が決まらないので、バッファの大きさでも切る
     // 画質を落としたプレビューでは縁の画素が半ば覆われ、そのぶん透けて届く 覆う割合で不透明度を
     // 割り戻し、等倍の絵の縁の画素と同じ値にしてから読む 割り戻さないと等倍では出ない枠の線が
     // 外形に出る 覆う割合が 1 の画素（等倍・画面いっぱいの絵・内側）は何も変えない

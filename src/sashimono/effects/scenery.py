@@ -211,13 +211,13 @@ _SHAPES: tuple[tuple[str, str], ...] = (
 _SHAPE_EDGE = """
 float regular_edge(vec2 p, float r, float sides) {
     float half_turn = PI / sides;
-    float a = atan(p.x, p.y);
+    float a = angle_of(p.x, p.y);
     a = abs(mod(a, 2.0 * half_turn) - half_turn);
     return length(p) * cos(a) - r * cos(half_turn);
 }
 float star_edge(vec2 p, float r) {
     // 五芒星 へこむ頂点の半径は外の 0.382 倍
-    float a = abs(mod(atan(p.x, p.y) + PI * 0.2, PI * 0.4) - PI * 0.2);
+    float a = abs(mod(angle_of(p.x, p.y) + PI * 0.2, PI * 0.4) - PI * 0.2);
     vec2 q = length(p) * vec2(sin(a), cos(a));
     vec2 tip = vec2(0.0, r);
     vec2 dent = 0.381966 * r * vec2(sin(PI * 0.2), cos(PI * 0.2));
@@ -1076,7 +1076,7 @@ float scenery_glow(float r, float size, float core) {
 float scenery_rays(vec2 d, float count, float reach) {
     float r = length(d);
     if (r < 0.5 || reach <= 0.0) return 0.0;
-    float angle = atan(d.y, d.x);
+    float angle = angle_of(d.y, d.x);
     float sum = 0.0;
     int n = int(clamp(count, 0.0, 128.0));
     for (int i = 0; i < 128; ++i) {
@@ -1108,7 +1108,7 @@ float light_rays(vec2 p, float reach, float count) {
     if (r < 0.5 || r >= reach) return 0.0;
     float t = r / reach;
     float along = 1.98 * pow(t, 0.8) * pow(1.0 - t, 1.2);
-    float angle = atan(p.y, p.x);
+    float angle = angle_of(p.y, p.x);
     float sum = 0.0;
     int n = int(clamp(count, 0.0, 128.0));
     for (int i = 0; i < 128; ++i) {

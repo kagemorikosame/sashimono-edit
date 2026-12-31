@@ -1894,7 +1894,8 @@ class ObjApi:
         try:
             result = self._run_shader(shader, images, size, numbers)
         except Exception as exc:  # 移した GLSL が通らない 描画ごと止めずに数えて残す
-            self._shader_failed(f"GLSL が通らない: {type(exc).__name__}")
+            told = str(exc) if isinstance(exc, HlslError) else type(exc).__name__
+            self._shader_failed(f"GLSL が通らない: {told}")
             return
         self._put_shader_result(destination, result, mode)
         self.shader_trace.append(SHADER_GPU)

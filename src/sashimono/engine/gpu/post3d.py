@@ -33,25 +33,21 @@ import math
 
 from OpenGL import GL
 
-from sashimono.engine.gpu.glutil import Framebuffer, Program, ScreenQuad
+from sashimono.engine.gpu.glutil import (
+    FULL_RECT,
+    VERTEX_SHADER,
+    Framebuffer,
+    Program,
+    ScreenQuad,
+    placed_fragment,
+)
 
 __all__ = ["DEPTH_BLUR_SCALE", "SceneFinish", "blur_reach"]
 
 #: 深度ぼけの係数（640x360 の AviUtl2 で測った 1 あたりの画素）
 DEPTH_BLUR_SCALE = 3.66
 
-_VERTEX = """
-#version 430 core
-layout(location = 0) in vec2 a_position;
-out vec2 v_uv;
-void main() {
-    gl_Position = vec4(a_position, 0.0, 1.0);
-    v_uv = a_position * 0.5 + 0.5;
-}
-"""
-
 _DEPTH_BLUR = """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_color;
@@ -135,7 +131,6 @@ void main() {
 """
 
 _DOWN = """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_texture;
@@ -151,7 +146,6 @@ void main() {
 """
 
 _GAUSS = """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_texture;
@@ -171,7 +165,6 @@ void main() {
 """
 
 _ADD = """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_source;
@@ -237,7 +230,7 @@ class SceneFinish:
     def _program(self, name: str, source: str) -> Program:
         program = self._programs.get(name)
         if program is None:
-            program = Program(_VERTEX, source)
+            program = Program(VERTEX_SHADER, placed_fragment(source))
             self._programs[name] = program
         return program
 
@@ -291,6 +284,7 @@ class SceneFinish:
         GL.glViewport(0, 0, canvas.width, canvas.height)
         GL.glDisable(GL.GL_BLEND)
         program.use()
+        program.place(FULL_RECT, canvas.viewport)
         program.bind_texture("u_color", source.color, unit=0)
         program.bind_texture("u_depth", depth, unit=1)
         # 結ばない口は実装によって読めないので、印が無い時も何かを結び、使わない印を立てる
@@ -387,6 +381,7 @@ class SceneFinish:
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, target.handle)
         GL.glViewport(0, 0, target.width, target.height)
         program.use()
+        program.place(FULL_RECT, target.viewport)
         for unit, (name, handle) in enumerate(textures.items()):
             program.bind_texture(name, handle, unit=unit)
             GL.glBindTexture(GL.GL_TEXTURE_2D, handle)

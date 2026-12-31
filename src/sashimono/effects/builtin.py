@@ -60,7 +60,6 @@ float hash(vec2 p) {
 #: uniform の宣言と、よく使う小さな関数を置く
 PRELUDE = (
     """
-#version 430 core
 in vec2 v_uv;
 out vec4 frag_color;
 
@@ -93,6 +92,11 @@ const float PI = 3.14159265358979;
 """
     + AREA_SAMPLING
     + """
+// 向きの角度 atan(y, x) の代わりに使う x が -0.0 だと、y / x の符号で決める描き手（macOS の
+// ソフトウェアの描き手）は π/2 を -π/2 と返す 縁の向きが 180 度逆になり、四角の上の縁だけが
+// 反対に光った（#678） x が 0 の時の角を直に返せば、どの描き手でも同じ角になる 0 を小さい数へ
+// 替えて atan に渡すと、y がもっと小さい時に角が 0 へ倒れる
+float angle_of(float y, float x) { return x == 0.0 ? sign(y) * 1.57079632679 : atan(y, x); }
 vec2 object_center() { return (u_object.xy + u_object.zw) * 0.5; }
 vec2 object_size() { return max(abs(u_object.zw - u_object.xy), vec2(1.0)); }
 // 絵の原点 YMM4 が位置の設定を足し込む点 素材や図形では範囲の中央と同じだが、
@@ -262,7 +266,6 @@ vec4 image_pixel(sampler2D image, vec2 size, vec2 p, bool loop) {
 #: 「この画素はどの欠片か」を探さずに済む
 PIECE_PRELUDE = (
     """
-#version 430 core
 layout(location = 0) in vec2 a_position;
 out vec2 v_uv;
 out vec2 v_source;
@@ -680,7 +683,10 @@ uniform float right;
 uniform float feather;
 
 void main() {
-    vec2 pixel = v_uv * u_size;
+    // 画素の真ん中は描き手から受け取る v_uv から掛け戻すと丸めで少しずれ、切る境がちょうど画素の
+    // 真ん中に乗る量（画質を半分に落としたときの奇数の量など）では、GPU によってその列が残ったり
+    // 消えたりする（macOS で残り、NVIDIA では右と上だけ薄く残った #678）
+    vec2 pixel = gl_FragCoord.xy;
     // 切る量は絵の置かれた範囲（u_object 左・下・右・上 Y は上が正）の端から数える
     // 画面の端から数えると、画面より小さい図形や文字は切る量がその余白に吸われて
     // 切れない（SFっぽい吹き出しの上 280 が 1 画素も切れず、板が上へはみ出した）

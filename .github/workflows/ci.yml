@@ -27,8 +27,14 @@ jobs:
     #
     # 名前は Windows だけ今までの verify (3.12)・verify (3.14) のまま ブランチ保護が必須の検査を
     # 名前で見ているので、変えると main へマージできなくなる ほかの OS は別の名前にして必須に含めない
-    name: ${{ matrix.os == 'windows' && format('verify ({0})', matrix.python) || format('verify-{0} ({1})', matrix.os, matrix.python) }}
-    runs-on: ${{ matrix.os }}-latest
+    name: ${{ matrix.os == 'windows' && format('verify ({0})', matrix.python) || matrix.os == 'macos' && format('verify-macos ({0} {1}/2)', matrix.python, matrix.part) || format('verify-{0} ({1})', matrix.os, matrix.python) }}
+    # macOS は 15 に留める（#678） 26 の Apple silicon では、Qt 6.12 が GPU の無い機械の OpenGL を
+    # 壊れていると見て窓の GL（QOpenGLWidget）を断る 実行機に GPU は無いので、26 では
+    # プレビューの試験が GL を使えないまま走る
+    runs-on: ${{ matrix.os == 'macos' && 'macos-15' || format('{0}-latest', matrix.os) }}
+    # 普段はいちばん長い macOS でも 1 時間ほど 試験が止まったまま戻らないと、既定では 6 時間
+    # 実行機を掴み続け、同じ時に走れる数の限られた macOS がほかの実行まで待たせる
+    timeout-minutes: 120
 
     strategy:
       fail-fast: false
@@ -39,6 +45,12 @@ jobs:
         # 3.12 は pyproject が宣言している下限 ここで確かめないと宣言が嘘になる
         # 3.14 は実際に開発と配布に使う版
         python: ["3.12", "3.14"]
+        # 描く試験は macOS でも走り（#678）、CPU で描くので 1 台では 1 時間半ほどかかる 試験を
+        # 2 組に分けて 2 台で走らせる（tests/parts.py） 合わせると全部の試験になる
+        part: [1, 2]
+        exclude:
+          - {os: windows, part: 2}
+          - {os: ubuntu, part: 2}
 
     steps:
       - uses: actions/checkout@v7
@@ -130,10 +142,10 @@ jobs:
             mypy-${{ runner.os }}-py${{ matrix.python }}-${{ hashFiles('pyproject.toml') }}-
 
       - name: 検証
-        # GPU が無いので OpenGL のテストは自分で飛ぶ ruff・mypy と、
-        # GL を使わないテストはすべて走る
+        # 実行機に GPU は無い Linux（llvmpipe）と macOS（Apple Software Renderer）は CPU で描いて
+        # OpenGL のテストも走る Windows は求める版の OpenGL が無いので、GL のテストは自分で飛ぶ
         # 件数と落ちたテストの名前は verify.py が実行の要約（GITHUB_STEP_SUMMARY）に
-        # 書く GPU の無い CI では GL のテストが大量に飛ぶので、「通った」だけでは
+        # 書く Windows の CI では GL のテストが大量に飛ぶので、「通った」だけでは
         # 何を確かめたのか分からない 以前は件数のためだけに pytest をもう 1 度回して
         # いて、時間が倍かかり、たまにだけ落ちるテストを踏む回数も倍になっていた
         env:
@@ -142,6 +154,8 @@ jobs:
           # 数千本の短いテストの積み重ね（--durations の上位 30 本で 40 秒）なので、
           # 並べる以外に縮める手が無い 並列を疑うときは 0 にすれば直列へ戻る
           SASHIMONO_TEST_WORKERS: "4"
+          # 走らせる組 空なら全部（Windows と Linux）
+          SASHIMONO_TEST_PART: ${{ matrix.os == 'macos' && format('{0}/2', matrix.part) || '' }}
         # Linux は xvfb の仮の画面の上で走らせる（上の「Linux の画面と音の土台を入れる」）
         # -a は空いている画面の番号を選ぶ 決め打ちにすると、残った X が居たときに起動で落ちる
         shell: bash
@@ -158,10 +172,13 @@ jobs:
         # あれば bench_history.py が 3 で終わる（--fail-on-broken 判定は道具の側に置き、試験で見る）
         # 飛ばした測り（ffmpeg や GPU が無い）は止めない 数分かかるので PR と手元の verify.py では
         # 走らせない
-        if: matrix.python == '3.14' && github.event_name != 'pull_request'
+        # 組に分ける macOS では 1 組目の側だけで測る（下の SDK も同じ）
+        if: matrix.python == '3.14' && matrix.part == 1 && github.event_name != 'pull_request'
         shell: bash
         run: |
           run=(python tools/bench_history.py --history "$RUNNER_TEMP/bench-history" run --repeat 1 --no-compare --fail-on-broken)
+          # macOS は CPU で描くので、合成は小さい絵で走らせる 1080p では 600 秒で終わらない（#678）
+          if [ "$RUNNER_OS" = "macOS" ]; then run+=(--light); fi
           if [ "$RUNNER_OS" = "Linux" ]; then
             xvfb-run -a -s "-screen 0 1920x1080x24" "${run[@]}"
           else
@@ -171,7 +188,7 @@ jobs:
       - uses: actions/setup-node@v7
         # TypeScript の SDK（#507 sdk/typescript）は 3.14 の列だけで試す 往復の試験が Python の
         # 受け口を子として起こすので、依存を配る版で入れた列の Python を渡す
-        if: matrix.python == '3.14'
+        if: matrix.python == '3.14' && matrix.part == 1
         with:
           # 下限（package.json の engines 26.15.0 2026-12-09 の脆弱性の修正版）は 26 の最新で満たす
           # check-latest が無いと、ランナーに前から入っている修正前の 26 をそのまま使うことがある
@@ -183,7 +200,7 @@ jobs:
       - name: SDK の型検査と Vitest（3.14 だけ）
         # 型検査（TypeScript strict）・契約試験（openapi.json と型が食い違えば落ちる）・
         # 受け口との往復（tools/http_api_fixture.py）をまとめて走らせる
-        if: matrix.python == '3.14'
+        if: matrix.python == '3.14' && matrix.part == 1
         working-directory: sdk/typescript
         env:
           SASHIMONO_PYTHON: ${{ steps.python.outputs.python-path }}

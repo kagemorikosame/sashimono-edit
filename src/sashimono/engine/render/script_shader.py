@@ -16,20 +16,60 @@ from __future__ import annotations
 import numpy as np
 from OpenGL import GL
 
-from sashimono.compat.aviutl.hlsl import PixelShader
+from sashimono.compat.aviutl.hlsl import HlslError, PixelShader
+from sashimono.engine.gl_format import SCRIPT_SHADER_VERSION_LINE
 from sashimono.engine.gpu.glutil import (
     FULL_RECT,
-    IDENTITY,
     VERTEX_SHADER,
     Program,
     ScreenQuad,
     ShaderError,
+    placed_fragment,
 )
 
-__all__ = ["ScriptShaderRunner"]
+__all__ = ["ScriptShaderError", "ScriptShaderRunner", "script_program"]
 
 #: 覚えておく GLSL の数 本体の台本は 1 本 1 つで、数本あれば足りる 越えたら古い物から捨てる
 _PROGRAM_CACHE = 8
+
+#: 1 つの理由を残す長さ 互換性レポートの 1 件は 200 字で切れる 長くすると、4.30 の無い macOS では
+#: 「その版は無い」が場所を取り、直す手掛かりになる 4.10 の理由が切れる
+_REASON_LENGTH = 70
+
+
+class ScriptShaderError(ShaderError, HlslError):
+    """移した GLSL がどの書き方でも組めない 理由は 1 行で、互換性レポートへそのまま残せる"""
+
+
+def script_program(shader: PixelShader) -> Program:
+    """台本のシェーダを、この機械が受ける書き方で組む 通らなければ ``ShaderError``
+
+    先に、求める版を 4.1 へ下げる前と同じ本文を同じ 4.30 で組む 組めればほかの物は使わない
+    書き換えた物から先に試すと、書き換えの穴がそのまま、今まで描けていた機械の後戻りになる
+    （#680 の審査） コンテキストの答える版では選ばない 4.1 と答えて 4.30 の本文を受ける
+    ドライバもある
+    """
+    try:
+        return Program(VERTEX_SHADER, shader.source, version_line=SCRIPT_SHADER_VERSION_LINE)
+    except ShaderError as exc:
+        reasons = [str(exc)]
+    for source in shader.older:
+        try:
+            return Program(VERTEX_SHADER, placed_fragment(source))
+        except ShaderError as exc:
+            reasons.append(str(exc))
+    # 1 つ目は台本を書いた人の形の理由 4.30 の無い機械では「その版は無い」だけなので、
+    # 4.10 の理由も添える
+    told = [f"4.30 {_first_error(reasons[0])}"]
+    told += [f"4.10 {_first_error(reason)}" for reason in reasons[1:][-1:]]
+    raise ScriptShaderError(" / ".join(told))
+
+
+def _first_error(reason: str) -> str:
+    """描き手の理由から誤りの 1 行を取る 本文ごと残すと互換性レポートの 1 件が何十行にもなる"""
+    lines = [line.strip() for line in reason.splitlines() if line.strip()]
+    found = next((line for line in lines if "error" in line.lower()), lines[0] if lines else "")
+    return found.removeprefix("シェーダのコンパイルに失敗: ")[:_REASON_LENGTH]
 
 
 class ScriptShaderRunner:
@@ -53,7 +93,7 @@ class ScriptShaderRunner:
         戻すのはストレートの RGBA 移した GLSL が通らなければ
         :class:`~sashimono.engine.gpu.glutil.ShaderError` を投げる（呼ぶ側が記録する）
         """
-        program = self._program(shader.source)
+        program = self._program(shader)
         if self._quad is None:
             self._quad = ScreenQuad()
         width, height = max(1, size[0]), max(1, size[1])
@@ -89,9 +129,7 @@ class ScriptShaderRunner:
             GL.glClearColor(0.0, 0.0, 0.0, 0.0)
             GL.glClear(GL.GL_COLOR_BUFFER_BIT)
             program.use()
-            program.set_vec4("u_rect", FULL_RECT)
-            program.set_bool("u_flip", False)
-            program.set_mat3("u_transform", IDENTITY)
+            program.place(FULL_RECT, (0, 0, width, height))
             for unit, (name, texture) in enumerate(zip(shader.textures, textures, strict=False)):
                 program.bind_texture(name, texture, unit)
             if shader.constants:
@@ -110,14 +148,15 @@ class ScriptShaderRunner:
                 GL.glDeleteTextures(held)
         return np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 4).copy()
 
-    def _program(self, source: str) -> Program:
+    def _program(self, shader: PixelShader) -> Program:
+        source = shader.source
         reason = self._failed.get(source)
         if reason is not None:
-            raise ShaderError(reason)
+            raise ScriptShaderError(reason)
         program = self._programs.get(source)
         if program is None:
             try:
-                program = Program(VERTEX_SHADER, source)
+                program = script_program(shader)
             except ShaderError as exc:
                 if len(self._failed) >= _PROGRAM_CACHE:
                     self._failed.pop(next(iter(self._failed)))

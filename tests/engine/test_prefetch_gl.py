@@ -28,6 +28,7 @@ from sashimono.core.timebase import FrameRate
 from sashimono.engine.gpu import Framebuffer, GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer, Invalidation
 from sashimono.engine.render.prefetch import PreviewCache
+from tests.platform_skips import assert_same_picture
 
 SETTINGS = ProjectSettings(width=64, height=64, frame_rate=FrameRate(30))
 VIEWPORT = (0, 0, 64, 64)
@@ -105,8 +106,8 @@ class TestTheCachedPictureMatches:
         finally:
             renderer.close()
 
-        assert np.array_equal(direct, first)
-        assert np.array_equal(direct, second)
+        assert_same_picture(direct, first)
+        assert_same_picture(direct, second)
 
 
 class TestFillingAhead:

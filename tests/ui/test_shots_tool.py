@@ -1059,6 +1059,11 @@ class TestNewEditorShots:
         """
         shots.save_shot_preferences()
 
+    @pytest.mark.skipif(
+        sys.platform == "darwin",
+        reason="macOS の部品の見た目では、最初の 1 枚だけ再生品質の欄が 1 画素ずれる"
+        " 写真は Windows で撮る",
+    )
     def test_the_shots_are_the_same_every_time(
         self, shots: ModuleType, qt_application: QApplication, tmp_path: Path
     ) -> None:

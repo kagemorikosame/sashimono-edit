@@ -224,7 +224,7 @@ void main() {
     // 畳む式は、もともと軸の側の三角にある角をそのまま返す形にする
     // 符号を逆にすると軸の側の三角が左右に返り、底辺で折り返す回数の偶奇で
     // 返ったり返らなかったりする 回した絵で模様が崩れる（差 8.6）
-    float phi = atan(p.y, p.x) - AXIS;
+    float phi = angle_of(p.y, p.x) - AXIS;
     float folded = half_ - abs(mod(phi + half_, 4.0 * half_) - 2.0 * half_);
     float along = length(p) * cos(folded);
     float apothem = outer * cos(half_);
@@ -257,7 +257,7 @@ void main() {
         float radius = length(p);
         // 中心ちょうどは角が決まらない（atan(0, 0) は実装しだいで NaN になる）
         if (radius < 0.0001) break;
-        phi = atan(p.y, p.x) - AXIS;
+        phi = angle_of(p.y, p.x) - AXIS;
         folded = SIXTH - abs(mod(phi + SIXTH, 4.0 * SIXTH) - 2.0 * SIXTH);
         p = radius * vec2(cos(AXIS + folded), sin(AXIS + folded));
         // 軸が真下なので、軸に沿った長さは -p.y

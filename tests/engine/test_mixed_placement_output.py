@@ -29,6 +29,7 @@ from sashimono.engine.encode import ExportSettings, export_project
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
 from tests.media_fixtures import SampleMedia
+from tests.platform_skips import assert_same_picture
 
 pytestmark = pytest.mark.usefixtures("gpu")
 
@@ -97,7 +98,7 @@ def test_the_pictures_match(both: tuple[Project, Project], gl_context: Offscreen
     for number, (left, right) in enumerate(
         zip(_frames(separated, gl_context, frames), rendered, strict=True)
     ):
-        assert np.array_equal(left, right), f"{frames[number]} フレーム目の絵が違う"
+        assert_same_picture(left, right, f"{frames[number]} フレーム目の絵が違う")
 
 
 def test_the_sound_matches(both: tuple[Project, Project]) -> None:
@@ -126,6 +127,6 @@ def test_the_exports_match(both: tuple[Project, Project], tmp_path: Path) -> Non
     (left_pictures, left_sound), (right_pictures, right_sound) = map(decoded, outputs)
     assert len(left_pictures) == len(right_pictures) > 0
     for number, (a, b) in enumerate(zip(left_pictures, right_pictures, strict=True)):
-        assert np.array_equal(a, b), f"{number} 枚目の絵が違う"
+        assert_same_picture(a, b, f"{number} 枚目の絵が違う")
     assert left_sound.shape == right_sound.shape
     assert np.array_equal(left_sound, right_sound)

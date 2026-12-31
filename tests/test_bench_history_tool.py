@@ -436,6 +436,26 @@ class TestRun:
         assert "0.2.6 → 0.2.7" in out
         assert "[変わらない] 2 項目" in out
 
+    def test_light_shrinks_the_picture_and_is_not_compared(
+        self, tool: ModuleType, tmp_path: Path
+    ) -> None:
+        # 1080p のままだと CPU で描く macOS の CI で合成の測りが時間切れになり、毎晩の確かめが落ちる
+        # 軽い条件の記録が普段の記録と比べられると、速くなった・遅くなったと嘘を言う
+        seen: list[tuple[str, ...]] = []
+
+        def watch(
+            script: Path, arguments: Sequence[str], output: Path, timeout: float
+        ) -> tuple[int | None, str]:
+            seen.append(tuple(arguments))
+            return 1, ""
+
+        tool.run_benches(["render", "seek"], 1, call=watch, work=tmp_path)
+        tool.run_benches(["render", "seek"], 1, light=True, call=watch, work=tmp_path)
+        usual, seek, light, light_seek = seen
+        assert light[: len(usual)] == usual
+        assert light[light.index("--width") + 1] == "320"
+        assert seek == light_seek
+
     @pytest.mark.parametrize(
         ("outcome", "expected"),
         [("ok", 0), ("skipped", 0), ("crash", 3)],

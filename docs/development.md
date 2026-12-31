@@ -85,20 +85,34 @@ CI（`.github/workflows/ci.yml`）は同じ `tools/verify.py` を 3 つの OS �
 |---|---|---|
 | Windows | PR・main への push・夜・手動 | `verify (3.12)`・`verify (3.14)`（main の必須の検査） |
 | Linux（ubuntu） | PR・main への push・夜・手動 | `verify-ubuntu (3.12)`・`verify-ubuntu (3.14)` |
-| macOS | main への push・夜・手動（PR では走らせない 実行機が重いため） | `verify-macos (3.12)`・`verify-macos (3.14)` |
+| macOS | main への push・夜・手動（PR では走らせない 実行機が重いため） | `verify-macos (3.12 1/2)`・`(3.12 2/2)`・`verify-macos (3.14 1/2)`・`(3.14 2/2)` |
 
 - 必須の検査の名前は Windows の 2 本のまま変えない ブランチ保護が名前で見ているので、変えると main へマージできなくなる
 - OS は matrix の 1 か所にまとめてある 全部の OS に効かせたい段（Rust の拡張を組む #607 など）は 1 か所に書けばよい
 - PR で macOS を確かめたいときは、そのブランチで手動で回す（`gh workflow run ci.yml --ref <ブランチ>`）
 - Linux は xvfb の仮の画面の上で走らせ、PySide6 の X の部品と PortAudio を apt で入れる GL は Mesa のソフトウェアの描き手（llvmpipe）
+- 描く試験は Linux と macOS で走る macOS の GL は Apple Software Renderer（4.1 まで #678）で、CPU で描くので長い
+  試験を 2 組に分けて 2 台で走らせる 組は `SASHIMONO_TEST_PART`（`1/2`・`2/2`）で選び、試験の名前から決まる
+  （`tests/parts.py`） Windows の実行機には求める版の OpenGL が無く、描く試験は飛ぶ
+- macOS の実行機は 15 に留める 26 の Apple silicon では、GPU の無い機械の OpenGL を Qt 6.12 が壊れていると見て、
+  窓の GL（`QOpenGLWidget`）を断る
 - Linux と macOS の ffmpeg は配布元の物（apt と Homebrew）で、版は決めていない 版を決めた静的ビルドは Windows の物だけ
-- 3.14 の列は main と夜に `tools/bench_history.py run --repeat 1 --no-compare --fail-on-broken` も走らせ、速さの測りが落ちずに記録を書けるかを見る 速さは比べない 落ちた回か測れなかった回があれば 3 で終わる 数分かかるので `tools/verify.py` には入れない
+- 3.14 の列は main と夜に `tools/bench_history.py run --repeat 1 --no-compare --fail-on-broken` も走らせ、速さの測りが落ちずに記録を書けるかを見る 速さは比べない 落ちた回か測れなかった回があれば 3 で終わる macOS は CPU で描くので `--light`（合成だけ小さい絵）で走らせる 数分かかるので `tools/verify.py` には入れない
 
 ほかの OS で合わない試験は、黙って通さず理由をつけて飛ばす 飛ばす理由の決まった物は `tests/platform_skips.py` に置いてある
 
 - Windows の書体（Yu Gothic UI）が無い（`require_font`）
 - GL がソフトウェアの描き手（`require_hardware_gl`） 描くのが遅く待つ上限を越える 画素の値の違いは飛ばす理由にしない
   （下の「シェーダで画素を読む」 #635）
+- macOS の実行機の描き手が、正しい書き方でも違う絵を描く所（`require_not_apple_software` #678）
+  - 画面よりずっと大きい四角は、大きさによって丸ごと消える 平らな四角は `Program.place` が画面の端で切るので当たらず、
+    カメラのすぐ前へ置いた奥行きのある板だけが当たる
+  - 同じ絵を描き直すと、数画素が 1/255 だけ違う
+  - どれも一番小さい絵で確かめ、シェーダの書き方を変えても残った物 本物の GPU の Mac では飛ばさない
+  - 新しく落ちた試験は、まず書き方を疑う 補間した座標と `atan` の 0 の符号は書き方で直り、飛ばしていた試験も
+    走るようになった
+- 同じ描き手は `sin` の値も描く途中で変わり、乱数で置く物が別の所へ移る これは飛ばさず、`tests/steady_sin.py` が
+  この描き手の時だけ `sin` を四則の式に替えて走らせる（アプリのシェーダは替えない）
 - macOS の Qt の決まり（選択の欄のホイール・メニューのショートカットの描き方・知らせの窓）
 - Windows でしか作らない物（配る zip・Visual C++ の部品・AviUtl のプラグイン）と、作り替える予定の守り（#610 #612）
 
@@ -2366,8 +2380,53 @@ GPU と数十段違う絵になる
   `texelFetch(u_texture, ivec2(gl_FragCoord.xy), 0)` で読む
 - 透明かどうかを 0 ちょうどで比べない 8 ビットで 0 に丸まる半段（`0.5 / 255.0`）までは透明と見る
   （変形の `FAINT`）
+- 自分の画素の場所は `gl_FragCoord.xy` で取る `v_uv * u_size` で掛け戻すと丸めで少しずれ、境がちょうど
+  画素の真ん中に乗ると GPU によってその列が残ったり消えたりする（クリッピングで macOS だけ残った #678）
+- `v_uv` は頂点からの補間ではなく、`glutil.placed_fragment` が自分の画素の場所から求めて入れる 補間の
+  細かさを GLSL は約束しておらず、macOS のソフトウェアの描き手は 1920 画素の端で 0.056 画素ずれた
+  （直した後は 0.0001 画素） 矩形の置き方は `Program.place` で 1 度に入れる `u_rect` だけを入れると、読む所が
+  前の描画のまま残る 四角形へ貼る描画と、欠片・板のエフェクトは頂点の座標を使うので補間のまま
+- 向きの角度は `atan(y, x)` でなく `angle_of(y, x)` で求める `x` が `-0.0` だと角を 180 度逆に返す描き手が
+  あり、縁の反射の上の縁だけが反対に光った
+- 回さない時（角度 0）は `cos` と `sin` を掛けずに返す `cos(0)` がちょうど 1 になる約束は無く、macOS の描き手は
+  1.2e-7 小さい 部分フィルタの縁の 1 周が範囲の中へ薄く入った
 - 補った値をしきい値で切るときは、ちょうどしきい値に乗る所を、どちらへ倒すと決めて遊びを持たせる
   （縁の反射の `in_shape` は 0.5 ちょうどを形の中と見る）
+
+### 求める OpenGL は 4.1（#678）
+
+macOS の OpenGL は 4.1 までなので、アプリが受ける下限も 4.1 にする 4.2 以降の機能を 1 つ使うと macOS だけ
+映像が出ない 下限は `engine/gl_format.py` の `REQUIRED_GL_VERSION` の 1 か所で決め、シェーダの頭の `#version` は
+組むとき（`gpu/glutil.py` の `Program`）に付ける **シェーダの本文に `#version` を書かない**（書くと断る）
+
+コンテキストは 4.3（`PREFERRED_GL_VERSION`）を頼む 4.3 を使うのは、台本の HLSL から移した本文だけ 無い機械では
+Qt が一番上の版を返すので、作り直しは要らない 測った物（窓・オフスクリーン・書き出しのスレッドで同じ）
+
+| 描き手 | 4.3 を頼む | 4.1 を頼む |
+|---|---|---|
+| NVIDIA RTX 5060 Ti（Windows） | 4.3 | 4.1（上の版を持っていても頼んだ版ちょうど） |
+| llvmpipe（Linux Mesa 26.2.4） | 4.6 | 4.6 |
+| llvmpipe を 4.1 に縛った物 | 4.1 | 4.1 |
+| Apple Software Renderer（macOS 15） | 4.1 | 4.1 |
+
+- 使わない物 計算シェーダ・画像の読み書き・記憶域のバッファ・`glTexStorage2D`・名前で触る関数（`glCreate*` など）・
+  `layout(binding = …)`・配列の配列（`float a[10][10]` は 1 本に並べる）・スカラーの成分の繰り返し（`x.xxx`）・
+  波かっこの初期値
+- 描き手は `#version 410` でも新しい書き方を黙って通す事がある `tests/engine/test_gl_version.py` が書き方と
+  GL の関数の名前も調べる
+- AviUtl2 の台本の HLSL は、組み方を順に試す（`engine/render/script_shader.py` の `script_program`）
+  1. 移したままの本文を `#version 430` で組む 下限を下げる前と同じ物で、組めればここで終わる
+  2. 組めなければ、同じ本文を `#version 410` で組む `atan2` だけは x が -0.0 でも角の合う関数にする
+  3. それも組めなければ、4.10 の書き方へ書き換えた本文（`compat/aviutl/glsl410.py`）を組む
+- 台本は他人が書いた物で、書き方を数え切れない **書き換えた物から先に試さない** 書き換えの穴がそのまま、今まで
+  描けていた Windows と Linux の後戻りになる
+- 書き換えは、安全と決められない所を変えずに残す 組めなければ理由（4.30 と 4.10 の両方）が互換性レポートに残るが、
+  間違って直すと違う絵が黙って出る 拡張の無い macOS で通らないのは、配列の配列・まとまっていないマクロ
+  （`#define SUM a+b` の `SUM.xxx`）・スカラーの 1 成分の読み（`a.x`）など 書き方を足すときは
+  `tests/engine/test_glsl410.py` に本文と、4.30 で描いた値を並べる
+- 本文へ足す宣言の名前は、台本が使っていない物を選ぶ（`core/identifiers.py` の `unused_name`）
+- 機械の上限（CI の macOS で測った値）は、1 つのシェーダのテクスチャの口 16・uniform は float で 4096 個・
+  テクスチャの一辺 16384
 
 ### 拡大した絵の縁と画面の端（#493）
 

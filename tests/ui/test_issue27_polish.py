@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import gc
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -23,7 +24,7 @@ import pytest
 import shiboken6
 from PySide6 import QtWidgets
 from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QOpenGLContext, QPalette
+from PySide6.QtGui import QColor, QImage, QOpenGLContext, QPalette, QSurface
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -85,7 +86,17 @@ def no_gl_context_left() -> Iterator[None]:
     先読みを止め、この試験とは関係の無い所で落ちる（GPU の無い CI で起きた）
     """
     yield
-    assert QOpenGLContext.currentContext() is None, "GL のコンテキストが current のまま残った"
+    context = QOpenGLContext.currentContext()
+    if (
+        sys.platform == "darwin"
+        and context is not None
+        and context.surface().surfaceClass() == QSurface.SurfaceClass.Window
+    ):
+        # macOS の Qt は、GL の部品のある窓を作っただけで、窓を画面へ出す Qt 自身のコンテキストを
+        # current のまま残す（こちらのコードを通らない） こちらが作る物とプレビューの物は、どれも
+        # 窓の外の面を持つので、それだけを見る
+        return
+    assert context is None, "GL のコンテキストが current のまま残った"
 
 
 def _contrast(first: QColor, second: QColor) -> float:

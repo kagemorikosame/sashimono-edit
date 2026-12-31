@@ -36,6 +36,7 @@ from sashimono.engine.gpu import (
 )
 from sashimono.engine.render import FrameRenderer, RenderQuality
 from tests.media_fixtures import SampleMedia
+from tests.platform_skips import assert_same_picture
 
 
 @pytest.fixture(scope="session")
@@ -412,7 +413,7 @@ class TestFrameRenderer:
         finally:
             normal.close()
 
-        assert np.array_equal(at_15, source_30)
+        assert_same_picture(at_15, source_30)
 
     def test_a_held_clip_shows_the_last_picture_past_the_end_of_its_source(
         self, rendered_project: Project, gl_context: OffscreenGLContext
@@ -444,10 +445,10 @@ class TestFrameRenderer:
             normal.close()
 
         # 止める前は素のクリップと同じ絵 止める所を早めに効かせると、動くはずの所が止まる
-        assert np.array_equal(moving, source_30)
+        assert_same_picture(moving, source_30)
         assert source_last[..., :3].max() > 0
         for frame in past:
-            assert np.array_equal(frame, source_last)
+            assert_same_picture(frame, source_last)
 
     def test_a_clip_held_at_its_start_never_moves(
         self, rendered_project: Project, gl_context: OffscreenGLContext
@@ -473,7 +474,7 @@ class TestFrameRenderer:
             normal.close()
 
         for frame in produced:
-            assert np.array_equal(frame, source_30)
+            assert_same_picture(frame, source_30)
 
     def test_closed_renderer_refuses_to_render(
         self, rendered_project: Project, gl_context: OffscreenGLContext

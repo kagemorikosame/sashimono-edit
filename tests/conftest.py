@@ -36,11 +36,14 @@ from sashimono.core.model import (
 )
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
+from sashimono.engine.gl_format import REQUIRED_GL_NAME
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext, preferred_surface_format
 from sashimono.ui import system_clipboard
 from tests.fake_clipboard import FakeClipboard
 from tests.media_fixtures import SampleMedia, ffmpeg_available, make_sample
 from tests.offscreen_windows import hide_windows
+from tests.parts import PART_VARIABLE, in_part, read_part
+from tests.steady_sin import install as install_steady_sin
 from tests.way_back import EVERYWHERE, block_putting_back
 
 if TYPE_CHECKING:
@@ -75,6 +78,25 @@ def touches_real_aviutl2(path: Path) -> bool:
     return any(target.is_relative_to(root.resolve()) for root in PROTECTED_PLUGIN_ROOTS)
 
 
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """環境変数で組を指していれば、その組の試験だけを残す（:mod:`tests.parts`）
+
+    同じワーカーにまとめる印（``xdist_group``）のある試験は、印の名前で組を決める ばらすと、
+    前の試験の後片付けを見る試験が、前の試験の居ない組で走る
+    """
+    part = read_part(os.environ.get(PART_VARIABLE, ""))
+    if part is None:
+        return
+    kept: list[pytest.Item] = []
+    dropped: list[pytest.Item] = []
+    for item in items:
+        group = item.get_closest_marker("xdist_group")
+        name = str(group.args[0]) if group is not None and group.args else item.nodeid
+        (kept if in_part(name, part) else dropped).append(item)
+    items[:] = kept
+    config.hook.pytest_deselected(items=dropped)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def qt_application() -> Iterator[QApplication]:
     """テスト全体で 1 つだけ QApplication を用意する
@@ -87,6 +109,9 @@ def qt_application() -> Iterator[QApplication]:
     existing = QApplication.instance()
     application = existing if isinstance(existing, QApplication) else QApplication([])
     QSurfaceFormat.setDefaultFormat(preferred_surface_format())
+    if sys.platform == "darwin":
+        # CI の macOS の描き手は sin の値が描く途中で変わる その描き手の時だけ式を替える
+        install_steady_sin()
     keeper = hide_windows(application)
     yield application
     if keeper is not None:
@@ -485,7 +510,7 @@ def make_clip(start: int, duration: int, media: MediaItem, source_in: int = 0) -
 
 @functools.cache
 def gpu_available() -> bool:
-    """OpenGL 4.3 が本当に使えるか 1 セッションで 1 度だけ確かめる
+    """求める版の OpenGL が本当に使えるか 1 セッションで 1 度だけ確かめる
 
     GPU の無い環境（CI など）でも Qt はコンテキストを「作れて」しまう
     :class:`OffscreenGLContext` は作った直後に関数が呼べるかまで確かめて
@@ -509,7 +534,7 @@ def gpu() -> None:
     ``pytestmark = pytest.mark.usefixtures("gpu")`` でモジュールごと付けられる
     """
     if not gpu_available():
-        pytest.skip("OpenGL 4.3 が使えない（GPU ドライバが無い環境）")
+        pytest.skip(f"OpenGL {REQUIRED_GL_NAME} が使えない（GPU ドライバが無い環境）")
 
 
 @pytest.fixture(scope="session")

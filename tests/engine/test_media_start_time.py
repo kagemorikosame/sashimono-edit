@@ -33,6 +33,7 @@ from sashimono.engine.decode.probe import _container_duration, _stream_end, medi
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
 from tests.media_fixtures import SampleMedia, make_delayed
+from tests.platform_skips import assert_same_picture
 
 #: 素材の頭をずらす秒数 2 秒の素材より長くして、PTS そのままの時刻ではクリップの中に
 #: 素材の絵も音も 1 つも入らないようにする
@@ -107,7 +108,7 @@ def test_the_picture_plays_from_the_clip_head(
         for frame in range(60):
             expected = original.render(frame)
             actual = shifted.render(frame)
-            assert np.array_equal(actual, expected), f"{frame} フレーム目が元の素材と違う"
+            assert_same_picture(actual, expected, f"{frame} フレーム目が元の素材と違う")
     finally:
         original.close()
         shifted.close()

@@ -26,7 +26,7 @@ from sashimono.engine import encoders
 from sashimono.engine.encode import exporter
 from sashimono.ui import export_dialog
 from sashimono.ui.export_dialog import AUTO_CODEC, ExportDialog
-from tests.ui.export_codecs import settled
+from tests.ui.export_codecs import pin_codecs, settled
 
 
 def _non_empty_project() -> Project:
@@ -136,8 +136,12 @@ class TestChoosingAScene:
         finally:
             dialog.deleteLater()
 
-    def test_choosing_a_scene_exports_its_timeline_and_range(self) -> None:
+    def test_choosing_a_scene_exports_its_timeline_and_range(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         # 壊れると、シーンを選んでもメインの 30 コマが出る 範囲もメインの物を当ててしまう
+        # 見るのは範囲と名前 混んだ CI で確かめが時間切れになると、候補が無くて設定を読めない
+        pin_codecs(monkeypatch)
         project, scene = _project_with_scene()
         dialog = settled(ExportDialog(project))
         try:
@@ -189,7 +193,7 @@ def test_pinned_codecs_do_not_depend_on_what_the_machine_remembered(
     覚えた答えに頼ると、混んだ CI で時間切れになった確かめの後、コーデックと関係の無い値の
     試験まで ``settings is not None`` で落ちる（#564 の CI） 覚えた答えは probe_here が後で忘れる
     """
-    from tests.ui.export_codecs import pin_codecs, readable
+    from tests.ui.export_codecs import readable
 
     encoders.remember(encoders.ProbeMemory(verdicts=(("libx264", False),)))
     pin_codecs(monkeypatch)

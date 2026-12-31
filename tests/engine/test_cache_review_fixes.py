@@ -122,12 +122,12 @@ class _Holder:
         self._context = _FakeContext(major, minor)
 
 
-@pytest.mark.parametrize(("major", "minor"), [(3, 3), (4, 1)])
+@pytest.mark.parametrize(("major", "minor"), [(3, 3), (4, 0)])
 def test_an_older_gl_is_refused_before_its_functions_are_used(major: int, minor: int) -> None:
-    """4.3 未満のコンテキストを通さない
+    """求める版（4.1）未満のコンテキストを通さない
 
     シェーダや頂点配列の関数は 2.0 / 3.0 から在るので、関数の有無だけを見ると
-    3.x でも通ってしまう 4.3 の機能を使う所まで進んでから落ちることになる
+    3.x でも通ってしまう 最初のシェーダを組む所まで進んでから落ちることになる
     """
     with pytest.raises(GLContextError, match=f"{major}.{minor}"):
         OffscreenGLContext._require_usable_gl(_Holder(major, minor))  # type: ignore[arg-type]

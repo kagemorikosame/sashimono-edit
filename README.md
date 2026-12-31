@@ -773,7 +773,7 @@ YMM4 のアニメーション効果テンプレートは、中身を持たず**�
 
 - Windows 11 / Python 3.14
 - ffmpeg 8.x が PATH 上にあること
-- OpenGL 4.3 以上に対応した GPU
+- OpenGL 4.1 以上に対応した GPU
 
 ## セットアップ
 

@@ -20,6 +20,7 @@ from sashimono.core.model import GROUP_AS_ONE, Project, ProjectSettings, Track, 
 from sashimono.core.timebase import FrameRate
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
+from tests.platform_skips import SLOW, require_not_apple_software
 
 RATE = FrameRate(30)
 HEAD = (
@@ -223,6 +224,9 @@ def test_no_number_stops_the_reading_or_the_drawing(
     gl_context: OffscreenGLContext, name: str
 ) -> None:
     """1 つの項目に桁外れの数があるだけで、ほかの全部のオブジェクトまで開けなくなる"""
+    # 桁外れの数では粒や重ねが上限いっぱいになる macOS の CPU の描き手では 1 種類に 2〜4 分
+    # かかり、16 種類で組の時間のほとんどを使う 同じ CPU の llvmpipe（Linux の CI）は通しで見る
+    require_not_apple_software(SLOW)
     plain = [line.partition("=")[::2] for line in ITEMS[name].split()]
     switches = [(key, "1") for key in SWITCHES] if name == "パーティクル出力" else []
     failed: list[str] = []

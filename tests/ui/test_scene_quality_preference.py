@@ -48,7 +48,7 @@ def test_the_dialog_keeps_what_was_chosen(qt_application: QApplication) -> None:
 
 def test_the_renderer_draws_high_unless_told() -> None:
     # 書き出しのレンダラは設定を受け取らない 既定が標準だと、書き出しの影が粗くなる
-    # レンダラは作るときに GL を取る 4.3 が取れない機械（CI の Windows と macOS）では見られない
+    # レンダラは作るときに GL を取る 4.1 が取れない機械（CI の Windows）では見られない
     try:
         renderer = FrameRenderer(Project.create())
     except GLContextError as exc:

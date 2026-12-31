@@ -289,7 +289,7 @@ Add-Type -AssemblyName UIAutomationTypes
 `$root = `$element::FromHandle([IntPtr]::new($Handle))
 foreach (`$item in `$root.FindAll(`$scope::Descendants, `$condition::TrueCondition)) {
     `$name = `$item.Current.Name
-    if (`$name -and `$name.Contains('OpenGL 4.3')) { exit 0 }
+    if (`$name -and `$name.Contains('OpenGL 4.1')) { exit 0 }
 }
 exit 1
 "@
@@ -582,7 +582,7 @@ try {
                 # GL の無い機械では、プレビューの所に描けない理由を出す（main_window.py）
                 $found = Test-GLNotice $window.MainWindowHandle.ToInt64()
                 if ($found -eq 0) {
-                    Note '窓に GL を使えない理由（OpenGL 4.3 を使えないため…）が出ている'
+                    Note '窓に GL を使えない理由（OpenGL 4.1 を使えないため…）が出ている'
                 } else {
                     Fail "GL の無い機械なのに、窓に描けない理由が出ていない（UI Automation の終了コード $found）"
                 }

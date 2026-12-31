@@ -30,6 +30,7 @@ from sashimono.effects.sources import SHAPE
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
 from sashimono.engine.render.renderer import RenderQuality
+from tests.platform_skips import assert_same_picture
 
 WIDTH, HEIGHT = 200, 200
 RED = (1.0, 0.0, 0.0, 1.0)
@@ -176,14 +177,14 @@ class TestTheGradientEffect:
             kind=effect.kind,
             params={k: v for k, v in effect.params.items() if k != "mixing"},
         )
-        assert np.array_equal(render(gl, (square(), (older,))), render(gl, (square(), (effect,))))
+        assert_same_picture(render(gl, (square(), (older,))), render(gl, (square(), (effect,))))
         legacy = gradient()
         older_legacy = Effect(
             kind=legacy.kind,
             params={k: v for k, v in legacy.params.items() if k not in ("mixing", "gradient")},
         )
         old_picture = render(gl, (square(), (older_legacy,)))
-        assert np.array_equal(old_picture, render(gl, (square(), (legacy,))))
+        assert_same_picture(old_picture, render(gl, (square(), (legacy,))))
         assert abs(int(old_picture[row_at(0.25), WIDTH // 2][2]) - 40) <= 8
 
     def test_a_clip_without_stops_does_not_take_the_previous_ones(

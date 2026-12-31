@@ -40,6 +40,7 @@ from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
 from sashimono.engine.render import renderer as renderer_module
 from sashimono.engine.render.renderer import _content_box
+from tests.platform_skips import assert_same_picture
 
 Box = tuple[int, int, int, int]
 
@@ -310,7 +311,7 @@ def test_rendering_matches_the_old_box(
             swapped(patched, reference_box)
             before = fresh_frames(project, gl)
         for frame, (ours, theirs) in enumerate(zip(now, before, strict=True)):
-            assert np.array_equal(ours, theirs), f"{name} {effects} の {frame} フレーム目"
+            assert_same_picture(ours, theirs, f"{name} {effects} の {frame} フレーム目")
 
 
 def test_a_smaller_box_would_show(
@@ -387,4 +388,4 @@ def test_a_changing_generated_picture_matches_the_old_box(
         swapped(patched, reference_box)
         before = fresh_frames(project, gl, count=5)
     for frame, (ours, theirs) in enumerate(zip(now, before, strict=True)):
-        assert np.array_equal(ours, theirs), f"{frame} フレーム目"
+        assert_same_picture(ours, theirs, f"{frame} フレーム目")

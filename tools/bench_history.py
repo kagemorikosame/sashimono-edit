@@ -49,7 +49,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +100,16 @@ BENCHES: dict[str, Bench] = {
         600.0,
     ),
     "timeline": Bench("bench_timeline.py", ("--clips", "3000", "--repeat", "3"), 600.0),
+}
+
+#: ``--light`` で後ろへ足す条件（同じ項目は後ろが勝つ） 場面の種類は減らさず、
+#: 絵とコマと本数だけを小さくする CI の macOS は CPU で描くので、決め打ちの 1080p では合成の
+#: 1 回が 600 秒で終わらない（#678）
+LIGHT: dict[str, tuple[str, ...]] = {
+    "render": (
+        *("--width", "320", "--height", "180", "--frames", "3"),
+        *("--tracks", "2", "--texts", "2"),
+    ),
 }
 
 #: 既定の回数 異常値を 1 回外しても :data:`MIN_RUNS` 回残る数
@@ -215,23 +225,37 @@ def run_once(name: str, bench: Bench, index: int, work: Path, call: Execute) -> 
 
 
 def run_benches(
-    names: Sequence[str], repeat: int, *, call: Execute = execute, work: Path | None = None
+    names: Sequence[str],
+    repeat: int,
+    *,
+    light: bool = False,
+    call: Execute = execute,
+    work: Path | None = None,
 ) -> dict[str, Any]:
-    """代表の測りを ``repeat`` 回ずつ巡らせて走らせ、版ごとの記録を組む"""
+    """代表の測りを ``repeat`` 回ずつ巡らせて走らせ、版ごとの記録を組む
+
+    ``light`` は道具が動くかを見るだけの軽い条件 条件は記録に残るので、普段の記録とは比べられない
+    """
+    chosen = {name: BENCHES[name] for name in names}
+    if light:
+        chosen = {
+            name: replace(bench, arguments=bench.arguments + LIGHT.get(name, ()))
+            for name, bench in chosen.items()
+        }
     benches: dict[str, Any] = {
         name: {
-            "script": BENCHES[name].script,
-            "arguments": list(BENCHES[name].arguments),
+            "script": bench.script,
+            "arguments": list(bench.arguments),
             "runs": [],
         }
-        for name in names
+        for name, bench in chosen.items()
     }
     with tempfile.TemporaryDirectory(prefix="sashimono-bench-history-") as folder:
         place = work or Path(folder)
         for index in range(1, repeat + 1):
             for name in names:
                 print(f"測る: {name} {index}/{repeat}", flush=True)
-                result = run_once(name, BENCHES[name], index, place, call)
+                result = run_once(name, chosen[name], index, place, call)
                 if result.get("status") != OK:
                     print(f"  {result.get('status')}: {result.get('reason', '')}", flush=True)
                 benches[name]["runs"].append(result)
@@ -662,6 +686,9 @@ def main(argv: list[str] | None = None, *, call: Execute = execute) -> int:
     run.add_argument("--label", default=None, help="記録の名前（既定は __version__）")
     run.add_argument("--no-compare", action="store_true", help="残した後に前の版と比べない")
     run.add_argument(
+        "--light", action="store_true", help="小さい絵で走らせる 道具が動くかだけを見る"
+    )
+    run.add_argument(
         "--fail-on-broken", action="store_true", help="落ちた回か測れなかった回があれば 3 で終わる"
     )
     comparing = commands.add_parser("compare", help="2 つの版を比べる")
@@ -679,7 +706,7 @@ def main(argv: list[str] | None = None, *, call: Execute = execute) -> int:
         if args.repeat < MIN_RUNS:
             print(f"[--] {args.repeat} 回では安定かを決められず、どの項目も退行の判定に使わない")
         names = args.only or list(BENCHES)
-        data = run_benches(names, args.repeat, call=call)
+        data = run_benches(names, args.repeat, light=args.light, call=call)
         label = args.label or str(data["version"])
         data["label"] = label
         folder.mkdir(parents=True, exist_ok=True)

@@ -97,8 +97,21 @@ float profile_height(float t) {
 // （アンチエイリアスの縁）まで中と読み替えないよう、それより広げない
 const float SHAPE_SLACK = 1.0 / 16384.0;
 
+// 画素の間を補ったアルファ 縁のちょうど上で 0.5 になる事を下の判定が当てにしている
+// texture() に任せると、読む位置の丸め（1e-5 画素ほど）がそのまま割合に出る描き手（macOS と
+// Linux のソフトウェアの描き手）では 0.5 を下回って形の外になる（#635 #678）
+// 4 画素は 1 度で取り、割合は bilinear_premul と同じ丸め方で自分で求める
+float alpha_at(vec2 uv) {
+    vec2 p = uv * u_size - 0.5;
+    vec2 low = floor(p);
+    vec2 f = floor((p - low) * 256.0 + 0.5) / 256.0;
+    // 4 画素の角を指す 画素の真ん中を指すと、どちらの 4 画素を取るかが描き手ごとに割れる
+    vec4 near_ = textureGather(u_texture, (low + 1.0) / u_size, 3);
+    return mix(mix(near_.w, near_.z, f.x), mix(near_.x, near_.y, f.x), f.y);
+}
+
 bool in_shape(vec2 uv) {
-    return texture(u_texture, uv).a >= 0.5 - SHAPE_SLACK;
+    return alpha_at(uv) >= 0.5 - SHAPE_SLACK;
 }
 
 float height_at(vec2 uv) {
@@ -170,8 +183,8 @@ bool edge_line(vec2 crossing, out vec2 point, out vec2 inward) {
     vec2 across = vec2(step_.x, 0.0);
     vec2 down = vec2(0.0, step_.y);
     vec2 slope = vec2(
-        texture(u_texture, uv + across).a - texture(u_texture, uv - across).a,
-        texture(u_texture, uv + down).a - texture(u_texture, uv - down).a
+        alpha_at(uv + across) - alpha_at(uv - across),
+        alpha_at(uv + down) - alpha_at(uv - down)
     );
     point = crossing;
     inward = vec2(0.0);
@@ -200,7 +213,7 @@ bool edge_line(vec2 crossing, out vec2 point, out vec2 inward) {
 // 書き出しはその方向で縁を見つけるので、縁までの距離をこれで割った値が測りになる
 float facing(vec2 n) {
     float step_ = PI / 12.0;
-    return cos(abs(mod(atan(n.y, n.x) + step_ * 0.5, step_) - step_ * 0.5));
+    return cos(abs(mod(angle_of(n.y, n.x) + step_ * 0.5, step_) - step_ * 0.5));
 }
 
 // 縁の向きを持たない（縁が測る範囲に無かった）印 角度は -π..π なので重ならない
@@ -215,7 +228,7 @@ const float NO_EDGE = 10.0;
 // 向きへ伸ばして求める（measure_at） 伸ばせるように、形の外は形までの距離を負で
 // 3 合成画素まで置き、太さの先も 2 合成画素ぶんまで測る
 vec2 edge_measure() {
-    bool inside = texture(u_texture, v_uv).a >= 0.5;
+    bool inside = alpha_at(v_uv) >= 0.5;
     float reach = inside ? fine_width() * u_pixel_scale + 2.0 : 3.0;
     int rings = int(ceil(reach));
     vec2 centre = v_uv * u_size;
@@ -225,7 +238,7 @@ vec2 edge_measure() {
         for (int k = 0; k < 24; ++k) {
             float a = PI * 2.0 * float(k) / 24.0;
             vec2 toward = vec2(cos(a), sin(a));
-            if ((texture(u_texture, v_uv + toward * float(ring) / u_size).a >= 0.5) == inside) {
+            if ((alpha_at(v_uv + toward * float(ring) / u_size) >= 0.5) == inside) {
                 continue;
             }
             // 越えた輪と 1 つ内の輪の間を半分ずつ詰める 10 回で 1/1024 合成画素
@@ -233,7 +246,7 @@ vec2 edge_measure() {
             float far_ = float(ring);
             for (int i = 0; i < 10; ++i) {
                 float middle = (near_ + far_) * 0.5;
-                if ((texture(u_texture, v_uv + toward * middle / u_size).a >= 0.5) == inside) {
+                if ((alpha_at(v_uv + toward * middle / u_size) >= 0.5) == inside) {
                     near_ = middle;
                 } else {
                     far_ = middle;
@@ -262,7 +275,7 @@ vec2 edge_measure() {
                 direction = inward;
             }
         }
-        return vec2((inside ? best : -best) / u_pixel_scale, atan(direction.y, direction.x));
+        return vec2((inside ? best : -best) / u_pixel_scale, angle_of(direction.y, direction.x));
     }
     return vec2((inside ? reach : -reach) / u_pixel_scale, NO_EDGE);
 }
@@ -405,13 +418,14 @@ float fine_height(vec2 uv) {
 vec3 fine_lit(vec3 under, vec3 light, float k) {
     int count = fine_count();
     float strength = surface_scale / u_pixel_scale;
-    float heights[10][10];
+    // 10 行 10 列を 1 本に並べる 配列の配列は GLSL 4.30 からで、macOS（4.10）では組めない（#678）
+    float heights[100];
     for (int y = 0; y < count + 2; ++y) {
         for (int x = 0; x < count + 2; ++x) {
             // 四隅は傾きに使わない
             if ((x == 0 || x == count + 1) && (y == 0 || y == count + 1)) continue;
             vec2 offset = (vec2(float(x - 1), float(y - 1)) + 0.5) / float(count) - 0.5;
-            heights[y][x] = fine_height(v_uv + offset / u_size);
+            heights[y * 10 + x] = fine_height(v_uv + offset / u_size);
         }
     }
     vec3 sum = vec3(0.0);
@@ -421,8 +435,8 @@ vec3 fine_lit(vec3 under, vec3 light, float k) {
             vec2 offset = (vec2(float(x - 1), float(y - 1)) + 0.5) / float(count) - 0.5;
             float weight = clamp(measure_at(v_uv + offset / u_size) + 0.5, 0.0, 1.0);
             if (weight <= 0.0) continue;
-            float gx = (heights[y][x + 1] - heights[y][x - 1]) * 0.5;
-            float gy = (heights[y + 1][x] - heights[y - 1][x]) * 0.5;
+            float gx = (heights[y * 10 + x + 1] - heights[y * 10 + x - 1]) * 0.5;
+            float gy = (heights[y * 10 + x + 10] - heights[y * 10 + x - 10]) * 0.5;
             vec3 normal = normalize(vec3(-gx * strength, -gy * strength, 1.0));
             sum += lit_color(under, shade(normal, light, k)) * weight;
             taken += weight;
@@ -694,7 +708,8 @@ vec4 aviutl2_gather() {
             vec2 offset = vec2(float(x), float(y)) * step_;
             float distance = length(offset);
             // 真上から時計回りの向き Y は上が正
-            if (distance > 0.0 && distance > aperture(atan(offset.x, offset.y)) * radius) continue;
+            float open_to = aperture(angle_of(offset.x, offset.y)) * radius;
+            if (distance > 0.0 && distance > open_to) continue;
             // 点は絞りの形を裏返した所から集める 集めた絵の明るい点が、絞りの形のまま写る
             sum += texture(u_texture, lens_pixel(here - offset) / u_size);
             count += 1.0;
@@ -855,7 +870,7 @@ void main() {
         depth = (r - inner) / band;
         row = depth * size.y;
     }
-    float a = -(atan(p.x, p.y) - radians(rotation) + radians(twist) * depth);
+    float a = -(angle_of(p.x, p.y) - radians(rotation) + radians(twist) * depth);
     float along = fract(a / (2.0 * PI));
     vec2 corner = centre - size * 0.5;
     frag_color = sample_pixel(corner + vec2(along * size.x, size.y - row));
@@ -990,7 +1005,7 @@ float wipe_value(vec2 p) {
     if (pattern == 1) return 1.0 - (u.y + 1.0) * 0.5;
     if (pattern == 2) return min(length(u) / sqrt(2.0), 1.0);
     if (pattern == 3) return min((abs(u.x) + abs(u.y)) * 0.5, 1.0);
-    return fract(atan(u.x, -u.y) / (2.0 * PI) + 1.0);
+    return fract(angle_of(u.x, -u.y) / (2.0 * PI) + 1.0);
 }
 
 float reveal(float value, float amount) {

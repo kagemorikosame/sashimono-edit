@@ -17,7 +17,7 @@ from OpenGL import GL
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.gpu.glutil import VERTEX_SHADER, Program
 
-FRAGMENT = """#version 430 core
+FRAGMENT = """
 in vec2 v_uv;
 out vec4 frag_color;
 uniform float u_amount;

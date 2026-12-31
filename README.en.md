@@ -47,7 +47,7 @@ Get `SashimonoEdit-<version>-windows-x64.zip` from the Assets (Windows 10 / 11, 
 2. Extract the `Sashimono` folder **as a whole folder**. `%LOCALAPPDATA%\Programs` is recommended: you can write there without admin rights, so automatic updates work.
 3. Run `Sashimono.exe` inside the folder. For a desktop icon, create a **shortcut**; do not copy `Sashimono.exe` out on its own.
 
-Requirements: Windows 10 / 11 (64-bit) and a GPU with OpenGL 4.3 or later.
+Requirements: Windows 10 / 11 (64-bit) and a GPU with OpenGL 4.1 or later.
 The executable is not code-signed yet, so Windows SmartScreen may show "Windows protected your PC" on first launch; choose "More info", then "Run anyway".
 
 If it fails right away with "Failed to load Python DLL", the app cannot start at all, so check the folder first:
