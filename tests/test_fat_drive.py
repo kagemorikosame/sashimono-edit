@@ -98,6 +98,32 @@ class TestRenamesThatRenumber:
             write_atomic(target, "second", expect=expect)
         assert target.read_bytes() == b"BBBB"
 
+    def test_a_swapped_file_that_takes_over_the_approved_number_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、許した物を消して空いた番号を、替えた別の物が退ける改名で引き継いだ時（FAT の
+        # 番号はフォルダの中の場所なので起きうる）、許した物と見て上書きする（#683 の CodeRabbit）
+        target = tmp_path / "作品.sme"
+        target.write_bytes(b"BBBB")
+        seen = expect_now(target)
+        assert seen.identity is not None
+        device, number, size, stamp = seen.identity
+        real = Folder.rename
+
+        def swapped(self: Folder, source: str, target: str, *, replace: bool) -> Moved:
+            # 退けた物は改名の後に許した番号になるが、改名の前は違う番号だった
+            real(self, source, target, replace=replace)
+            return Moved((device, number + 1), mark_of((self.path / target).stat()))
+
+        monkeypatch.setattr(Folder, "rename", swapped)
+        with pytest.raises(TargetChangedError, match="許した後に変わった"):
+            write_atomic(
+                target,
+                "second",
+                expect=atomic.Expected((device, number, size, stamp), keep_aside=False),
+            )
+        assert target.read_bytes() == b"BBBB"
+
     @_WINDOWS_ONLY
     def test_the_written_file_is_known_by_its_new_number(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

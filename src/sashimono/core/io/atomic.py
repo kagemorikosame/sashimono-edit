@@ -842,12 +842,15 @@ def _replace_expected(
     # など）、退けた物を元の名前へ戻そうとする 戻せなければ残した名前を断りの文に入れる
     # 捕まえ損ねると、元の名前が消えたまま退けた名前だけが残り、人はどこにあるか分からない
     known = None if expect.identity is None else expect.identity[:2]
+    # 改名の前の番号が許した番号と違えば、別の物に替えられている 替えた物が改名の後に許した番号を
+    # 引き継ぐ事がある（FAT の番号はフォルダの中の場所）ので、後の番号は見ずに断る
+    swapped = known is not None and taken is not None and taken.before != known
     if known is not None and taken is not None:
         # FAT と exFAT は改名で番号が変わる 退けたのが許した物なら、変わった後の番号で照らす
         # 大きさと更新時刻は許した時の値のまま照らすので、中身が書き換わっていれば断る
         known = taken.follow(known)
     try:
-        if _expect_in(aside).identity != _with_number(expect.identity, known):
+        if swapped or _expect_in(aside).identity != _with_number(expect.identity, known):
             raise TargetChangedError(
                 f"書く先が許した後に変わったので、前のファイルを残しました: {path}"
             )
