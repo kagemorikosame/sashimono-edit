@@ -105,8 +105,11 @@ class _Macros:
         return found
 
 
-def plain_glsl(text: str) -> str:
-    """4.10 の書き方へ直した本文 足す関数の宣言は頭に付ける 直せなければ ``text`` のまま"""
+def plain_glsl(text: str, around: str = "") -> str:
+    """4.10 の書き方へ直した本文 足す関数の宣言は頭に付ける 直せなければ ``text`` のまま
+
+    ``around`` は ``text`` の前後に付く本文 直さないが、そこで使う名前は足す関数に使わない
+    """
     # 続きの行はつなぐだけ 空白を挟むと、``0.`` と ``5`` のような字句の途中の改行で数が分かれる
     joined = re.sub(r"\\\r?\n", "", text)
     macros = _macros(joined)
@@ -120,7 +123,8 @@ def plain_glsl(text: str) -> str:
     code.constant = {at for at, number in enumerate(code.functions) if number < 0}
     code.constant.update(at for span in kept for at in span)
     fixed = macros.reached({code.tokens[at].text for at in code.constant if code.is_name(at)})
-    widths: dict[int, str] = {width: unused_name(f"_spread{width}", joined) for width in (2, 3, 4)}
+    taken = f"{joined}\n{around}"
+    widths: dict[int, str] = {width: unused_name(f"_spread{width}", taken) for width in (2, 3, 4)}
     used: set[int] = set()
     # return を包む型の関数は、成分の繰り返しを包む呼び出しより外側に来る
     edits = [*_returns(code), *_brace_values(code), *loose, *_repeats(code, macros, widths, used)]
@@ -447,10 +451,7 @@ def _length_names(code: _Code) -> tuple[dict[int, set[str]], list[range]]:
         if code.functions[at] < 0:
             continue
         if token.text == "case":
-            end = at + 1
-            while end < len(code.tokens) and code.tokens[end].text != ":":
-                end += 1
-            spans.append(range(at + 1, end))
+            spans.append(range(at + 1, _label_end(code, at + 1)))
         elif token.text in _VALUE_TYPES:
             spans += _lengths(code, at + 1)
             for _, start, _ in _declarators(code, at + 1) if code.is_name(at + 1) else ():
@@ -461,6 +462,24 @@ def _length_names(code: _Code) -> tuple[dict[int, set[str]], list[range]]:
             names = _read_names(code, span)
             needed.setdefault(code.functions[span.start], set()).update(names)
     return needed, spans
+
+
+def _label_end(code: _Code, at: int) -> int:
+    """``at`` から始まる ``case`` の値の終わりの ``:`` 三項演算子の ``:`` では終わらない
+
+    途中で終わると、後ろの項の const を外してしまい、値が定数の式でなくなって組めない
+    """
+    waiting = 0
+    while at < len(code.tokens):
+        if code.is_mark(at, "?"):
+            waiting += 1
+        elif code.is_mark(at, ":"):
+            if not waiting:
+                break
+            waiting -= 1
+        # 括弧の中の三項演算子は中で閉じている
+        at = code.pairs[at] + 1 if at in code.pairs else at + 1
+    return at
 
 
 def _read_names(code: _Code, span: range) -> set[str]:

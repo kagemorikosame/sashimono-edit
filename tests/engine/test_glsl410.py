@@ -10,6 +10,7 @@ macOS だけだが、手元と CI の Linux でも、どの組み方でも同じ
 
 from __future__ import annotations
 
+import contextlib
 import functools
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -21,9 +22,7 @@ from OpenGL import GL
 from sashimono.compat.aviutl.glsl410 import plain_glsl
 from sashimono.compat.aviutl.hlsl import PixelShader, translate_pixel_shader
 from sashimono.compat.aviutl.report import CompatibilityReport
-from sashimono.engine.gl_format import (
-    SHADER_VERSION_LINE,
-)
+from sashimono.engine.gl_format import SCRIPT_SHADER_VERSION_LINE, SHADER_VERSION_LINE
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.gpu.glutil import (
     FULL_RECT,
@@ -280,6 +279,18 @@ BODIES: dict[str, tuple[str, str, tuple[float, float, float, float]]] = {
         "const int n = int(atan2(1.0, 0.0) * 1.5); float w[n]; w[0] = a; return w[0].xxxx;",
         (1.0, 1.0, 1.0, 0.5),
     ),
+    "case の三項": (
+        "",
+        "const int n = 2; const int m = 1; "
+        "switch (int(a * 2.0)) { case (false ? n : m): return 0.5.xxxx; } return b.xxxx;",
+        (1.0, 1.0, 1.0, 0.5),
+    ),
+    "case の括弧の無い三項": (
+        "",
+        "const int n = 2; const int m = 1; "
+        "switch (int(a * 2.0)) { case false ? n : m: return a.xxxx; } return b.xxxx;",
+        (1.0, 1.0, 1.0, 0.5),
+    ),
     "計算した atan2": ("", "return (atan2(b.y, b.x) * 0.5).xxxx;", (1.0, 1.0, 1.0, 0.6245)),
     "return の , 演算子": (
         "float2 last(float v, float2 w) { return v, w; }",
@@ -296,6 +307,15 @@ BODIES: dict[str, tuple[str, str, tuple[float, float, float, float]]] = {
 #: 書き換えない書き方 4.10 に無い（配列の配列）か、包むと値が変わりうる（中身がまとまって
 #: いないマクロ） macOS では通らず、理由が互換性レポートに残る
 LEFT_ALONE = {"マクロ .xxxx", "マクロの中 v.xxxx", "式のマクロ", "配列の配列"}
+
+#: 書き換えない書き方を機械が受けるかを見る、一番小さい本文 試験の対象そのもので見ると、
+#: 対象が壊れた時に、受けない機械だと思って飛ばしてしまう
+_SWIZZLE_PROBE = "float v = 0.5; frag_color = v.xxxx;"
+_ARRAY_PROBE = "float w[1][1] = {{0.5}}; frag_color = vec4(w[0][0]);"
+_EXTENSIONS = (
+    "#extension GL_ARB_shading_language_420pack : enable\n"
+    "#extension GL_ARB_arrays_of_arrays : enable\n"
+)
 
 
 @pytest.fixture(scope="module")
@@ -324,24 +344,23 @@ def _without_extensions(source: str) -> str:
 def _drawn(
     context: OffscreenGLContext, build: Callable[[], Program], constants: int
 ) -> list[float]:
-    with context:
+    # 組めない本文を順に試すので、組む所も後片付けの中に入れる 外に置くと試すたびに残る
+    with context, contextlib.ExitStack() as held:
         quad = ScreenQuad()
+        held.callback(quad.release)
         target = Framebuffer(4, 4, internal_format=GL.GL_RGBA32F)
+        held.callback(target.release)
         program = build()
-        try:
-            target.bind(clear=(0.0, 0.0, 0.0, 0.0))
-            GL.glDisable(GL.GL_BLEND)
-            program.use()
-            program.place(FULL_RECT, target.viewport)
-            values = np.array([0.5, 0.25, 0.75, 0.0][:constants], np.float32)
-            GL.glUniform1fv(program.location("u_constants"), constants, values)
-            quad.draw()
-            raw = GL.glReadPixels(1, 1, 1, 1, GL.GL_RGBA, GL.GL_FLOAT)
-            return [float(value) for value in np.frombuffer(raw, np.float32)]
-        finally:
-            program.release()
-            target.release()
-            quad.release()
+        held.callback(program.release)
+        target.bind(clear=(0.0, 0.0, 0.0, 0.0))
+        GL.glDisable(GL.GL_BLEND)
+        program.use()
+        program.place(FULL_RECT, target.viewport)
+        values = np.array([0.5, 0.25, 0.75, 0.0][:constants], np.float32)
+        GL.glUniform1fv(program.location("u_constants"), constants, values)
+        quad.draw()
+        raw = GL.glReadPixels(1, 1, 1, 1, GL.GL_RGBA, GL.GL_FLOAT)
+        return [float(value) for value in np.frombuffer(raw, np.float32)]
 
 
 def _older(source: str) -> Callable[[], Program]:
@@ -364,19 +383,27 @@ def test_a_script_draws_as_it_did_before_the_required_version_was_lowered(
 ) -> None:
     # 下限を 4.1 へ下げただけで、今まで描けていた台本が消えるか、違う絵になる
     shader = _shader(name)
-    if name in LEFT_ALONE and not _builds(gl, shader):
+    if name in LEFT_ALONE and not _accepts(gl, name, older_only=False):
         pytest.skip("GLSL 4.30 も、4.20 からの書き方を許す拡張も無い")
     build = functools.partial(script_program, shader)
     assert _drawn(gl, build, shader.constants) == pytest.approx(BODIES[name][2], abs=1e-3)
 
 
-def _builds(context: OffscreenGLContext, shader: PixelShader) -> bool:
+def _accepts(context: OffscreenGLContext, name: str, *, older_only: bool) -> bool:
+    """この機械が ``name`` に要る書き方を受けるか ``older_only`` は拡張の無い 4.10 だけで見る"""
+    probe = _ARRAY_PROBE if name == "配列の配列" else _SWIZZLE_PROBE
+    text = f"out vec4 frag_color;\nvoid main() {{ {probe} }}\n"
+    ways = [(text, SHADER_VERSION_LINE)]
+    if not older_only:
+        ways += [(text, SCRIPT_SHADER_VERSION_LINE), (_EXTENSIONS + text, SHADER_VERSION_LINE)]
     with context:
-        try:
-            script_program(shader).release()
-        except ShaderError:
-            return False
-    return True
+        for source, version_line in ways:
+            try:
+                Program(VERTEX_SHADER, source, version_line=version_line).release()
+            except ShaderError:
+                continue
+            return True
+    return False
 
 
 @pytest.mark.parametrize("name", [name for name in BODIES if name not in LEFT_ALONE])
@@ -397,7 +424,41 @@ def test_what_cannot_be_rewritten_is_left_and_not_drawn_wrong(
 ) -> None:
     # 決められない物を包むと、組めて違う絵が黙って出る 組めないか、正しい値かのどちらか
     drawn = _first_that_builds(gl, _shader(name))
-    assert drawn is None or drawn == pytest.approx(BODIES[name][2], abs=1e-3)
+    if drawn is None:
+        # 書き方を受ける機械でまで組めないなら、受けないからではなく本文が壊れている
+        assert not _accepts(gl, name, older_only=True)
+    else:
+        assert drawn == pytest.approx(BODIES[name][2], abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    ("y", "x", "angle"),
+    [
+        ("b.x * 1e-32", "a - 0.5", 1.0),
+        ("b.x * -1e-32", "a - 0.5", -1.0),
+        ("a", "-(a - 0.5)", 1.0),
+        ("a - 0.5", "a - 0.5", 0.0),
+        ("a - 0.5", "a", 0.0),
+        ("a", "a", 0.5),
+        ("float2(a, b.x * 1e-32)", "float2(a - 0.5, a - 0.5)", 1.0),
+    ],
+)
+def test_the_angle_on_the_axis_does_not_depend_on_the_size(
+    gl: OffscreenGLContext, y: str, x: str, angle: float
+) -> None:
+    # x が 0 の時に小さい数を代わりに渡すと、y がもっと小さい時に角が 0 へ倒れ、違う絵が黙って出る
+    # 角 -π/2..π/2 を 0.25..0.75 の明るさにして読む
+    last = ".y" if y.startswith("float2") else ""
+    shader = translate_pixel_shader(
+        "cbuffer c0 : register(b0) { float a; float2 b; };\n"
+        "float4 main(float4 pos : SV_Position) : SV_Target {\n"
+        f"  return float4(0, 0, 0, atan2({y}, {x}){last} * 0.15915494 + 0.5);\n}}\n",
+        "main",
+    )
+    for text in shader.older:
+        if "_atan2" in text:
+            drawn = _drawn(gl, _older(_without_extensions(text)), shader.constants)
+            assert drawn[3] == pytest.approx(0.5 + angle / 4, abs=1e-4)
 
 
 @pytest.mark.parametrize("refused", [0, 1, 2, 9])
@@ -458,6 +519,21 @@ def test_the_original_text_is_not_rewritten() -> None:
     assert "_spread" not in shader.source
     assert "_atan2(b.y, b.x) * 0.5).xxxx" in shader.older[0]
     assert "_spread" not in shader.older[0]
+
+
+def test_an_unused_resource_does_not_clash_with_the_added_functions(
+    gl: OffscreenGLContext,
+) -> None:
+    # 使っていない資源の名前は本文に残らない 宣言まで見ないと同じ名前の関数を足し、macOS で組めない
+    shader = translate_pixel_shader(
+        "Texture2D _spread4 : register(t0);\nTexture2D _atan2 : register(t1);\n"
+        "cbuffer c0 : register(b0) { float a; float _spread3; };\n"
+        "float4 main(float4 pos : SV_Position) : SV_Target {\n"
+        "  return float4(a.xxx, 1) * a.xxxx * (atan2(a, a) * 1.2732395);\n}\n",
+        "main",
+    )
+    drawn = _drawn(gl, _older(_without_extensions(shader.older[-2])), shader.constants)
+    assert drawn == pytest.approx((0.5, 0.5, 0.5, 0.5), abs=1e-3)
 
 
 @pytest.mark.parametrize("older", [False, True])

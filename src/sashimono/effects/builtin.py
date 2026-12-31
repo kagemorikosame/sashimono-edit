@@ -94,8 +94,9 @@ const float PI = 3.14159265358979;
     + """
 // 向きの角度 atan(y, x) の代わりに使う x が -0.0 だと、y / x の符号で決める描き手（macOS の
 // ソフトウェアの描き手）は π/2 を -π/2 と返す 縁の向きが 180 度逆になり、四角の上の縁だけが
-// 反対に光った（#678） 0 を小さい正の数へ替えれば、どの描き手でも同じ角になる
-float angle_of(float y, float x) { return atan(y, x == 0.0 ? 1e-30 : x); }
+// 反対に光った（#678） x が 0 の時の角を直に返せば、どの描き手でも同じ角になる 0 を小さい数へ
+// 替えて atan に渡すと、y がもっと小さい時に角が 0 へ倒れる
+float angle_of(float y, float x) { return x == 0.0 ? sign(y) * 1.57079632679 : atan(y, x); }
 vec2 object_center() { return (u_object.xy + u_object.zw) * 0.5; }
 vec2 object_size() { return max(abs(u_object.zw - u_object.xy), vec2(1.0)); }
 // 絵の原点 YMM4 が位置の設定を足し込む点 素材や図形では範囲の中央と同じだが、

@@ -12,7 +12,7 @@ import functools
 
 import numpy as np
 import pytest
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtGui import QFontDatabase, QOpenGLContext
 
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.sources import AVIUTL_DEFAULT_FONT
@@ -41,22 +41,33 @@ def require_font(family: str = TEXT_FONT) -> None:
 
 @functools.cache
 def gl_renderer() -> str:
-    """この機械の GL の描き手の名前 作れなければ空"""
+    """この機械の GL の描き手の名前 作れなければ空
+
+    コンテキストが current なら、そこから読む 別の物を作って放すと current が外れたままになり、
+    描いている途中で絵を比べた試験の、次の描画と後片付けが壊れる
+    """
+    if QOpenGLContext.currentContext() is not None:
+        return _current_renderer()
     try:
         context = OffscreenGLContext()
     except GLContextError:
         return ""
     try:
         context.make_current()
-        from OpenGL.GL import GL_RENDERER, glGetString
+        return _current_renderer()
+    finally:
+        context.release()
 
+
+def _current_renderer() -> str:
+    from OpenGL.GL import GL_RENDERER, glGetString
+
+    try:
         raw = glGetString(GL_RENDERER)
         return raw.decode("ascii", "replace") if raw else ""
     except Exception:
         # 名前は飛ばす理由に使うだけ 取れなくても試験は走らせる
         return ""
-    finally:
-        context.release()
 
 
 #: 描く速さに頼る試験の理由

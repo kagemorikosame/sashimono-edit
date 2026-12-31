@@ -116,9 +116,12 @@ vec4 fmod(vec4 x, vec4 y) { return x - y * trunc(x / y); }
 """
 
 #: 4.10 の本文で ``atan`` の代わりに呼ぶ関数 x が -0.0 の時に角が 180 度逆になる描き手
-#: （macOS のソフトウェアの描き手）がある（effects の angle_of と同じ #678）
+#: （macOS のソフトウェアの描き手）がある（effects の angle_of と同じ #678） x が 0 の時の角を
+#: 直に返す 0 を小さい数へ替えて ``atan`` に渡すと、y がもっと小さい時に角が 0 へ倒れる
 _SAFE_ATAN = """
-float SAFE_ATAN(float y, float x) { return atan(y, x == 0.0 ? 1e-30 : x); }
+float SAFE_ATAN(float y, float x) {
+    return x == 0.0 ? sign(y) * 1.57079632679 : atan(y, x);
+}
 vec2 SAFE_ATAN(vec2 y, vec2 x) { return vec2(SAFE_ATAN(y.x, x.x), SAFE_ATAN(y.y, x.y)); }
 vec3 SAFE_ATAN(vec3 y, vec3 x) { return vec3(SAFE_ATAN(y.xy, x.xy), SAFE_ATAN(y.z, x.z)); }
 vec4 SAFE_ATAN(vec4 y, vec4 x) { return vec4(SAFE_ATAN(y.xy, x.xy), SAFE_ATAN(y.zw, x.zw)); }
@@ -252,7 +255,8 @@ def translate_pixel_shader(hlsl: str, entry: str) -> PixelShader:
     if re.search(r"\batan2\s*\(", body):
         functions = _SAFE_ATAN.replace("SAFE_ATAN", safe)
         bodies.insert(0, functions + _named(body, _FUNCTIONS | {"atan2": safe}))
-    bodies += [plain_glsl(each) for each in bodies]
+    # 足す関数の名前は、本文の外の宣言（使っていない資源や定数も）ともぶつけない
+    bodies += [plain_glsl(each, f"{head}\n{tail}") for each in bodies]
     older = [f"{_EXTENSIONS}\n{head}\n{each}\n{tail}" for each in bodies]
     return PixelShader(
         source=source,

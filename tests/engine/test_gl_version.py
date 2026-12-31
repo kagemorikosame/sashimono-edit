@@ -292,8 +292,9 @@ def test_no_effect_trusts_the_sign_of_zero_in_an_angle() -> None:
             definition.fragment_shader or "",
             definition.pieces.vertex_shader if definition.pieces else "",
         )
-        for match in bare.finditer(re.sub(r"//.*", "", text))
-        if "0.001" not in match.group(2) and "1e-30" not in match.group(0)
+        # angle_of の中の 1 つは、x が 0 の時を先に分けている
+        for match in bare.finditer(re.sub(r"//.*|float angle_of\(.*", "", text))
+        if "0.001" not in match.group(2)
     ]
     assert not found
 
