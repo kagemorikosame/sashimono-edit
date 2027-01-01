@@ -45,7 +45,7 @@ Assets の `SashimonoEdit-<版>-windows-x64.zip` を落とします Windows 10 /
 - **AI** ソフトの中の AI アシスタントに頼むと実際に編集し、描いた絵と測った数で結果を確かめます（[AI アシスタント](#ai-アシスタント)）
   外の AI（Claude Code・Codex）からは MCP で作品を読み、取り消せる編集をアプリの画面で承認して行わせます（[外の AI から操作する](#外の-ai-から操作する)）
   自作の道具や TypeScript からは HTTP の API で同じ操作を呼べます（[HTTP の API から操作する](#http-の-api-から操作する)）
-- **互換** AviUtl のスクリプト（Lua 5.1）と `.exo` / `.exa` / `.object` の読み込み、AviUtl2 のプロジェクト（`.aup2`）の読み込み（カメラ制御や本体のフィルタも AviUtl2 の効き方で描きます）、AviUtl2 のエイリアスと YMM4 のアイテムテンプレート
+- **互換** AviUtl のスクリプト（Lua 5.1）と `.exo` / `.exa` / `.object` の読み込み、AviUtl2 のプロジェクト（`.aup2`）の読み込み（カメラ制御や本体のフィルタも AviUtl2 の効き方で描きます まだ写せない項目は〔互換〕→〔互換性レポート…〕に並びます）、AviUtl2 のエイリアスと YMM4 のアイテムテンプレート
   テンプレートは置くだけでなく、今ある字幕に見た目だけ着せられます（[AviUtl 互換](#aviutl-互換)・[テンプレート](#テンプレートaviutl2-エイリアス--ymm4)）
 - **書き出しと持ち出し** GPU（NVENC・AMF・QSV）か CPU で MP4・MOV・MKV・WebM と音声だけの形式へ
   作品と素材を 1 つにまとめる持ち出し用パッケージ（`.smex`）、画面を出さない CLI（`Sashimono-cli.exe`）

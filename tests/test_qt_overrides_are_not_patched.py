@@ -37,16 +37,21 @@ def _patched_overrides(source: str) -> list[int]:
     """Qt の側から呼ばれる関数を ``setattr`` で差し替えている行"""
     lines = []
     for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.Call) or len(node.args) < 2:
+        if not isinstance(node, ast.Call):
             continue
         called = node.func
         name = called.attr if isinstance(called, ast.Attribute) else getattr(called, "id", "")
-        target = node.args[1]
-        if name != "setattr" or not isinstance(target, ast.Constant):
+        if name != "setattr":
             continue
-        if not isinstance(target.value, str):
-            continue
-        if target.value in _OTHER_OVERRIDES or target.value.endswith("Event"):
+        # 名前は 2 つ目か ``name=`` に来る ``monkeypatch.setattr("部品.クラス.関数", 代わり)`` の
+        # 形では 1 つ目（``target=``）の最後に来るので、文字で渡した物はどれも見る
+        given = [*node.args[:2], *(k.value for k in node.keywords if k.arg in ("target", "name"))]
+        names = [
+            value.value.rsplit(".", 1)[-1]
+            for value in given
+            if isinstance(value, ast.Constant) and isinstance(value.value, str)
+        ]
+        if any(patched in _OTHER_OVERRIDES or patched.endswith("Event") for patched in names):
             lines.append(node.lineno)
     return lines
 
@@ -55,6 +60,9 @@ def test_the_check_finds_a_patched_override() -> None:
     # 壊れると、下の試験が何も見つけないまま通る
     assert _patched_overrides('monkeypatch.setattr(Keys, "eventFilter", counting)') == [1]
     assert _patched_overrides('monkeypatch.setattr(View, "paintEvent", drawn)') == [1]
+    assert _patched_overrides('monkeypatch.setattr(Keys, name="eventFilter", value=f)') == [1]
+    assert _patched_overrides('monkeypatch.setattr(target=Keys, name="event", value=f)') == [1]
+    assert _patched_overrides('monkeypatch.setattr("ui.keys.Keys.eventFilter", f)') == [1]
     assert _patched_overrides('monkeypatch.setattr(Dialog, "exec", popped)') == []
 
 

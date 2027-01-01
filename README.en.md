@@ -37,7 +37,7 @@ Get `SashimonoEdit-<version>-windows-x64.zip` from the Assets (Windows 10 / 11, 
   External agents (Claude Code, Codex) can read the open project over MCP and make undoable edits that you approve in the app.
   Your own tools and TypeScript code can call the same operations through a local HTTP API (see [Control it over HTTP](#control-it-over-http)).
 - **Compatibility**: runs AviUtl scripts (Lua 5.1) and reads `.exo` / `.exa` / `.object`, AviUtl2 projects (`.aup2`), AviUtl2 aliases and YMM4 item templates.
-  Since 0.2.10, camera controls and the built-in filters read from `.aup2` are drawn the way AviUtl2 draws them.
+  Since 0.2.10, camera controls and the built-in filters read from `.aup2` are drawn the way AviUtl2 draws them. Settings that are not supported yet (such as HSV color mixing in gradients) are listed in Compatibility → Compatibility Report….
   Templates can be placed on the timeline or applied only as a look to existing subtitles.
 - **Export and hand-off**: GPU (NVENC, AMF, QSV) or CPU export to MP4, MOV, MKV, WebM and audio-only formats;
   a portable package (`.smex`) bundling a project with its media; a headless CLI (`Sashimono-cli.exe`).

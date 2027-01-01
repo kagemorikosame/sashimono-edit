@@ -748,7 +748,7 @@ HTTP の要求）に寄せず、操作の名前・引数の JSON Schema・結果
 分け合う 一度に全部を移さない（#502 の決め） 移すときに守ること
 
 - 操作の名前・説明・スキーマ・安全の印・外へ送る物を変えない `tests/ai/operation_catalog.json`
-  に 157 個の写しがあり、`tests/ai/test_operation_catalog.py` が突き合わせる わざと変えたときは
+  にすべての操作の写しがあり、`tests/ai/test_operation_catalog.py` が突き合わせる わざと変えたときは
   試験の頭に書いた手順で写しを書き直し、差分を読む
 - AI に見せる順は `operations.OPERATIONS` の並びのまま 移した操作はそのモジュールの定数を
   前と同じ位置に置く
