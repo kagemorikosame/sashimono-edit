@@ -30,13 +30,14 @@ Get `SashimonoEdit-<version>-windows-x64.zip` from the Assets (Windows 10 / 11, 
 
 - **Editing**: multi-track cutting (split, ripple delete, trim), keyframes with a graph editor, nested scenes and groups, markers and chapters.
   GPU-composited preview; heavy media such as 4K or screen recordings gets lightweight proxies in the background.
-- **Look**: over 100 effects, 26 blend modes, transitions, text and shapes, presets and aliases picked from a thumbnail list.
+- **Look**: over 100 effects, 26 blend modes, transitions, text and shapes, a 3D camera with lights and shadows, scenery (snow, rain, clouds), presets and aliases picked from a thumbnail list.
 - **Subtitles**: transcription (faster-whisper, installed on demand), cleanup, speaker separation, silence cutting, burn-in, SRT / VTT export.
   Subtitles belong to the source media, so cutting or retiming never knocks them out of sync.
 - **AI**: the built-in assistant (Claude) edits for real and checks its own result from rendered frames and measurements.
   External agents (Claude Code, Codex) can read the open project over MCP and make undoable edits that you approve in the app.
   Your own tools and TypeScript code can call the same operations through a local HTTP API (see [Control it over HTTP](#control-it-over-http)).
 - **Compatibility**: runs AviUtl scripts (Lua 5.1) and reads `.exo` / `.exa` / `.object`, AviUtl2 projects (`.aup2`), AviUtl2 aliases and YMM4 item templates.
+  Since 0.2.10, camera controls and the built-in filters read from `.aup2` are drawn the way AviUtl2 draws them. Settings that are not supported yet (such as HSV color mixing in gradients) are listed in Compatibility → Compatibility Report….
   Templates can be placed on the timeline or applied only as a look to existing subtitles.
 - **Export and hand-off**: GPU (NVENC, AMF, QSV) or CPU export to MP4, MOV, MKV, WebM and audio-only formats;
   a portable package (`.smex`) bundling a project with its media; a headless CLI (`Sashimono-cli.exe`).

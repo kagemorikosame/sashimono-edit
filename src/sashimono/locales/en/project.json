@@ -2,7 +2,7 @@
   "format": 1,
   "language": "en",
   "name": "English",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "messages": {
     "新規プロジェクト": "New Project",
     "プロジェクト設定": "Project Settings",

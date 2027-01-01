@@ -2,7 +2,7 @@
   "format": 1,
   "language": "en",
   "name": "English",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "messages": {
     "Claude Code の上限で止まりました": "Stopped at the Claude Code limit",
     "できなかった": "failed",

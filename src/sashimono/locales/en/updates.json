@@ -2,7 +2,7 @@
   "format": 1,
   "language": "en",
   "name": "English",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "messages": {
     "  ほか {count} 個": "  and {count} more",
     "AI の部品の更新が終わりました\n再起動して前の版に戻します": "The AI component update has finished.\nRestart and roll back to the previous version.",

@@ -2,7 +2,7 @@
   "format": 1,
   "language": "en",
   "name": "English",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "messages": {
     "\n同じ名前でも違う素材に見えたので付け替えなかった物: {names}": "\nNot relinked because they looked like different media despite the same name: {names}",
     " トラックの音量で、山は {peak:g} dBFS まで上がる": " With the track volume, peaks rise to {peak:g} dBFS.",

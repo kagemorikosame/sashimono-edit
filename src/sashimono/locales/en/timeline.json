@@ -2,7 +2,7 @@
   "format": 1,
   "language": "en",
   "name": "English",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "messages": {
     "音声": "Audio",
     "ほかのシーンを、再生ヘッドの位置へ 1 本のクリップとして置く": "Place another scene at the playhead as a single clip",

@@ -2,7 +2,7 @@
   "format": 1,
   "language": "en",
   "name": "English",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "messages": {
     "尋ねずに止めて知らせる": "Stop and notify without asking",
     "止めて、続けるかを尋ねる": "Stop and ask whether to continue",

@@ -6,13 +6,15 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from types import FrameType
 
 import pytest
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -330,21 +332,31 @@ class TestKeysWhileTyping:
         QApplication.sendEvent(field, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_B, CTRL_SHIFT))
         assert "12" not in field.text()
 
-    def test_events_outside_the_fields_do_not_go_through_python(
-        self, shown: MainWindow, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_events_outside_the_fields_do_not_go_through_python(self, shown: MainWindow) -> None:
         """壊れると、マウスの動きや描き直しのたびに見張りの Python が走り、設定パネルを
         作り直す 1 回でも数十 ms 重くなる（#432 アプリ全体に入れていた頃は 1 回で 1.8 万回）"""
         seen: list[QEvent.Type] = []
-        original = TextFieldKeys.eventFilter
+        watching = TextFieldKeys.eventFilter.__code__
 
-        def counting(self: TextFieldKeys, watched: QObject, event: QEvent) -> bool:
-            seen.append(event.type())
-            return original(self, watched, event)
+        # 関数を差し替えて数えない PySide6 は初めて呼んだ関数を覚え続けるので、差し替えが
+        # 効かないか、戻した後に捨てた関数を呼んで落ちる（test_qt_overrides_are_not_patched）
+        def counting(frame: FrameType, what: str, _arg: object) -> None:
+            if what == "call" and frame.f_code is watching:
+                seen.append(frame.f_locals["event"].type())
 
-        monkeypatch.setattr(TextFieldKeys, "eventFilter", counting)
-        _focus(QLineEdit(shown))
-        seen.clear()
+        field = QLineEdit(shown)
+        _focus(field)
+        before = sys.getprofile()
+        sys.setprofile(counting)
+        try:
+            self._move_over_the_timeline_then(shown, field, seen)
+        finally:
+            sys.setprofile(before)
+
+    @staticmethod
+    def _move_over_the_timeline_then(
+        shown: MainWindow, field: QLineEdit, seen: list[QEvent.Type]
+    ) -> None:
         QApplication.sendEvent(
             shown._timeline,
             QMouseEvent(
@@ -357,6 +369,11 @@ class TestKeysWhileTyping:
             ),
         )
         assert seen == []
+        # 欄の出来事は通る 数え方が壊れて何も数えないと、上の確かめが見逃す
+        QApplication.sendEvent(
+            field, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_A, Qt.KeyboardModifier.NoModifier)
+        )
+        assert QEvent.Type.KeyPress in seen
 
     def test_the_window_action_still_inserts(self, shown: MainWindow) -> None:
         # 欄の外で押したときに動く窓の項目 活性に依らないように項目を直に引く

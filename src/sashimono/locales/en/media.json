@@ -2,7 +2,7 @@
   "format": 1,
   "language": "en",
   "name": "English",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "messages": {
     "HDR の素材": "HDR Media",
     "SDR（Rec.709）として扱うので、白っぽく表示・書き出しされます": "Treated as SDR (Rec.709), so it looks washed out in the preview and export",

@@ -2,7 +2,7 @@
   "format": 1,
   "language": "en",
   "name": "English",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "messages": {
     "トラックを変換: 映像と音声に分ける": "Convert tracks: separate video and audio",
     "トラックを変換: 混合": "Convert tracks: mixed",
