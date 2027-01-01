@@ -34,7 +34,7 @@ import threading
 import traceback
 import types
 import warnings
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
@@ -973,14 +973,28 @@ def _no_rustc_probe() -> None:
         setattr(session, "shutil", types.SimpleNamespace(which=lambda *_args, **_kwargs: None))  # noqa: B010
 
 
-def _forget_pip() -> None:
+#: pip が自分の外から読む包み（中の rich が表示のために ``attr`` を読む） 配布版では同梱の物が
+#: 読まれ、残すと、入れたばかりの ``attrs`` と版が混ざる attrs 26.2.0 が出た日に、AI 連携を
+#: 入れた直後の読み込みが ``cannot import name 'KW_ONLY' from 'attr'`` で落ちた
+_READ_BY_PIP = ("attr", "attrs")
+
+
+def _modules_under(*tops: str) -> list[str]:
+    """読み込み済みのモジュールのうち、最上位の名前が ``tops`` の物"""
+    return [name for name in list(sys.modules) if name.partition(".")[0] in tops]
+
+
+def _forget_pip(keep: Collection[str] = ()) -> None:
     """読み込んだ pip を捨てる 次の導入は、まっさらに起動した pip と同じ状態で始まる
 
     pip の部品は、1 回走って終わるつもりで覚えた物（作った出力先・読んだ設定・登録した
     部品の探し方）を持つ 残したまま 2 回目を走らせると、前の導入で覚えた物で動く
+    pip が外から読んだ物（:data:`_READ_BY_PIP`）も捨てる ``keep`` は pip の前から読まれていた物で、
+    もう使っている所があるので残す（その時は :func:`refresh_runtime` が再起動を勧める）
     """
-    for name in [n for n in sys.modules if n == "pip" or n.startswith("pip.")]:
-        sys.modules.pop(name, None)
+    for name in _modules_under("pip", *_READ_BY_PIP):
+        if name not in keep:
+            sys.modules.pop(name, None)
     importlib.invalidate_caches()
 
 
@@ -1027,6 +1041,7 @@ def _run_pip_locked(
     should_cancel: Callable[[], bool] | None,
 ) -> int:
     owner = threading.get_ident()
+    already = bool(_modules_under(*_READ_BY_PIP))
     saved = _PipLeftovers.capture()
     stdout = _PipOutput(saved.stdout, write, owner)
     stderr = _PipOutput(saved.stderr, write, owner)
@@ -1051,7 +1066,8 @@ def _run_pip_locked(
         stdout.finish()
         stderr.finish()
         saved.restore()
-        _forget_pip()
+        # 前から読まれていた包みは、部品ごと残す 途中から捨てると、新旧の部品が混ざる
+        _forget_pip(keep=_modules_under(*_READ_BY_PIP) if already else ())
     if guard.cancelled:
         write("中断した")
         return code or 1
