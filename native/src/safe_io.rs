@@ -116,7 +116,7 @@ mod os {
     use std::path::{Component, Path};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{Handle, Placed};
+    use super::{Handle, Moved, Placed};
 
     fn c_text(text: &OsStr) -> io::Result<CString> {
         CString::new(text.as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
@@ -827,15 +827,16 @@ mod os {
         source: &OsStr,
         target: &OsStr,
         replace: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<Moved>> {
         let folder = descriptor(handle)?;
         let (source, target) = (c_text(source)?, c_text(target)?);
         if replace {
             // SAFETY: どちらも NUL で終わる
             check(unsafe { libc::renameat(folder, source.as_ptr(), folder, target.as_ptr()) })?;
-            return Ok(());
+        } else {
+            rename_new(folder, &source, folder, &target)?;
         }
-        rename_new(folder, &source, folder, &target)
+        Ok(None)
     }
 
     /// 照らした一時の物 `source` に、棚が中の物へ受け継がせる許し（Linux の既定の ACL・macOS の
@@ -2579,7 +2580,7 @@ mod os {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::path::Path;
 
-    use super::{Handle, Placed};
+    use super::{Handle, Moved, Placed};
 
     type RawHandle = isize;
 
@@ -2592,6 +2593,7 @@ mod os {
     const UNPROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x2000_0000;
     const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
     const FILE_RENAME_INFO_CLASS: i32 = 3;
+    const FILE_PERSISTENT_ACLS: u32 = 0x8;
     const ACL_REVISION: u8 = 2;
     const SE_FILE_OBJECT: i32 = 1;
     const DACL_SECURITY_INFORMATION: u32 = 0x4;
@@ -2704,6 +2706,16 @@ mod os {
         ) -> u32;
         fn GetFileInformationByHandle(handle: RawHandle, information: *mut FileInformation) -> i32;
         fn MoveFileExW(source: *const u16, target: *const u16, flags: u32) -> i32;
+        fn GetVolumeInformationByHandleW(
+            handle: RawHandle,
+            name: *mut u16,
+            name_size: u32,
+            serial: *mut u32,
+            component: *mut u32,
+            flags: *mut u32,
+            system: *mut u16,
+            system_size: u32,
+        ) -> i32;
         fn DeleteFileW(name: *const u16) -> i32;
         fn GetFileAttributesW(name: *const u16) -> u32;
         fn SetFileTime(
@@ -3229,11 +3241,22 @@ mod os {
         source: &OsStr,
         target: &OsStr,
         replace: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<Moved>> {
         let (from, to) = (
             wide(folder.join(source).as_os_str()),
             wide(folder.join(target).as_os_str()),
         );
+        // 属性を読むだけの手は、ほかのアプリの共有の決まりに当たらない 開けなければ身元を
+        // 返さないだけで、改名は今までどおり行う
+        let held = open(
+            &folder.join(source),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+        .ok();
+        let before = held.and_then(|held| file_identity(held).ok());
         // 置き換えの印を付けなければ、先があるときに断る（ERROR_ALREADY_EXISTS）
         let flags = if replace {
             MOVEFILE_REPLACE_EXISTING
@@ -3241,10 +3264,19 @@ mod os {
             0
         };
         // SAFETY: どちらも 0 で終わる UTF-16
-        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } == 0 {
-            return Err(io::Error::last_os_error());
+        let moved = if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+        let after = held.and_then(|held| mark_of(held).ok());
+        if let Some(held) = held {
+            close(held);
         }
-        Ok(())
+        moved?;
+        Ok(before
+            .zip(after)
+            .map(|((device, inode, _, _), after)| ((device, inode), after)))
     }
 
     /// 写し終えて照らした一時の物 `source` のフォルダの許しを受け継ぎ直してから、置き換えずに
@@ -3373,7 +3405,13 @@ mod os {
     ///
     /// 受け継がない印を外して空の DACL を当てると、親の受け継がせる許しだけが付く 親が何も受け
     /// 継がせないと誰も読めない物になるので、その時は元の DACL へ戻して断る
+    ///
+    /// 許しを持てない所（FAT・exFAT）は戻す物が無いので何もしない 読むと「誰でも可」が返り、
+    /// 当てようとすると断られるので、エラーの番号では見分けられない（#663）
     fn inherit_access(opened: RawHandle) -> io::Result<()> {
+        if !keeps_access(opened) {
+            return Ok(());
+        }
         let mut before_dacl: *mut c_void = std::ptr::null_mut();
         let mut before: *mut c_void = std::ptr::null_mut();
         // SAFETY: opened は READ_CONTROL で開いたハンドル 返る記述子は LocalFree で放す
@@ -3399,6 +3437,26 @@ mod os {
         // SAFETY: GetSecurityInfo が LocalAlloc で返した記述子を 1 度だけ放す
         unsafe { LocalFree(before) };
         result
+    }
+
+    /// 開いた物のあるドライブが、ファイルごとの許しを持てるか 尋ねられなければ持てると見る
+    /// （許しを当てる今までの道へ進み、当てられなければ断る安全な側）
+    fn keeps_access(opened: RawHandle) -> bool {
+        let mut flags = 0u32;
+        // SAFETY: 要らない値は長さ 0 と NULL で受け取らない flags は呼ぶ間生きている
+        let asked = unsafe {
+            GetVolumeInformationByHandleW(
+                opened,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut flags,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0;
+        !asked || flags & FILE_PERSISTENT_ACLS != 0
     }
 
     fn inherit_from(opened: RawHandle, before_dacl: *mut c_void) -> io::Result<()> {
@@ -4179,7 +4237,17 @@ fn handle_of(py: Python<'_>, descriptor: i64) -> PyResult<isize> {
         .extract::<isize>()
 }
 
+/// 改名した物の身元 `((前の装置, 前の番号), (後の装置, 後の番号, 大きさ, 作った時刻 ns))`
+///
+/// FAT と exFAT のファイルの番号は、フォルダの中で名前が置かれた場所から作るので、改名で変わる
+/// 番号が違うだけで別の物と見ると、USB メモリの上の作品を 1 度も上書きできない（#663） 改名の前から
+/// 開いている 1 つの手で前と後を読めば、番号が変わっても同じ物が動いたと言える
+type Moved = ((u64, u128), (u64, u128, u64, i128));
+
 /// フォルダの中で名前を付け替える `replace` が偽なら、先に同じ名前があるとき FileExistsError
+///
+/// Windows は改名した物の身元（[`Moved`]）を返す 開けなかった・普通のファイルでない時と、Linux と
+/// macOS（改名で番号が変わらない）は None
 #[pyfunction]
 fn safe_io_rename(
     py: Python<'_>,
@@ -4188,7 +4256,7 @@ fn safe_io_rename(
     source: OsString,
     target: OsString,
     replace: bool,
-) -> PyResult<()> {
+) -> PyResult<Option<Moved>> {
     checked(&source)?;
     checked(&target)?;
     py.detach(|| os::rename(handle, &folder, &source, &target, replace))

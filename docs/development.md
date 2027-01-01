@@ -76,6 +76,19 @@ $env:SASHIMONO_TEST_SHOW_WINDOWS = "1"; .venv\Scripts\python.exe tools\verify.py
   切れる 描かせたいときは `grab()` を使う 画面へ出す指定のときだけ待つなら
   `windows_on_screen()` で分ける
 
+### USB メモリの形式（FAT32・exFAT）での保存（#663）
+
+FAT は NTFS と違い、改名でファイルの番号（`st_ino`）が変わり、ファイルごとの許しを持てず、更新時刻の刻みも
+粗い（FAT32 は 2 秒） 保存は退ける・置くを改名で行うので、改名をまたいで番号を照らすと、USB メモリの上の作品を
+上書きできなくなる 改名の前後を照らす時は `Folder.rename` の返す身元（`Moved`）を通す
+
+本物の FAT の上で試す試験（`tests/test_fat_drive.py`）は、フォルダを渡した時だけ走る CI の Windows の 3.14 は
+仮のディスクを作って渡す 手元では次で走らせる（渡したフォルダの中に作って消す）
+
+```
+$env:SASHIMONO_FAT_DIR = "R:\"; .venv\Scripts\python.exe -m pytest tests\test_fat_drive.py
+```
+
 ### CI の OS（#609）
 
 CI（`.github/workflows/ci.yml`）は同じ `tools/verify.py` を 3 つの OS で走らせる 配るのは Windows だけだが、

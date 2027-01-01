@@ -409,11 +409,17 @@ def safe_io_current_owners() -> list[bytes]:
     return _ext.safe_io_current_owners()
 
 
-def safe_io_rename(handle: int, folder: str, source: str, target: str, replace: bool) -> None:
-    """フォルダの中で名前を付け替える ``replace`` が偽なら、先があれば ``FileExistsError``"""
+def safe_io_rename(
+    handle: int, folder: str, source: str, target: str, replace: bool
+) -> tuple[tuple[int, int], tuple[int, int, int, int]] | None:
+    """フォルダの中で名前を付け替える ``replace`` が偽なら、先があれば ``FileExistsError``
+
+    Windows は、動かした物の ``((前の装置, 番号), (後の装置, 番号, 大きさ, 作った時刻 ns))`` を
+    返す（FAT は改名で番号が変わる #663） 分からない時と Linux・macOS は ``None``
+    """
     with _loading():
         import sashimono.native._ext as _ext
-    _ext.safe_io_rename(handle, folder, source, target, replace)
+    return _ext.safe_io_rename(handle, folder, source, target, replace)
 
 
 def safe_io_place_inherited(

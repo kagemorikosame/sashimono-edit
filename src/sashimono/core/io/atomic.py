@@ -28,7 +28,7 @@ from typing import BinaryIO, NamedTuple, cast
 
 from sashimono import native
 from sashimono.core import userdirs
-from sashimono.core.io.folder_pin import Folder, NameStatus, folder_of
+from sashimono.core.io.folder_pin import Folder, Moved, NameStatus, folder_of, mark_of
 from sashimono.core.io.locks import try_hold
 
 __all__ = [
@@ -710,20 +710,21 @@ def _fill(
                 before_placing()
             sync = partial(_sync_name, folder) if durable else None
             unsynced: OSError | None = None
+            moved: Moved | None
             if expect is None:
-                _replace(temporary, path)
+                moved = _replace(temporary, path)
                 unsynced = sync() if sync is not None else None
             elif expect.identity is None:
-                _place_new(temporary, path)
+                moved = _place_new(temporary, path)
                 unsynced = sync() if sync is not None else None
             else:
-                unsynced = _replace_expected(temporary, path, expect, sync=sync)
+                unsynced, moved = _replace_expected(temporary, path, expect, sync=sync)
             if unsynced is not None and expect is not None:
                 expect.unsynced.append(unsynced)
             if view is not None:
                 written = os.fstat(view)
             elif sys.platform == "win32":
-                written = _placed_status(path, written)
+                written = _placed_status(path, written, moved)
         except BaseException:
             # 後片付けの失敗で元の理由を隠さない
             with contextlib.suppress(OSError):
@@ -740,16 +741,22 @@ def _fill(
     return written, unsynced
 
 
-def _placed_status(path: Path, written: os.stat_result) -> os.stat_result:
-    """置いた ``path`` の身元を名前で見て、ファイルの番号が書いた手の物（``written``）と同じなら返す
+def _placed_status(
+    path: Path, written: os.stat_result, moved: Moved | None = None
+) -> os.stat_result:
+    """置いた ``path`` の身元を名前で見て、書いた手の物（``written``）と同じなら返す
 
     Windows で、置いた後の作った時刻（トンネリングで替わりうる）を印に使うため（:func:`_fill`）
     見られない・違う物なら ``written`` のまま返す（印が合わず消さない安全な側）
+    ``moved`` は名前を付けた時の改名の身元 分かれば、置いた物の印を丸ごと照らす FAT と exFAT は
+    改名で番号が変わるうえ、消した物の番号をすぐ次の物が使うので、番号だけでは決められない（#663）
     """
     try:
         found = path.stat(follow_symlinks=False)
     except OSError:
         return written
+    if moved is not None and moved.before == (written.st_dev, written.st_ino):
+        return found if mark_of(found) == moved.after else written
     if (found.st_dev, found.st_ino) != (written.st_dev, written.st_ino):
         return written
     return found
@@ -801,7 +808,7 @@ def _replace_expected(
     expect: Expected,
     *,
     sync: Callable[[], OSError | None] | None = None,
-) -> OSError | None:
+) -> tuple[OSError | None, Moved | None]:
     """許した前のファイル（``expect``）だけを、新しいファイルで置き換える
 
     照らしてから置き換えるまでを別の操作にすると、その間に別のアプリが置いたファイルを
@@ -823,9 +830,10 @@ def _replace_expected(
     ``sync`` は名前を付けた直後にフォルダを書き切る所（:func:`_sync_name`） 書き切れなかった
     理由を返す 書き切れなかった時は古い世代を片付けない 名前が電源断で消えうる保存のために、
     戻り先の古い世代を先に消さない（#666 の CodeRabbit）
+    新しいファイルに名前を付けた改名の身元も返す（:func:`_placed_status`）
     """
     try:
-        aside = _set_aside(path)
+        aside, taken = _set_aside(path)
     except FileNotFoundError as exc:
         raise TargetChangedError(
             f"書く先が許した後に消えたので、何も置きませんでした: {path}"
@@ -833,8 +841,16 @@ def _replace_expected(
     # 退けてから付け終えるまでのどこで失敗しても（照らせない・ウイルス対策や権限で付けられない
     # など）、退けた物を元の名前へ戻そうとする 戻せなければ残した名前を断りの文に入れる
     # 捕まえ損ねると、元の名前が消えたまま退けた名前だけが残り、人はどこにあるか分からない
+    known = None if expect.identity is None else expect.identity[:2]
+    # 改名の前の番号が許した番号と違えば、別の物に替えられている 替えた物が改名の後に許した番号を
+    # 引き継ぐ事がある（FAT の番号はフォルダの中の場所）ので、後の番号は見ずに断る
+    swapped = known is not None and taken is not None and taken.before != known
+    if known is not None and taken is not None:
+        # FAT と exFAT は改名で番号が変わる 退けたのが許した物なら、変わった後の番号で照らす
+        # 大きさと更新時刻は許した時の値のまま照らすので、中身が書き換わっていれば断る
+        known = taken.follow(known)
     try:
-        if _expect_in(aside) != expect:
+        if swapped or _expect_in(aside).identity != _with_number(expect.identity, known):
             raise TargetChangedError(
                 f"書く先が許した後に変わったので、前のファイルを残しました: {path}"
             )
@@ -842,7 +858,7 @@ def _replace_expected(
             raise TargetChangedError(
                 f"リンクの指す先が写しを決めた後に変わったので、前のファイルを残しました: {path}"
             )
-        _place_new(temporary, path)
+        placed = _place_new(temporary, path)
     except TargetChangedError as exc:
         raise TargetChangedError(f"{exc}{_put_back(aside, path)}") from exc
     except OSError as exc:
@@ -863,29 +879,37 @@ def _replace_expected(
                 folder.unlink(aside.name)
         except OSError:
             expect.kept.append(aside)
-        return unsynced
+        return unsynced, placed
     try:
-        kept = _keep_beside(aside, path)
+        kept, renamed = _keep_beside(aside, path)
     except Exception:
         # 新しいファイルは付け終えている 退けた物は退けた名前のまま残っているので、それを伝える
-        kept = aside
-    # 退けた物の身元は照らした身元と同じ（上の照らし） 改名しても装置と番号は変わらない
+        kept, renamed = aside, None
+    if known is not None and renamed is not None:
+        known = renamed.follow(known)
+    # 退けた物の身元は照らした身元と同じ（上の照らし） 残す名前へ改名して番号が変わる所（FAT）では
+    # 変わった後の番号を覚える 前の番号のままだと、自分が残した物と分からず片付けられない
     # 覚えられなかった物は片付けで消さないので、溜まりうることを知らせる
-    if (
-        kept != aside
-        and expect.identity is not None
-        and not _remember_kept(path, kept.name, expect.identity[0], expect.identity[1])
-    ):
+    if kept != aside and known is not None and not _remember_kept(path, kept.name, *known):
         expect.unremembered.append(kept)
     expect.kept.append(kept)
     # 今回退けた物は、この後に世代の控え・.bak・CLI の kept が使う 時計が巻き戻って古い名前に
     # 見えても、この回の片付けにはかけない（PR #640 の CodeRabbit の指摘）
     if unsynced is not None:
-        return unsynced
+        return unsynced, placed
     waiting = _tidy_kept(path, max(1, expect.keep), spare=kept.name)
     expect.unlisted[:] = [path.parent] if waiting is None else []
     expect.waiting[:] = waiting or []
-    return None
+    return None, placed
+
+
+def _with_number(
+    identity: tuple[int, int, int, int] | None, number: tuple[int, int] | None
+) -> tuple[int, int, int, int] | None:
+    """``identity`` の装置と番号だけを ``number`` に替えた物"""
+    if identity is None or number is None:
+        return identity
+    return (*number, identity[2], identity[3])
 
 
 #: 置き換えた前のファイルを残す名前の形 ``<元の名前の頭>.before-<時刻><元の後ろ>``
@@ -1129,8 +1153,8 @@ def _forget_kept(
     _update_kept_record(drop)
 
 
-def _keep_beside(aside: Path, path: Path) -> Path:
-    """退けた前のファイルを、消さずに同じフォルダの決まった名前で残す 残した場所を返す
+def _keep_beside(aside: Path, path: Path) -> tuple[Path, Moved | None]:
+    """退けた前のファイルを、消さずに同じフォルダの決まった名前で残す 残した場所と改名の身元を返す
 
     消さないのは、別のアプリが消す共有（FILE_SHARE_DELETE）を許して書く先を開いたまま
     書いていると、改名した後も同じ実体へ書き続けられ、照らした後の更新ごと消してしまうため
@@ -1150,13 +1174,13 @@ def _keep_beside(aside: Path, path: Path) -> Path:
     for number in range(_next_number(path, stamp), 1000):
         name = _BEFORE.format(stem=stem, stamp=f"{stamp}-{number:03d}", suffix=suffix)
         try:
-            _rename_new(aside, path.with_name(name))
+            moved = _rename_new(aside, path.with_name(name))
         except FileExistsError:
             continue
         except OSError:
-            return aside
-        return path.with_name(name)
-    return aside
+            return aside, None
+        return path.with_name(name), moved
+    return aside, None
 
 
 def copy_beside(
@@ -1630,7 +1654,7 @@ def _put_back(aside: Path, path: Path) -> str:
     return ""
 
 
-def _rename_new(source: Path, destination: Path) -> None:
+def _rename_new(source: Path, destination: Path) -> Moved | None:
     """``source`` を ``destination`` へ改名する ``destination`` があれば置き換えずに断る
 
     Windows は ``MoveFileExW`` に置き換えの印を付けない Linux は ``renameat2`` の
@@ -1638,10 +1662,10 @@ def _rename_new(source: Path, destination: Path) -> None:
     システムではリンクを張ってから元の名前を外す） 使用中で断られたら、:func:`_replace` と
     同じく少し待って試し直す
     """
-    _rename_in(source, destination, replace=False)
+    return _rename_in(source, destination, replace=False)
 
 
-def _rename_in(source: Path, destination: Path, *, replace: bool) -> None:
+def _rename_in(source: Path, destination: Path, *, replace: bool) -> Moved | None:
     """同じフォルダの中で、書く先のフォルダの手を通して名前を付け替える
 
     ``replace`` が偽なら置き換えずに断る（OS ごとの手段は Rust の拡張が選ぶ） 使用中で
@@ -1653,36 +1677,35 @@ def _rename_in(source: Path, destination: Path, *, replace: bool) -> None:
     with folder_of(source.parent) as folder:
         while True:
             try:
-                folder.rename(source.name, destination.name, replace=replace)
-                return
+                return folder.rename(source.name, destination.name, replace=replace)
             except PermissionError:
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(0.01)
 
 
-def _place_new(temporary: Path, path: Path) -> None:
+def _place_new(temporary: Path, path: Path) -> Moved | None:
     """仮のファイルに ``path`` の名前を付ける ただし同じ名前がもうあれば置き換えずに断る
 
     確かめてから付けるまでの間に名前が現れても置き換えないよう、1 度の呼び出しで行う
     （:func:`_rename_new`）
     """
     try:
-        _rename_new(temporary, path)
+        return _rename_new(temporary, path)
     except FileExistsError as exc:
         raise TargetChangedError(
             f"書く先に、許した後で同じ名前のファイルができたので、前のファイルを残しました: {path}"
         ) from exc
 
 
-def _replace(temporary: Path, path: Path) -> None:
+def _replace(temporary: Path, path: Path) -> Moved | None:
     """仮のファイルに ``path`` の名前を付ける 相手が同じ名前を付け替えている間は少し待って試し直す
 
     Windows は、ほかの窓が同じファイルへ名前を付けている最中や読んでいる最中の置き換えを
     「使用中」（``PermissionError``）で断る 一瞬で空くので、すぐに上げるとその保存だけが落ちる
     待っても空かなければ上げる（呼ぶ側が保存できなかったと伝える）
     """
-    _rename_in(temporary, path, replace=True)
+    return _rename_in(temporary, path, replace=True)
 
 
 def _sweep_stale(path: Path) -> None:
@@ -1841,8 +1864,8 @@ def _aside_order(name: str, head: str) -> int | None:
     return int(found.group(1)) if found is not None else None
 
 
-def _set_aside(path: Path) -> Path:
-    """``path`` を、保存の順の印を付けた名前へ退ける 退けた先を返す
+def _set_aside(path: Path) -> tuple[Path, Moved | None]:
+    """``path`` を、保存の順の印を付けた名前へ退ける 退けた先と、改名した物の身元を返す
 
     名前は ``<名前の頭>.s<番号 7 桁>.replaced``
 
@@ -1875,10 +1898,10 @@ def _set_aside(path: Path) -> Path:
     for number in range(max(orders, default=0) + 1, _ASIDE_ORDER_LIMIT):
         aside = path.with_name(f"{head}s{number:07d}{ASIDE_SUFFIX}")
         try:
-            _rename_new(path, aside)
+            moved = _rename_new(path, aside)
         except FileExistsError:
             continue
-        return aside
+        return aside, moved
     # 番号を使い切った（退けた物が 1000 万本残っている） 乱数の印で退けると、戻す時に残っている
     # 物より古いと見られるので断る
     raise OSError(
