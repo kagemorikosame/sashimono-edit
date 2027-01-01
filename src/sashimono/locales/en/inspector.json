@@ -2,7 +2,7 @@
   "format": 1,
   "language": "en",
   "name": "English",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "messages": {
     "動画が画面の {percent:.0f}% の大きさで入っています（画素で置く）": "The video fills {percent:.0f}% of the screen (pixel size)",
     "{kind}（{name}）": "{kind} ({name})",

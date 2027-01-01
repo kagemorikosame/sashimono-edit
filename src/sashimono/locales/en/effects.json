@@ -2,7 +2,7 @@
   "format": 1,
   "language": "en",
   "name": "English",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "messages": {
     "アニメーション効果": "Animation effects",
     "インターレース解除": "Deinterlace",

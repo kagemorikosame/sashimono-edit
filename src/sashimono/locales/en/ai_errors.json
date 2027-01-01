@@ -2,7 +2,7 @@
   "format": 1,
   "language": "en",
   "name": "English",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "messages": {
     "exposure と white_balance の両方を false にすると何も直しません": "With both exposure and white_balance false, nothing is fixed",
     "{id} のノイズ除去は {names} をキーフレームで動かしています 置き換えると動きが消えるので触りません 設定パネルで直してください": "The noise reduction on {id} animates {names} with keyframes. Replacing it would lose the animation, so it is left alone. Adjust it in the settings panel",

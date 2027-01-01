@@ -2,7 +2,7 @@
   "format": 1,
   "language": "en",
   "name": "English",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "messages": {
     "演出の計画を付ける": "Apply direction plan",
     "AI: 検査の直し（{number} 回目）": "AI: Check fix (round {number})",
