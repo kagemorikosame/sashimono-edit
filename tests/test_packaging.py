@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import zipfile
 from collections.abc import Collection, Iterator
 from pathlib import Path
@@ -557,6 +558,52 @@ class TestPipRunsInsideTheApp:
         lines: list[str] = []
         assert run_pip_here(["install", "pkg"], on_output=lines.append) == 0
         assert lines == ["pip の行"]
+
+    @staticmethod
+    def _forget_attr(monkeypatch: pytest.MonkeyPatch) -> None:
+        """この試験の間だけ ``attr`` と ``attrs`` を読んでいない状態にする 終われば戻る"""
+        for name in list(sys.modules):
+            if name.partition(".")[0] in ("attr", "attrs"):
+                monkeypatch.delitem(sys.modules, name)
+
+    def test_the_attr_that_pip_read_does_not_stay(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """壊れると、pip の表示の部品が読んだ同梱の古い ``attr`` が残り、入れたばかりの新しい
+        ``attrs`` と混ざって、AI 連携を入れた直後の読み込みが落ちる（attrs 26.2.0 の日に起きた）
+        """
+        bundled, installed = tmp_path / "同梱", tmp_path / "導入先"
+        for place, body in ((bundled, "OLD = 1"), (installed, "OLD = 1\nKW_ONLY = 2")):
+            (place / "attr").mkdir(parents=True)
+            (place / "attr" / "__init__.py").write_text(body, encoding="utf-8")
+        (installed / "attrs.py").write_text("from attr import KW_ONLY", encoding="utf-8")
+        self._forget_attr(monkeypatch)
+        monkeypatch.setattr(sys, "path", [str(bundled), *sys.path])
+
+        def reads_attr(arguments: list[str]) -> int:
+            importlib.import_module("attr")
+            return 0
+
+        monkeypatch.setattr("pip._internal.cli.main.main", reads_attr)
+        try:
+            assert run_pip_here(["install", "pkg"]) == 0
+            assert "attr" not in sys.modules
+            monkeypatch.setattr(sys, "path", [str(installed), *sys.path])
+            importlib.invalidate_caches()
+            assert importlib.import_module("attrs").KW_ONLY == 2
+        finally:
+            # 偽の部品を残すと、後の試験が本物の代わりに読む
+            for name in ("attr", "attrs"):
+                sys.modules.pop(name, None)
+
+    def test_an_attr_read_before_pip_is_left_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 壊れると、もう使っている ``attr`` を捨て、次に読んだ物と型が食い違う
+        self._forget_attr(monkeypatch)
+        mine = types.ModuleType("attr")
+        monkeypatch.setitem(sys.modules, "attr", mine)
+        monkeypatch.setattr("pip._internal.cli.main.main", lambda _arguments: 0)
+        assert run_pip_here(["install", "pkg"]) == 0
+        assert sys.modules["attr"] is mine
 
 
 class TestTheSelfCheck:
