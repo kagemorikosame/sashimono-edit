@@ -40,7 +40,6 @@ ROOT = Path(__file__).resolve().parent.parent / "fixtures" / "aviutl" / "aviutl1
 FILES = sorted(ROOT.rglob("*.exa")) if ROOT.is_dir() else []
 SIGMA = ROOT / "sigma_aviutl_scripts"
 PSDTOOLKIT = ROOT / "aviutl_psdtoolkit"
-LOCALFONT = ROOT / "aviutl_localfont2"
 
 #: 配布物ごとのアニメーション効果の数（手元の 67 本を数えた）
 #: 4 つのうち一部だけを置いた機械でも、置いた分だけで数を合わせる
@@ -357,25 +356,17 @@ def test_the_glass_shows_what_is_below_where_it_is_moved(
     assert blue > red + 40, drawn[140, 420]
 
 
-def test_what_is_left_is_only_the_scripted_contents(
+def test_nothing_is_left_unmapped(
     mapped: tuple[list[tuple[Path, MappedObject]], CompatibilityReport],
 ) -> None:
-    """読み込みで残る穴は スクリプト制御 だけ
+    """読み込みで残る穴は無い 最後に残っていた スクリプト制御 も読めるようになった（#594）
 
     新しい穴がここへ出たら、回数を数えて埋める順を決め直す
     """
     _, report = mapped
-    kinds = {line.split(":", 1)[0] for line in report.missing}
-    # どの穴が出るかは置いた配布物で決まる スクリプト制御は localfont2 にある
     # カスタムオブジェクト（#147）とシーンチェンジ（#196）はスクリプトが揃っていれば
     # 穴にならない シーンチェンジの 4 本が走らないことは描くときに数える（下の試験）
-    expected = set()
-    if LOCALFONT.is_dir():
-        expected.add("フィルタ")
-    assert kinds == expected, report.missing
-    assert {line for line in report.missing if line.startswith("フィルタ")} <= {
-        "フィルタ: スクリプト制御"
-    }
+    assert not report.missing, report.missing
 
 
 def test_no_alias_has_a_middle_point() -> None:
