@@ -8,7 +8,8 @@
 
 出すのは次の 2 つ（:func:`exposed` 一覧と名前での呼び出しの両方をこれで絞る）
 
-- 作品を読むだけの 13 個（:data:`~sashimono.ai.operations.QUIET_READS` #504 の 1 段目とメモの一覧 #691）
+- 作品を読むだけの 13 個（:data:`~sashimono.ai.operations.QUIET_READS` #504 の 1 段目と
+  メモの一覧 #691）
   区分が読み取りでも、人と分け合う物（コピーの置き場・選択・再生位置・計画）を書き換える操作
   （``copy_clips``・``select_clips``・``seek`` など）と人に尋ねる操作は出さない（#562）
 - 取り消せる編集（#560 :data:`EDITS`） 印（``writes`` が有り、``irreversible``・``asks``・
