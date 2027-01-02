@@ -139,7 +139,7 @@ from sashimono.engine.encoders import (
     MonotonicProgress,
     encoder_options,
     order_by_priority,
-    trouble_notice,
+    trouble_reasons,
     usable_encoders,
 )
 from sashimono.engine.worker import WorkerUnavailableError, run_in_process
@@ -1124,9 +1124,9 @@ class ProxyBuilder:
         # 変換の始まりがさらに遅れることがある
         codecs = tuple(proxy_codecs(self._encoder_priority))
         wanted = order_by_priority(list(CODEC_PREFERENCE), self._encoder_priority)
-        skipped = trouble_notice(wanted[: wanted.index(codecs[0])] if codecs else wanted)
+        skipped = trouble_reasons(wanted[: wanted.index(codecs[0])] if codecs else wanted)
         if skipped is not None:
-            fell_back(skipped)
+            fell_back(f"確かめで使えなかったエンコーダを、控えの候補から外した: {skipped}")
         if not codecs:
             return None
         if self.separate_process:

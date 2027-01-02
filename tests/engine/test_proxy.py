@@ -369,6 +369,8 @@ class TestMakingOne:
         builder._make(_media(sample_av.path, 3840, 2160), lambda _value: None, lambda: False)
         builder.close()
         assert len(notes) == told
+        # 残すのは作る前なので、作れたとは書かない（ここでは何も作れていない）
+        assert all("h264_amf は落ちた" in note and "書いた" not in note for note in notes)
 
     def test_it_reports_progress(self, sample_av: SampleMedia, tmp_path: Path) -> None:
         # 控えを作る進み具合が 100% まで行かないか途中で戻ると、
