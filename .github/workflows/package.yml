@@ -7,6 +7,9 @@ name: Package
 # Python も uv もリポジトリの依存も入れない 渡すのは zip だけ
 # 確かめる中身は tools/check_clean_machine.ps1 の頭に書いてある
 #
+# Linux の試験版（tar.gz #688）も同じ分け方で、build-linux が組み、clean-linux がまっさらな
+# Ubuntu で確かめる（tools/check_clean_linux.sh）
+#
 # いつ走らせるか
 #   - main への push（入った変更で zip が組めなくなったら、次のリリースを待たずに分かる）
 #   - タグの push（release.yml から呼ぶ 通らなければリリースの下書きへ上げない）
@@ -25,6 +28,14 @@ on:
       - "tools/sbom.py"
       - "tools/check_bootloader.py"
       - "tools/check_clean_machine.ps1"
+      # Linux の試験版（#688）
+      - "tools/build_linux.py"
+      - "tools/linux_parts.py"
+      - "tools/sbom_linux.py"
+      - "tools/check_clean_linux.sh"
+      - "linux/**"
+      - "src/sashimono/linux_bundle.py"
+      - "src/sashimono/engine/gpu/current.py"
       - ".github/actions/ffmpeg/**"
       - "src/sashimono/selfcheck.py"
       - "src/sashimono/app.py"
@@ -198,6 +209,138 @@ jobs:
         if: always()
         with:
           name: clean-machine-report
+          path: ${{ runner.temp }}/clean-check
+          if-no-files-found: warn
+          retention-days: 14
+
+  build-linux:
+    # 組む機械の glibc より古い OS では動かない 下限（Ubuntu 22.04）のコンテナの中で組む
+    # runner の 22.04 を直に使わないのは、runner の種類が終わっても同じ下限で組み続けるため
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: 組むのに要る物を入れる
+        # Qt が読む部品は、PyInstaller が Qt の差し込みを調べるときに要る tar.gz には積まない
+        # （build_linux.py が外す） 無いと差し込みを読めずに積み落とす
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git gcc libc6-dev \
+            binutils xz-utils libglib2.0-0 libegl1 libgl1 libfontconfig1 libdbus-1-3 \
+            libgssapi-krb5-2 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xkb1 \
+            libwayland-cursor0 libwayland-egl1 libportaudio2
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Python を入れる
+        # 組み込まれた OpenSSL などの版は python-build-standalone の日付で決まり、使用許諾の写しも
+        # その日付の物 版と日付を留め、上げるときは tools/linux_parts.py と linux/ を一緒に直す
+        # （食い違えば build_linux.py が止める）
+        env:
+          UV_PYTHON_CPYTHON_BUILD: "20261215"
+        run: |
+          uv python install 3.14.11
+          uv venv --python 3.14.11 --managed-python /opt/build
+          echo "/opt/build/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=/opt/build" >> "$GITHUB_ENV"
+
+      - name: 積む包みを一覧の版に留める制約を書く
+        run: python tools/package_notices.py --write-constraints build/constraints.txt --write-requirements build/bundled-beside.txt
+
+      - name: 依存を入れる
+        run: uv pip install -e ".[dev]" -r build/bundled-beside.txt -c build/constraints.txt
+
+      - name: Rust の道具を入れる
+        # コンテナには rustup が無い 版とハッシュを決めて取る Rust の版は native/rust-toolchain.toml
+        run: |
+          curl -fsSLo /tmp/rustup-init https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init
+          echo "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  /tmp/rustup-init" | sha256sum -c
+          chmod +x /tmp/rustup-init
+          export CARGO_HOME=/opt/cargo RUSTUP_HOME=/opt/rustup
+          /tmp/rustup-init -y --profile minimal --default-toolchain none --no-modify-path
+          (cd native && /opt/cargo/bin/rustup toolchain install)
+          echo "CARGO_HOME=/opt/cargo" >> "$GITHUB_ENV"
+          echo "RUSTUP_HOME=/opt/rustup" >> "$GITHUB_ENV"
+          echo "/opt/cargo/bin" >> "$GITHUB_PATH"
+
+      - name: タグと版を照らす
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python tools/update_sign.py check-tag "$TAG"
+
+      - name: 配る tar.gz を組み立てる
+        run: python tools/build_linux.py
+
+      - name: 部品の一覧（SBOM）を作る
+        run: python tools/sbom.py write --archive dist/SashimonoEdit-*-linux-x64.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-linux
+          path: |
+            dist/SashimonoEdit-*-linux-x64.tar.gz
+            dist/SashimonoEdit-linux-x64.cdx.json
+          if-no-files-found: error
+          retention-days: 7
+
+  clean-linux:
+    needs: build-linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # 下限と、その後の長く使われる版
+        image: ["ubuntu:22.04", "ubuntu:24.04", "ubuntu:26.04"]
+    steps:
+      # 確かめる道具だけを取る Python・uv・依存は入れない
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/check_clean_linux.sh
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-linux
+          path: ${{ runner.temp }}/package
+
+      - name: 画面と、窓を操作する道具を入れる（外の機械にだけ）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb weston openbox xdotool x11-utils \
+            imagemagick libgl1-mesa-dri
+
+      - name: まっさらな Ubuntu で tar.gz から起動する
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.image }}
+          PACKAGE_DIR: ${{ runner.temp }}/package
+          REPORT_DIR: ${{ runner.temp }}/clean-check
+        run: |
+          shopt -s nullglob
+          archives=("$PACKAGE_DIR"/SashimonoEdit-*-linux-x64.tar.gz)
+          if [ "${#archives[@]}" -ne 1 ]; then echo "組み立てた tar.gz が 1 つでない"; exit 1; fi
+          bash tools/check_clean_linux.sh "${archives[0]}" "$IMAGE" "$REPORT_DIR"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: clean-linux-report-${{ strategy.job-index }}
           path: ${{ runner.temp }}/clean-check
           if-no-files-found: warn
           retention-days: 14

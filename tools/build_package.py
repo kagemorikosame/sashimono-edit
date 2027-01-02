@@ -49,7 +49,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 if isinstance(sys.stdout, io.TextIOWrapper):
@@ -457,6 +457,9 @@ def bundled_modules(record: Path) -> set[str]:
         name = PurePosixPath(str(entry[0]).replace("\\", "/"))
         if name.suffix == ".pyd" and len(name.parts) == 1:
             names.add(name.name.split(".")[0])
+        elif name.suffix == ".so" and name.parent.name == "lib-dynload":
+            # Linux（tools/build_linux.py）の標準ライブラリの拡張は 1 つ下のフォルダに入る
+            names.add(name.name.split(".")[0])
     return names | set(sys.builtin_module_names)
 
 
@@ -854,6 +857,10 @@ def bundled_sources(record: Path) -> list[Path]:
     sources: list[Path] = []
     for entry in [*collected, *modules]:
         source = entry[1]
+        # Linux の組み立てが置くリンク（tools/build_linux.py）は、元の場所ではなく行き先が書いて
+        # ある 指す物の方は別の行にあるので、ここでは数えない
+        if entry[2] == "SYMLINK":
+            continue
         # 名前空間の包みはファイルを持たず "-" で記録される 辿る物が無い
         if source and source != "-":
             sources.append(Path(source))
@@ -920,6 +927,8 @@ def collect_licenses(
     *,
     owners: Mapping[str, importlib.metadata.Distribution] | None = None,
     notices: str | None = None,
+    python_license: Path | None = None,
+    without_files: Collection[str] | None = None,
 ) -> list[str]:
     """積んだファイルの出どころの包みを数え、使用許諾の写しを ``licenses`` へ集める
 
@@ -929,10 +938,11 @@ def collect_licenses(
 
     ``own_roots`` は Sashimono 自身のファイルの置き場（ソースと組み立ての作業フォルダ）
     Python 本体のファイルは ``sys.base_prefix`` の下にあり、使用許諾はそこの
-    ``LICENSE.txt`` を写す
+    ``LICENSE.txt`` を写す（置き場の違う Linux は ``python_license`` で渡す）
     """
     owners = distribution_owners() if owners is None else owners
     notices = NOTICES_SOURCE.read_text(encoding="utf-8") if notices is None else notices
+    allowed = WITHOUT_LICENSE_FILES if without_files is None else without_files
     python_root = Path(sys.base_prefix)
     found: dict[str, importlib.metadata.Distribution] = {}
     problems: list[str] = []
@@ -966,7 +976,7 @@ def collect_licenses(
                 f"{NOTICES_SOURCE.name} の一覧は {version}"
             )
         files, missing = license_files(distribution)
-        if not files and key not in WITHOUT_LICENSE_FILES:
+        if not files and key not in allowed:
             problems.append(f"{name} {distribution.version} の使用許諾の写しが見つからない")
         problems += [
             f"{name} {distribution.version} が書いている使用許諾の写しが無い: {relative}"
@@ -978,7 +988,7 @@ def collect_licenses(
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, destination)
 
-    python_license = python_root / "LICENSE.txt"
+    python_license = python_root / "LICENSE.txt" if python_license is None else python_license
     if python_license.exists():
         (target / "Python").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(python_license, target / "Python" / "LICENSE.txt")
@@ -1088,6 +1098,7 @@ def bundle_record(
     record: Path,
     *,
     owners: Mapping[str, importlib.metadata.Distribution] | None = None,
+    executables: Sequence[str] = EXECUTABLES,
 ) -> dict[str, object]:
     """積んだファイル 1 つずつの出どころと、積んだ包みの版（部品の一覧の元 #517）
 
@@ -1103,8 +1114,10 @@ def bundle_record(
     files: dict[str, str] = {}
     packages: dict[str, dict[str, str]] = {}
     for entry in collected:
+        if entry[2] == "SYMLINK":  # Linux の組み立てだけ 指す物の方の行で数える
+            continue
         inner = PureWindowsPath(entry[0]).as_posix()
-        placed = inner if inner in EXECUTABLES else f"_internal/{inner}"
+        placed = inner if inner in executables else f"_internal/{inner}"
         if not (bundle / placed).is_file():
             continue
         source = Path(entry[1])

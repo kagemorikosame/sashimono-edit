@@ -7474,6 +7474,45 @@ Qt のソフトウェアの GL（`opengl32sw.dll` Mesa llvmpipe）は積まな�
 描く関数は PyOpenGL が Windows の `opengl32.dll` から引くので Qt がそちらで作った
 コンテキストへ届かず、積んでも GPU の無い機械では描けない（`UNUSED_QT_PARTS`）
 
+### Linux の試験版（tar.gz #688）
+
+配る形は tar.gz、確かめるのは WSL と CI まで、「実機では未確認の試験版」と書いて出す（本人の決定
+2027-01-02） 自動で入れ替わる更新と macOS は含めない Windows の zip の中身と更新の目録は変えない
+
+```
+python tools/build_linux.py        （Ubuntu 22.04 の上 `dist/SashimonoEdit-<版>-linux-x64.tar.gz` ができる）
+python tools/sbom.py write --archive dist/SashimonoEdit-<版>-linux-x64.tar.gz
+bash tools/check_clean_linux.sh <tar.gz> ubuntu:22.04 <結果のフォルダ>   （docker・xvfb・weston などが要る）
+```
+
+- **組むのは Ubuntu 22.04 の上**（`package.yml` の build-linux がコンテナで組む） 新しい OS で組むと、
+  古い glibc の機械で起動しない 積む PySide6 の wheel の下限が glibc 2.34 なので、22.04（2.35）より下げられない
+- **Python は python-build-standalone の版と日付を留める**（`linux_parts.PYTHON_VERSION` `PYTHON_BUILD`）
+  OpenSSL・SQLite などが Python 本体に組み込まれていて、ファイルの版からは読めない 日付で決まる版を
+  `linux/notices.md` の表と写しに書いてある 上げるときは、数字・表・写し・`package.yml` を一緒に直す
+  食い違えば `build_linux.py` が止める Windows の zip の Python と違い、自動では最新の修正版にならないので、
+  Python の脆弱性の修正が出たら手で上げる
+- **OS の部品は積まない** 組み立てた機械の `/lib` から拾われた物は外す 積むと、動かす機械の OpenGL の
+  ドライバ（新しい Mesa）が古い libstdc++ を読んで GL が 1 つも作れない 出どころの使用許諾もそろえられない
+  借りる物は `linux_parts.SYSTEM_LIBRARIES` に書き、表に無い物を読む部品が増えたら組み立てが止まる
+  入れ方に載せる包みは `build_linux.REQUIRED_PACKAGES` README と、tar.gz の README.txt に同じ物を書く
+- **使用許諾** 部品の表は `linux/notices.md`、Linux にだけ積む物の写しは `linux/licenses/` に置く
+  （`licenses/` に置くと Windows の zip に入る） Python の包みと Rust の表は組み立てのときに
+  `THIRD_PARTY_NOTICES.md` から写す どの部品の物か分からない `.so` があれば止まる
+  Linux だけの GPL・LGPL の部品のソースは `collect_sources.LINUX_SOURCES` にあり、同じ `sources-<版>` へ添付する
+- **部品の一覧** `SashimonoEdit-linux-x64.cdx.json` `tools/sbom.py` が tar.gz を渡されると `sbom_linux.py` を使う
+- **起動の頭で直す物**（`linux_bundle.py`） 起動部が書き換えた `LD_LIBRARY_PATH` を戻す（戻さないと `xdg-open` で
+  開くブラウザがこちらの Qt を読む）・証明書の束の場所を `SSL_CERT_FILE` に入れる
+- **今の GL のコンテキストは Qt に尋ねる**（`engine/gpu/current.py`） PyOpenGL は環境変数から GLX か EGL を
+  決め打ち、Qt の選んだ画面の土台と食い違うと、コンテキストがあるのに「無い」と言って描けない
+- **更新** `Layout.replaceable` が偽なので、新しい版を知らせて配布のページへ案内するだけ 目録は Windows の
+  zip だけを指す形のまま（項目を足さない）
+- **確かめ**（`package.yml` の clean-linux） Ubuntu 22.04・24.04・26.04 のまっさらなコンテナへ tar.gz と、README.txt に
+  書いた包みだけを入れ、自己診断・CLI の編集・窓からの書き出し・終了を見る（X11 と Wayland） 画面（Xvfb・weston）は
+  外の機械で動かす 中に入れると、一緒に入る部品が書き忘れを埋める CLI に動画の書き出しは無いので、窓を操作して書く
+- リリースでは `release.yml` が 2 つを下書きへ上げ、`release.py` の 4 が digest・中の版・部品の一覧を照らす
+  Windows の手元では起こせないので、走らせた確かめは CI の物を信じる
+
 ### 使用許諾（配る zip は GPL の条件で配る）
 
 Sashimono 本体のソースは MIT PyAV の wheel に入っている FFmpeg は組み込みの表記が
@@ -7524,7 +7563,7 @@ GPL と LGPL の部品（FFmpeg・x264・x265・LAME・libiconv・Qt・PySide6�
 初めて来た人がどれを落とせばよいか分からず帰ってしまう恐れがあった（#571 0.2.4 以降、tarball の
 ダウンロードはどれも 0 回） 0.2.9 からは分ける
 
-- 版のリリースの Assets は、配る zip・部品の一覧（`.cdx.json`）・目録（`update.json`）・署名
+- 版のリリースの Assets は、配る zip と Linux の tar.gz・それぞれの部品の一覧（`.cdx.json`）・目録（`update.json`）・署名
   （`update.json.sig`）だけ（`release.py` の `distributed_names`） ほかの物があれば 8 の段で、公開を
   尋ねる前に止まる 公開した後の Assets は書き換えないので、下書きのうちに外す
 - ソースのリリースはプレリリースにする `latest` に選ばれず（自動更新の固定の URL は版のリリースを
@@ -8358,7 +8397,7 @@ YUV と RGB の行き来は全部 PyAV（swscale）に任せ、自前の行列�
 ### リリースノート
 
 下書きの本文は Release の workflow（`release.yml`）が雛形で作る 公開する前に「変わった所」を書く
-雛形には「更新のしかた」（自動更新と手で入れ替えるときの違い、exe の隣の `scripts` が手で入れ替えると
+雛形には「更新のしかた（Windows）」（自動更新と手で入れ替えるときの違い、exe の隣の `scripts` が手で入れ替えると
 消えること）が毎回同じ言い方で入る 消さない
 
 頭には「ダウンロード」の節が入る（#571） 初めて来た人が Assets の並びから選ばずに済むようにするため
@@ -8367,6 +8406,7 @@ YUV と RGB の行き来は全部 PyAV（swscale）に任せ、自前の行列�
 - 配る zip への直リンク（`releases/download/<タグ>/<上げた zip の名前>`）
 - 入れ方の Wiki（`links.INSTALL_URL` と同じページ Wiki のページの名前を変えたら両方を直す 揃って
   いるかは `tests/test_release_workflow.py` が見る）と、Assets のほかの物は入れるのに要らないこと
+- Linux の試験版（tar.gz）への直リンクと、実機では未確認・自動では更新されないこと（#688）
 - 画面の写真（`docs/screenshot.png` をタグの物で指す main の物を指すと、写真を差し替えたときに
   前の版のノートまで今の画面に変わる）
 
@@ -8445,11 +8485,11 @@ YUV と RGB の行き来は全部 PyAV（swscale）に任せ、自前の行列�
 | 1. 前提 | 引数の版と `__version__` が同じ 手元が main で汚れていない origin/main と同じ 出す commit の CI と Package が success（走っている途中なら待つ） gh が使える 鍵が `TRUSTED_PUBLIC_KEYS` にある | ─ |
 | 2. タグ | `v<版>` を注釈付きで打って push する 打つ前に、添付するソースの入手先（Qt のモジュール以外）に届くかを見る 届かなければ打たずに止まる | push 済みのタグが main の歴史の中で同じ版の commit を指せば飛ばす それ以外なら止まる |
 | 3. 組み立て | Actions の Release（`release.yml`）がそのタグで終わるのを待つ | success なら飛ばす 落ちていれば止まる |
-| 4. 下書き | リリースが下書きか確かめ、zip を `dist\release` へ落として GitHub の digest と照らし、zip に入った Python が下限より古くないかを見て（上の「組み立てる Python の版」）、展開する 部品の一覧を zip から作り直して下書きの物と照らす（上の「部品の一覧（SBOM）を添付する」） | 落とした zip が同じなら落とし直さない 公開済みなら下の「公開済みに打ち直したとき」 |
+| 4. 下書き | リリースが下書きか確かめ、zip を `dist\release` へ落として GitHub の digest と照らし、zip に入った Python が下限より古くないかを見て（上の「組み立てる Python の版」）、展開する 部品の一覧を zip から作り直して下書きの物と照らす（上の「部品の一覧（SBOM）を添付する」） Linux の tar.gz も同じく落として照らす | 落とした zip が同じなら落とし直さない 公開済みなら下の「公開済みに打ち直したとき」 |
 | 5. ソース | 足りない物を `collect_sources.py` で集め、ソースのリリース `sources-<版>` へ、本体を上げ終えてから別の呼び出しで索引を上げる リリースが無ければ集め終えてから下書きのプレリリースで作る | `sources-<版>` の `sources-manifest.json` に載ったファイルが全部、同じ大きさと sha256 でそこにあり、`sources-SHA256SUMS.txt` もあれば飛ばす（索引に無い資産が残っていれば外すだけする） 欠けていれば足りない分だけ上げ直す |
 | 6. 自己診断 | 展開した zip を `build_package.py` と同じ確かめ（`--self-check` ほか）に掛け、アプリを起こして「GL で描けていたか y/N」と尋ねる（`--skip-launch` で起こさない） Defender に誤検出されたら、普通の失敗と分けて組み直しを尋ねる（下の「6 で Defender に誤検出されたら」） | 同じ zip で通した印（`dist\release\release-checked.json`）があれば飛ばす |
 | 7. 目録と署名 | `update_sign.py` の manifest → sign（合言葉を尋ねる）→ verify → 下書きへ上げる | 下書きにあれば落として verify し、今の引数（`--minimum` など）と zip で作り直した目録と全部の項目が同じなら飛ばす 違えば止まり、消して打ち直すか前と同じ引数で打ち直すかを出す（道具は消さない） 手元に上げ損ねた署名済みの目録があれば同じく比べ、同じなら上げるだけ 違えば作り直して署名し直す |
-| 8. 公開 | 版のリリースに配る物（zip・部品の一覧・目録・署名）でない資産があれば尋ねる前に止まる（--dry-run でも [NG] で出す） 版・zip の大きさと sha256・資産の数・ソースのリリースの様子・署名した鍵・前に公開した版からの部品の違いを出し、**y と答えたときだけ**、ソースのリリース（下書きなら）→ 版の順に公開する 公開した後、固定の URL がこの版を指すかを見る | ソースのリリースが公開済みなら、版だけを公開する |
+| 8. 公開 | 版のリリースに配る物（zip・tar.gz・部品の一覧・目録・署名）でない資産があれば尋ねる前に止まる（--dry-run でも [NG] で出す） 版・zip の大きさと sha256・資産の数・ソースのリリースの様子・署名した鍵・前に公開した版からの部品の違いを出し、**y と答えたときだけ**、ソースのリリース（下書きなら）→ 版の順に公開する 公開した後、固定の URL がこの版を指すかを見る | ソースのリリースが公開済みなら、版だけを公開する |
 
 - 6 で起こしたアプリでは、GL で描けたかに加えてプレビューに映ったコマも数える 作った 1080p60 の
   素材を置いて再生し、`tools/count_shown_frames.py screen` でプレビューの枠を撮って、同じ枠の

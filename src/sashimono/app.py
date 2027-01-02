@@ -18,9 +18,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-# この 2 つは Qt を読まない（読まないことを試験で押さえている）
+# ここに並ぶ物は Qt を読まない（読まないことを試験で押さえている）
 from sashimono.asr import activate_runtime
 from sashimono.core.userdirs import migrate_legacy_folders
+from sashimono.linux_bundle import prepare_environment
 from sashimono.runtime import pip_arguments, recover_runtime_swap, run_pip
 
 if TYPE_CHECKING:
@@ -150,6 +151,8 @@ def refuse_script(script: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Linux の配布版だけで効く どの役（画面・CLI・子）でも子を起こしうるので、分ける前に直す
+    prepare_environment()
     # 別のプロセスの子（控えの作成など #440）として起こされたときは、ここで子の役をして終わる
     # 何より先に行う 配布版は子も同じ exe で、下の引数の読み分けや編集画面の起動に進むと、
     # 子のつもりの exe が窓をもう 1 つ出す 開発の環境では Python が子を起こすので何もしない

@@ -92,6 +92,36 @@ LoadLibrary: 指定されたモジュールが見つかりません
 起動はするがうまく動かないときは、`Sashimono` フォルダでコマンドプロンプトを開き `Sashimono.exe --self-check | more` を打つと、
 どの部品が動いていないかが 1 行ずつ出ます
 
+### Linux の試験版
+
+0.2.11 から、同じページの Assets に Linux の **試験版** `SashimonoEdit-<版>-linux-x64.tar.gz` があります
+確かめたのは WSL（Windows の中の Ubuntu）と CI の Ubuntu だけで、**Linux を入れた実機では未確認** です
+
+- 動く環境 64 ビット（x86_64）の Ubuntu 22.04 以降か、glibc 2.35 以降の Linux と、OpenGL 4.1 以上で描ける GPU とドライバ
+
+1. 落とした tar.gz を展開し、中の `Sashimono` フォルダを **フォルダごと** 置きます（例 `~/.local/opt`）
+2. 要る OS の部品を入れます（Ubuntu・Debian の名前 デスクトップ版ならほとんど入っています）
+
+   ```
+   sudo apt install libgl1 libegl1 libgl1-mesa-dri libglib2.0-0 libfontconfig1 \
+     libdbus-1-3 libgssapi-krb5-2 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+     libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+     libxcb-shape0 libxcb-xkb1 libwayland-cursor0 libwayland-egl1 libportaudio2 \
+     ca-certificates fonts-noto-cjk
+   ```
+
+3. `Sashimono` フォルダの中の `Sashimono` を起動します 端末からの CLI は `./Sashimono-cli` です
+
+Windows 版と違う所
+
+- 自動では更新されません 新しい版が出ると知らせるので、配布のページから落として、フォルダごと入れ替えてください
+  設定とスクリプトなどは `~/.config/sashimono`、退避とバックアップは `~/.local/state/sashimono`、後から入れた部品は `~/.local/share/sashimono` にあり、入れ替えても残ります
+- AviUtl2 のプラグイン（`.aux2` など Windows の部品）は使えません
+- Windows の書体が無いので、同じ作品でも字の形と幅が変わることがあります
+- 実機の GPU での描画と書き出し（NVENC など）・音の出口・GNOME や KDE での日本語入力は確かめていません
+
+動かないときは `./Sashimono --self-check` の結果を添えて、[不具合の報告](#質問要望不具合の報告) から知らせてください
+
 ## 画面の言語
 
 0.2.9 から、画面を日本語と英語で切り替えられます
@@ -852,7 +882,7 @@ PR は**フェーズ単位**です AI のレビューは CodeRabbit の指摘を
 
 **ソースコードは MIT License** です（[LICENSE](LICENSE)）
 
-**配る zip は全体として GPL の条件で配ります** zip には Sashimono を動かす部品を一緒に
+**配る zip（Linux の試験版は tar.gz）は全体として GPL の条件で配ります** 中には Sashimono を動かす部品を一緒に
 入れてあり、その中に GPL の部品があるためです
 
 - 書き出しに使う FFmpeg（PyAV の wheel に同梱の物）は、組み込みの表記が
@@ -865,7 +895,7 @@ PR は**フェーズ単位**です AI のレビューは CodeRabbit の指摘を
 同梱している部品ごとの使用許諾とソースの入手先は
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にまとめてあります zip の中では
 `THIRD_PARTY_NOTICES.txt` と `licenses` フォルダ（GNU の使用許諾の全文と、部品ごとの写し）に
-入っています GPL と LGPL の部品（FFmpeg・x264・x265・Qt など）の対応するソースは、版ごとのソースの
+入っています Linux の tar.gz の部品の一覧は [linux/notices.md](linux/notices.md) です GPL と LGPL の部品（FFmpeg・x264・x265・Qt など）の対応するソースは、版ごとのソースの
 Release（[Releases](../../releases) の `sources-<版>` 例えば 0.2.9 なら `sources-0.2.9`）に添付します
 版の Release のノートの「ソース」からも辿れます 0.2.8 までの版は、zip と同じ版の Release（`v<版>`）に添付してあります
 

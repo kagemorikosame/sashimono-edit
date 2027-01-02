@@ -1,4 +1,4 @@
-r"""配る zip に積んだ GPL / LGPL の部品と Rust の部品の、対応するソースを集める（リリースで使う）
+r"""配る物に積んだ GPL / LGPL の部品と Rust の部品の、対応するソースを集める（リリースで使う）
 
     .venv\Scripts\python.exe tools\collect_sources.py --check   （入手先に届くかだけ見る）
     .venv\Scripts\python.exe tools\collect_sources.py           （dist\sources へ落とす）
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fnmatch
 import hashlib
 import io
 import json
@@ -304,6 +305,143 @@ SOURCES += crate_sources(
     CARGO_LOCK.read_text(encoding="utf-8"), NOTICES_SOURCE.read_text(encoding="utf-8")
 )
 
+#: Windows の zip にも積み、そのソースを Linux の分（#688）と分け合う Qt のモジュール
+SHARED_QT_MODULES = ("qtbase", "qtsvg", "qtimageformats", "qttranslations")
+
+#: Linux の試験版（tar.gz #688）にだけ積む GPL・LGPL の部品のソース 同じ ``sources-<版>`` の
+#: リリースへ並べる Windows と同じ版の部品（FFmpeg・x264・x265・LAME・Qt の多く・PySide6・Rust の
+#: crate）は上の :data:`SOURCES` の物で足りる 版と sha256 は pyav-ffmpeg 8.1.2-1 の
+#: ``scripts/pkg.py`` から写した
+#: 組み立て（build_linux.py）が、積んだ Qt のモジュールがここか :data:`SHARED_QT_MODULES` に
+#: あるかを照らす 使用許諾の表（linux/notices.md）との食い違いは試験が見る
+LINUX_SOURCES: tuple[Source, ...] = (
+    Source(
+        "alsa-lib",
+        "1.2.14",
+        "https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.14.tar.bz2",
+        "be9c88a0b3604367dd74167a2b754a35e142f670292ae47a2fdef27a2ee97a32",
+        "LGPL-2.1-or-later",
+        "alsa-lib-1.2.14.tar.bz2",
+    ),
+    Source(
+        "GnuTLS",
+        "3.8.13",
+        "https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.13.tar.xz",
+        "ffed8ec1bf09c2426d4f14aae377de4753b53e537d685e604e99a8b16ca9c97e",
+        "LGPL-2.1-or-later",
+        "gnutls-3.8.13.tar.xz",
+    ),
+    Source(
+        "Nettle",
+        "3.10.2",
+        "https://ftp.gnu.org/gnu/nettle/nettle-3.10.2.tar.gz",
+        "fe9ff51cb1f2abb5e65a6b8c10a92da0ab5ab6eaf26e7fc2b675c45f1fb519b5",
+        "LGPL-3.0-or-later OR GPL-2.0-or-later",
+        "nettle-3.10.2.tar.gz",
+    ),
+    Source(
+        "GMP",
+        "6.3.0",
+        "https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz",
+        "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898",
+        "LGPL-3.0-or-later OR GPL-2.0-or-later",
+        "gmp-6.3.0.tar.xz",
+    ),
+    Source(
+        "libunistring",
+        "1.4.2",
+        "https://ftp.gnu.org/gnu/libunistring/libunistring-1.4.2.tar.gz",
+        "e82664b170064e62331962126b259d452d53b227bb4a93ab20040d846fec01d8",
+        "LGPL-3.0-or-later OR GPL-2.0-or-later",
+        "libunistring-1.4.2.tar.gz",
+    ),
+    Source(
+        # numpy の wheel の libgfortran と libquadmath AlmaLinux 8 の包みの物で、Build ID を
+        # 照らしてこの版と確かめた 本家の tarball に AlmaLinux の差分は無いので、ソースの包みを渡す
+        "GCC（libgfortran・libquadmath）",
+        "8.5.0-28.el8_10.alma.1",
+        "https://repo.almalinux.org/vault/8/BaseOS/Source/Packages/"
+        "gcc-8.5.0-28.el8_10.alma.1.src.rpm",
+        None,
+        "GPL-3.0-or-later WITH GCC-exception-3.1（libquadmath は LGPL-2.1-or-later）",
+        "gcc-8.5.0-28.el8_10.alma.1.src.rpm",
+        recorded_sha256="c94dbbd2cd6d5d01a5a6822ea18f8ce34942c25a80e17b4682d547d5e652dbd0",
+    ),
+    Source(
+        "Qt qtwayland",
+        QT_VERSION,
+        f"{_QT}/qtwayland-everywhere-src-{QT_VERSION}.tar.xz",
+        None,
+        "LGPL-3.0-only",
+        f"qtwayland-everywhere-src-{QT_VERSION}.tar.xz",
+        qt_module="qtwayland",
+    ),
+)
+
+#: Linux の Qt のファイル（``PySide6/Qt`` からの相対の型）が、どのモジュールのソースから作られるか
+#: 上から順に当てる 6.11 の Wayland の土台は qtbase にあり、qtwayland に残るのは飾りの 1 つだけ
+#: （qtbase と qtwayland のソースの並びで確かめた）
+LINUX_QT_FILES: tuple[tuple[str, str | None], ...] = (
+    ("translations/*.qm", "qttranslations"),
+    # ICU は Qt のモジュールではない（使用許諾の写しだけで足りる）
+    ("lib/libicu*.so.*", None),
+    ("lib/libQt6Svg.so.6", "qtsvg"),
+    ("plugins/imageformats/libqsvg.so", "qtsvg"),
+    ("plugins/iconengines/libqsvgicon.so", "qtsvg"),
+    *(
+        (f"plugins/imageformats/libq{name}.so", "qtimageformats")
+        for name in ("icns", "tga", "tiff", "wbmp", "webp")
+    ),
+    *((f"plugins/imageformats/libq{name}.so", "qtbase") for name in ("gif", "ico", "jpeg")),
+    ("plugins/wayland-decoration-client/libadwaita.so", "qtwayland"),
+    ("plugins/wayland-decoration-client/libbradient.so", "qtbase"),
+    ("plugins/wayland-graphics-integration-client/libqt-plugin-wayland-egl.so", "qtbase"),
+    *(
+        (f"plugins/wayland-shell-integration/lib{name}.so", "qtbase")
+        for name in ("xdg-shell", "fullscreen-shell-v1", "wl-shell-plugin")
+    ),
+    *(
+        (f"plugins/{folder}/lib*.so", "qtbase")
+        for folder in (
+            "networkinformation",
+            "platforminputcontexts",
+            "platforms",
+            "platformthemes",
+            "tls",
+            "xcbglintegrations",
+        )
+    ),
+    *(
+        (f"lib/libQt6{name}.so.6", "qtbase")
+        for name in (
+            "Core",
+            "DBus",
+            "Gui",
+            "Network",
+            "OpenGL",
+            "OpenGLWidgets",
+            "WaylandClient",
+            "Widgets",
+            "WlShellIntegration",
+            "XcbQpa",
+        )
+    ),
+)
+
+
+def linux_qt_modules(files: Iterable[str]) -> tuple[set[str], list[str]]:
+    """Linux の配布版の Qt のファイルから、積んだモジュールを数える 2 つ目は分からないファイル"""
+    modules: set[str] = set()
+    unknown: list[str] = []
+    for name in sorted(files):
+        found = next((row for row in LINUX_QT_FILES if fnmatch.fnmatchcase(name, row[0])), None)
+        if found is None:
+            unknown.append(name)
+        elif found[1] is not None:
+            modules.add(found[1])
+    return modules, unknown
+
+
 #: sha256 の一覧と manifest の名前 ソースの物と分かる名前にする 0.2.8 までは zip と同じ
 #: リリースに並べており、`SHA256SUMS` だけだと zip の物と取り違えた 名前を変えると、
 #: 前の版の写しを照らす所（``recorded_sha256`` の出どころ）と言い方がずれるので変えない
@@ -430,8 +568,15 @@ def bundled_qt_modules(pyside: Path) -> tuple[set[str], list[str]]:
 
 
 def sources_for(modules: set[str]) -> list[Source]:
-    """積んだ Qt のモジュールの分だけに絞った、添付するソースの一覧"""
-    return [source for source in SOURCES if source.qt_module is None or source.qt_module in modules]
+    """積んだ Qt のモジュールの分だけに絞った、添付するソースの一覧
+
+    Linux の試験版の分（:data:`LINUX_SOURCES`）も足す 同じ版のリリースに並ぶ tar.gz の物で、
+    欠けたまま公開すると GPL・LGPL の約束を守れない
+    """
+    found = [
+        source for source in SOURCES if source.qt_module is None or source.qt_module in modules
+    ]
+    return [*found, *LINUX_SOURCES]
 
 
 def _request(url: str, *, method: str = "GET", ranged: bool = False) -> urllib.request.Request:

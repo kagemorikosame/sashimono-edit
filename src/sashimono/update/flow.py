@@ -190,7 +190,7 @@ def apply_on_start(
     layout = layout if layout is not None else current_layout()
     store = store if store is not None else UpdateStateStore()
     choices = choices if choices is not None else update_choices
-    if layout is None:
+    if layout is None or not layout.replaceable:
         return False
     busy = busy_with(store.path.parent)
     if busy == "swap":

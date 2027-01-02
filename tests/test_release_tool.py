@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 import zipfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -64,6 +64,10 @@ SOURCES = _sources()
 
 #: 部品の一覧（SBOM）の資産の名前（tools/sbom.py の BOM_NAME）
 BOM = "SashimonoEdit-windows-x64.cdx.json"
+#: Linux の試験版（#688）と、その部品の一覧
+TAR = f"SashimonoEdit-{VERSION}-linux-x64.tar.gz"
+LINUX_BOM = "SashimonoEdit-linux-x64.cdx.json"
+TAR_BYTES = b"linux archive"
 
 
 def _bill(data: bytes) -> bytes:
@@ -173,9 +177,12 @@ class FakeGitHub:
 
     def assets_now(self) -> dict[str, bytes]:
         """下書きの資産 一覧は Release の run が zip と一緒に上げるので、zip に合わせて置く"""
-        if self.bill_follows_zip and ZIP in self.files and BOM not in self.files:
-            return {**self.files, BOM: _bill(self.files[ZIP])}
-        return self.files
+        found = dict(self.files)
+        if self.bill_follows_zip:
+            for archive, bom in ((ZIP, BOM), (TAR, LINUX_BOM)):
+                if archive in found and bom not in found:
+                    found[bom] = _bill(found[archive])
+        return found
 
     def __post_init__(self) -> None:
         if not self.runs:
@@ -485,7 +492,7 @@ def world(tool: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         remote_main=HEAD,
         remote_tag=HEAD,
         ancestors=set(),
-        files={ZIP: _zip_bytes()},
+        files={ZIP: _zip_bytes(), TAR: TAR_BYTES},
         sources_files=dict(SOURCES),
     )
     yield World(root=root, github=github, key=key, public=public)
@@ -523,8 +530,9 @@ class TestTheWholeRun:
         assert world.smoked and world.launched
         assert len(world.secrets) == 1
         assert "TRUSTED_PUBLIC_KEYS の 1 本目" in out
-        # 版のリリースは zip・部品の一覧・目録・署名の 4 つだけ ソースは別のリリース（#571）
-        assert "資産      4 個" in out
+        # 版のリリースは zip と tar.gz・それぞれの部品の一覧・目録・署名の 6 つだけ
+        # ソースは別のリリース（#571）
+        assert "資産      6 個" in out
         assert f"ソース    {SOURCES_TAG}（4 個 下書き この版の前に公開する）" in out
         edits = [args for args in writes if args[:3] == ["gh", "release", "edit"]]
         assert edits == [
@@ -1214,6 +1222,8 @@ class TestOnlyTheZipOnTheReleasePage:
         assert set(tool.distributed_names(VERSION)) == {
             ZIP,
             BOM,
+            TAR,
+            LINUX_BOM,
             "update.json",
             "update.json.sig",
         }
@@ -1966,6 +1976,65 @@ class TestThePythonInTheZip:
         assert world.main(tool, "--dry-run") == 1
         assert "[NG] zip に入った Python" in capsys.readouterr().out
         assert world.github.writes == []
+
+
+class TestLinuxPreview:
+    """Linux の試験版（tar.gz #688）も、下書きの物を照らしてから公開する"""
+
+    def test_a_draft_without_it_is_not_published(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # リリースノートは tar.gz へ直に飛ぶリンクを張る 欠けたまま公開すると 404 になる
+        del world.github.files[TAR]
+        world.answers = ["y", "y"]
+        assert world.main(tool) == 1
+        assert f"下書きに Linux の試験版 {TAR} が無い" in capsys.readouterr().out
+        assert not world.published
+
+    def test_a_bill_for_another_archive_is_not_published(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # 前の組み立ての一覧が残った下書きを公開すると、配った tar.gz と違う一覧を配る
+        world.github.files[LINUX_BOM] = _bill(b"another archive")
+        world.answers = ["y", "y"]
+        assert world.main(tool) == 1
+        assert "SHA-256 が下書きの tar.gz と違う" in capsys.readouterr().out
+        assert not world.published
+
+    def test_an_archive_of_another_version_is_not_published(
+        self, tool: ModuleType, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # 名前だけ新しい版で中身が前の版だと、入れた人は毎回「新しい版があります」と言われる
+        def older(archive: Path) -> bytes:
+            bill = json.loads(_bill(archive.read_bytes()))
+            if archive.name == TAR:
+                bill["metadata"]["component"]["version"] = "1.2.2"
+            return json.dumps(bill).encode()
+
+        world.github.files[LINUX_BOM] = older(_written(world.root / TAR, TAR_BYTES))
+        world.answers = ["y", "y"]
+        assert world.main(tool, bill=older) == 1
+        assert f"{TAR} の中の版が 1.2.2" in capsys.readouterr().out
+        assert not world.published
+
+    def test_its_sources_are_checked_before_the_tag(
+        self, tool: ModuleType, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 見ないと、Linux だけの部品の入手先が消えたのに、組み立てを待った後の 5 で初めて止まる
+        seen: list[str] = []
+
+        def check(sources: Iterable[Any]) -> list[str]:
+            seen.extend(source.name for source in sources)
+            return []
+
+        monkeypatch.setattr(tool.collect_sources, "check_urls", check)
+        assert tool.Release(version=VERSION).reach() == []
+        assert {"alsa-lib", "GnuTLS", "GMP"} <= set(seen)
+
+
+def _written(path: Path, data: bytes) -> Path:
+    path.write_bytes(data)
+    return path
 
 
 class TestBill:

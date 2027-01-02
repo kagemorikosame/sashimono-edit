@@ -55,6 +55,35 @@ If it fails right away with "Failed to load Python DLL", the app cannot start at
 `Sashimono.exe` must sit next to its `_internal` folder, `_internal` must contain `python314.dll` (or it was cut short by extraction or quarantined by antivirus), and the folder should not be inside OneDrive.
 If it starts but something does not work, open PowerShell in the `Sashimono` folder and run `.\Sashimono.exe --self-check | more` to see which component is failing.
 
+### Linux preview
+
+Starting with 0.2.11, the same Assets list includes a **preview** build for Linux, `SashimonoEdit-<version>-linux-x64.tar.gz`.
+It has only been tested on WSL (Ubuntu inside Windows) and on Ubuntu in CI. **It has not been tested on a real Linux machine.**
+
+Requirements: 64-bit (x86_64) Ubuntu 22.04 or later, or another distribution with glibc 2.35 or later, and a GPU and driver with OpenGL 4.1 or later.
+
+1. Extract the tar.gz and put the `Sashimono` folder somewhere you can write to, as a whole folder (for example `~/.local/opt`).
+2. Install the system libraries it needs (Ubuntu / Debian names; a desktop install already has most of them):
+
+   ```
+   sudo apt install libgl1 libegl1 libgl1-mesa-dri libglib2.0-0 libfontconfig1 \
+     libdbus-1-3 libgssapi-krb5-2 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+     libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+     libxcb-shape0 libxcb-xkb1 libwayland-cursor0 libwayland-egl1 libportaudio2 \
+     ca-certificates fonts-noto-cjk
+   ```
+
+3. Run `Sashimono` inside the folder. The command-line tool is `./Sashimono-cli`.
+
+Differences from the Windows version:
+
+- It does not update itself. It tells you when a new version is out; download it and replace the folder. Your settings (`~/.config/sashimono`), backups (`~/.local/state/sashimono`) and installed add-ons (`~/.local/share/sashimono`) are kept.
+- AviUtl2 plug-ins (`.aux2` and other Windows binaries) cannot be used.
+- Windows fonts are not available, so text in the same project may look different or change width.
+- GPU rendering and encoding on real hardware, sound output, and Japanese input on GNOME or KDE have not been tested.
+
+If something does not work, run `./Sashimono --self-check` and include the output in your report.
+
 ## Display language
 
 From 0.2.9, the interface is available in Japanese and English.

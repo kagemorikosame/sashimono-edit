@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -364,7 +365,9 @@ def _qt_translation() -> str:
         raise RuntimeError(f"{QT_TRANSLATION}.qm が見つからない")
     box = QMessageBox()
     box.setStandardButtons(QMessageBox.StandardButton.Cancel)
-    label = box.button(QMessageBox.StandardButton.Cancel).text()
+    # Linux の GNOME では「キャンセル(&C)」のように、キーの印が付いて返る 付いたまま比べると、
+    # 訳せているのに自己診断が落ちる
+    label = re.sub(r"\(&.\)$", "", box.button(QMessageBox.StandardButton.Cancel).text())
     # 英語でないことではなく日本語であることを見る 別の言語の翻訳を積み違えても
     # 「英語ではない」で通ってしまう
     if label != JAPANESE_CANCEL:
@@ -766,6 +769,10 @@ def _vc_runtime() -> str:
     """
     if not getattr(sys, "frozen", False):
         return "開発環境では見ない（配布版で確かめる）"
+    if sys.platform != "win32":
+        # Windows の部品なので、ほかの OS の配布版（Linux の試験版 #688）には無い 数えに行くと
+        # 「数えられない」で必ず落ち、動いている版を壊れていると伝える
+        return "Windows だけの部品なので見ない"
     return vc_runtime_report(loaded_modules(), Path(sys.executable).parent)
 
 

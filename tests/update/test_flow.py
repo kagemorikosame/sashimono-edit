@@ -81,6 +81,22 @@ class TestApplyingOnStart:
         # 印は入れ替え係を起こす前に下ろす 失敗し続ける機械で、起動のたびに試さない
         assert not store.load().apply_on_start
 
+    def test_a_layout_that_cannot_be_replaced_just_starts(
+        self, layout: Layout, store: UpdateStateStore
+    ) -> None:
+        """Linux の試験版（#688）に入れ替え係は無い 起こそうとすると、毎回の起動が失敗から始まる"""
+        _stage(layout, "1.2.0")
+        store.save(UpdateState(ready_version="1.2.0", apply_on_start=True, apply_chosen=True))
+        plans: list[SwapPlan] = []
+
+        def swap(plan: SwapPlan) -> bool:
+            plans.append(plan)
+            return True
+
+        fixed = replace(layout, replaceable=False)
+        assert not apply_on_start(["x"], layout=fixed, store=store, swap=swap, current="1.1.0")
+        assert plans == []
+
     def test_no_window_can_stage_until_the_swapper_runs(
         self, layout: Layout, store: UpdateStateStore
     ) -> None:

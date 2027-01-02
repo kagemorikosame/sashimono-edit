@@ -18,6 +18,7 @@ from OpenGL import GL
 
 from sashimono.core.identifiers import unused_name
 from sashimono.engine.gl_format import SHADER_VERSION_LINE
+from sashimono.engine.gpu.current import follow_qt_context
 
 __all__ = [
     "IDENTITY",
@@ -30,6 +31,9 @@ __all__ = [
     "mapped_fragment",
     "placed_fragment",
 ]
+
+# GL を使う所はどれもここを読むので、最初の描画より前に 1 度だけ直る
+follow_qt_context()
 
 #: 単位行列 変換を使わない描画のための既定値
 IDENTITY: tuple[float, ...] = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
