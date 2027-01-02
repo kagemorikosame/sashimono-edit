@@ -27,6 +27,7 @@ from sashimono.core.model.ids import (
     new_track_id,
 )
 from sashimono.core.model.media import MediaItem
+from sashimono.core.model.note import Note
 from sashimono.core.model.stroke import Stroke
 from sashimono.core.timebase import FrameRate
 
@@ -473,6 +474,8 @@ class Timeline:
     markers: tuple[Marker, ...] = ()
     #: 書き出し範囲 ``None`` なら全体
     work_area: tuple[int, int] | None = None
+    #: 時間に貼るメモ（#690） 映像・音・チャプター・長さのどれにも数えない
+    notes: tuple[Note, ...] = ()
 
     def __post_init__(self) -> None:
         ids = [t.id for t in self.tracks]

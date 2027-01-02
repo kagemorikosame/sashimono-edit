@@ -23,8 +23,8 @@ from sashimono.core.commands import (
 from sashimono.core.io import serialize
 from sashimono.core.io.aliases import Alias
 from sashimono.core.io.serialize import (
+    AVIUTL2_FORMAT_VERSION,
     FORMAT_VERSION,
-    NEWEST_FORMAT_VERSION,
     PRE_UPGRADE_SUFFIX,
     keep_pre_upgrade_copy,
     load_project,
@@ -154,16 +154,16 @@ def test_a_project_with_a_camera_is_written_with_the_next_version() -> None:
     plain = base.with_timeline(replace(base.timeline, tracks=_layers(_text())))
     assert project_to_dict(plain)["version"] == FORMAT_VERSION == 10
     shot = base.with_timeline(replace(base.timeline, tracks=_layers(_camera(), _text())))
-    assert project_to_dict(shot)["version"] == NEWEST_FORMAT_VERSION == 12
+    assert project_to_dict(shot)["version"] == AVIUTL2_FORMAT_VERSION == 12
     scene = new_scene(base, "中")
     nested = AddScene(scene).apply(base)
     track = Track(TrackKind.MIXED, "S1")
     nested = InScene(scene.id, AddTrack(track)).apply(nested)
     nested = InScene(scene.id, AddClip(track.id, _camera())).apply(nested)
-    assert project_to_dict(nested)["version"] == NEWEST_FORMAT_VERSION
+    assert project_to_dict(nested)["version"] == AVIUTL2_FORMAT_VERSION
     assert project_from_dict(project_to_dict(shot)).timeline.tracks[0].clips[0].is_camera
     alias = Alias.of("カメラ", _camera()).to_dict()
-    assert alias["clip_version"] == NEWEST_FORMAT_VERSION
+    assert alias["clip_version"] == AVIUTL2_FORMAT_VERSION
     assert Alias.from_dict(alias).clip.is_camera
 
 
@@ -290,16 +290,16 @@ def test_depth_without_a_camera_is_written_with_the_next_version() -> None:
     # 既定の外の奥行きを使う作品は 12 で書き、前の本体では「更新してください」で止める
     assert _version_of(_text()) == FORMAT_VERSION
     assert _version_of(_transformed()) == FORMAT_VERSION
-    assert _version_of(_transformed(pos_z=300.0)) == NEWEST_FORMAT_VERSION
-    assert _version_of(_transformed(anchor_z=-50.0)) == NEWEST_FORMAT_VERSION
+    assert _version_of(_transformed(pos_z=300.0)) == AVIUTL2_FORMAT_VERSION
+    assert _version_of(_transformed(anchor_z=-50.0)) == AVIUTL2_FORMAT_VERSION
     moving = AnimatedValue(0.0, (Keyframe(0, 0.0), Keyframe(30, 200.0)))
-    assert _version_of(_transformed(pos_z=moving)) == NEWEST_FORMAT_VERSION
+    assert _version_of(_transformed(pos_z=moving)) == AVIUTL2_FORMAT_VERSION
     # 傾ける順は X 軸と Y 軸の両方で傾けるときだけ絵を変える AviUtl2 から読んだ物はどれも
     # aviutl を持つので、傾けない物まで 12 にすると、前の本体で同じ絵になる作品も開けない
     assert _version_of(_transformed(manner="aviutl")) == FORMAT_VERSION
     assert _version_of(_transformed(manner="aviutl", rotation_x=30.0)) == FORMAT_VERSION
     tilted = _transformed(manner="aviutl", rotation_x=30.0, rotation_y=40.0)
-    assert _version_of(tilted) == NEWEST_FORMAT_VERSION
+    assert _version_of(tilted) == AVIUTL2_FORMAT_VERSION
     assert _version_of(_transformed(rotation_x=30.0, rotation_y=40.0)) == FORMAT_VERSION
     # エイリアスのクリップも同じ決まり
     assert Alias.of("奥", _transformed(pos_z=300.0)).to_dict()["clip_version"] == 12
@@ -308,14 +308,14 @@ def test_depth_without_a_camera_is_written_with_the_next_version() -> None:
 def test_a_depth_written_as_true_counts_as_one() -> None:
     # 手で書いた作品の pos_z: true は描く側が Z = 1 と読む 版の判定が真偽を外すと 11 で書き、
     # 11 までの本体で奥行きの無い絵になる（#650 の CodeRabbit） false は 0 なので 11 のまま
-    assert _version_of(_transformed(pos_z=True)) == NEWEST_FORMAT_VERSION
-    assert _version_of(_transformed(anchor_z=True)) == NEWEST_FORMAT_VERSION
+    assert _version_of(_transformed(pos_z=True)) == AVIUTL2_FORMAT_VERSION
+    assert _version_of(_transformed(anchor_z=True)) == AVIUTL2_FORMAT_VERSION
     assert _version_of(_transformed(pos_z=False)) == FORMAT_VERSION
     # 傾きの真偽も同じ 描く側は rotation_x: true を 1 度と読み、Y のキーと同時に傾く
     y_key = AnimatedValue(0.0, (Keyframe(0, 40.0),))
     for x, y in ((True, y_key), (y_key, True)):
         tilted = _transformed(manner="aviutl", rotation_x=x, rotation_y=y)
-        assert _version_of(tilted) == NEWEST_FORMAT_VERSION
+        assert _version_of(tilted) == AVIUTL2_FORMAT_VERSION
 
 
 def test_tilting_one_axis_at_a_time_stays_with_eleven() -> None:
@@ -331,14 +331,14 @@ def test_tilting_one_axis_at_a_time_stays_with_eleven() -> None:
     x_line = AnimatedValue(0.0, (Keyframe(0, 30.0), Keyframe(30, 0.0)))
     y_line = AnimatedValue(0.0, (Keyframe(0, 0.0), Keyframe(30, 40.0)))
     crossing = _transformed(manner="aviutl", rotation_x=x_line, rotation_y=y_line)
-    assert _version_of(crossing) == NEWEST_FORMAT_VERSION
+    assert _version_of(crossing) == AVIUTL2_FORMAT_VERSION
     # 片方が止まった値でも、もう片方が 0 でない時があれば同時に傾く
     steady = _transformed(manner="aviutl", rotation_x=10.0, rotation_y=y_after)
-    assert _version_of(steady) == NEWEST_FORMAT_VERSION
+    assert _version_of(steady) == AVIUTL2_FORMAT_VERSION
     # 区切りの点の上だけで両方 0 でない時も数える
     late = AnimatedValue(0.0, (Keyframe(0, 0.0, hold), Keyframe(30, 30.0, hold)))
     assert _version_of(_transformed(manner="aviutl", rotation_x=late, rotation_y=y_after)) == (
-        NEWEST_FORMAT_VERSION
+        AVIUTL2_FORMAT_VERSION
     )
 
 
@@ -385,7 +385,7 @@ def test_depth_blur_is_counted_in_twelve(tmp_path: Path, monkeypatch: pytest.Mon
     path = tmp_path / "作品.sme"
     save_project(plain, path)
     blurred = base.with_timeline(replace(base.timeline, tracks=_layers(_blurred(40.0), _text())))
-    assert project_version(blurred) == NEWEST_FORMAT_VERSION == 12
+    assert project_version(blurred) == AVIUTL2_FORMAT_VERSION == 12
     copy = keep_pre_upgrade_copy(path, writing=project_version(blurred))
     assert copy == path.with_name(path.name + PRE_UPGRADE_SUFFIX)
     assert copy.read_bytes() == path.read_bytes()
@@ -398,9 +398,9 @@ def test_depth_blur_is_counted_in_twelve(tmp_path: Path, monkeypatch: pytest.Mon
         return project_version(base.with_timeline(replace(base.timeline, tracks=_layers(camera))))
 
     assert version(_blurred(0.0)) == FORMAT_VERSION
-    assert version(_blurred(40.0)) == NEWEST_FORMAT_VERSION
+    assert version(_blurred(40.0)) == AVIUTL2_FORMAT_VERSION
     moving = AnimatedValue(0.0, (Keyframe(0, 0.0), Keyframe(10, 30.0)))
-    assert version(_blurred(moving)) == NEWEST_FORMAT_VERSION
+    assert version(_blurred(moving)) == AVIUTL2_FORMAT_VERSION
     resting = AnimatedValue(5.0, (Keyframe(0, 0.0), Keyframe(10, 0.0)))
     assert version(_blurred(resting)) == FORMAT_VERSION
 

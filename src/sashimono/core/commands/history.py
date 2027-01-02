@@ -10,13 +10,12 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from enum import Enum
 from pathlib import Path
 from typing import Protocol
 
 from sashimono.core.commands.base import Command
 from sashimono.core.i18n import fill_later, tr_later
-from sashimono.core.model import MediaId, Project
+from sashimono.core.model import Author, MediaId, Project
 from sashimono.core.packed import HistoryReader, packed_refusal
 
 __all__ = ["REPLACED_REFUSAL", "Author", "Document", "HistoryEntry", "SeenMedia", "StepWatcher"]
@@ -29,23 +28,6 @@ REPLACED_REFUSAL = tr_later(
 
 #: 保持する履歴の上限 これを超えた分は古い方から捨てる
 DEFAULT_HISTORY_LIMIT = 200
-
-
-class Author(Enum):
-    """履歴の段を誰が変えたか（#333）
-
-    AI の取り消しとやり直しは、人が手で変えた段を戻さない（2026-10-18 利用者の決定）
-    印が無いと、AI が「さっきの指示を取り消して」で人の後からの変更を巻き戻す
-    アプリが自分で当てる変更（字幕起こしの結果など）も人の側に数える AI が頼んだ物でも、
-    AI の段に混ぜると AI の指示を戻したときに一緒に消える
-    """
-
-    PERSON = "person"
-    AI = "ai"
-    #: 外の AI（#560 ``--mcp`` から繋いだ Claude Code・Codex など）の編集 本人が窓で許した物
-    #: アプリの中の AI の段と分ける 同じ印だと、アプリの中の AI の取り消しが、頼んでいない
-    #: 外の AI の編集まで戻す 履歴は作品のファイルに書かないので、保存の形式は変わらない
-    EXTERNAL = "external"
 
 
 class StepWatcher(Protocol):

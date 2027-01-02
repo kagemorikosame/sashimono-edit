@@ -26,7 +26,7 @@ from sashimono.compat.aviutl.mapping import _filter, script_filter_effects
 from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
-from sashimono.core.io.serialize import NEWEST_FORMAT_VERSION, project_from_dict, project_to_dict
+from sashimono.core.io.serialize import AVIUTL2_FORMAT_VERSION, project_from_dict, project_to_dict
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -312,7 +312,7 @@ class TestSavedManner:
 
     def test_the_previous_version_is_told_to_update(self) -> None:
         # 10 までの本体は効き方の欄と粒子化（dissolve）を知らず、黙って欠けた絵を描く
-        assert NEWEST_FORMAT_VERSION > 10
+        assert AVIUTL2_FORMAT_VERSION > 10
 
 
 class TestBlink:

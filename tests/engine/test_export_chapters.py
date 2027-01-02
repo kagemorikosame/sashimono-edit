@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from sashimono.core.commands import Document, insert_media
-from sashimono.core.model import Marker, Project, ProjectSettings
+from sashimono.core.model import Marker, Note, Project, ProjectSettings
 from sashimono.core.timebase import FrameRate
 from sashimono.engine.decode import probe_media
 from sashimono.engine.encode import ExportSettings, export_project
@@ -132,3 +132,27 @@ class TestExport:
             _project_with_markers(sample_av), ExportSettings(path=output, chapters=False)
         )
         assert _read_back(output) == []
+
+
+@pytest.mark.usefixtures("gpu")
+def test_notes_change_nothing_in_the_export(tmp_path: Path, sample_av: SampleMedia) -> None:
+    """壊れると、自分だけの覚え書き（#690）が、渡した動画の絵・音・目次・長さのどれかに出る"""
+    plain = _project_with_markers(sample_av)
+    notes = (Note(3, 0, "ZZ覚え"), Note(10, 20, "ZZ範囲", ai_readable=False), Note(500, 9, "ZZ先"))
+    noted = plain.with_timeline(replace(plain.timeline, notes=notes))
+    written = []
+    for name, project in (("無し", plain), ("有り", noted)):
+        path = tmp_path / f"{name}.mp4"
+        export_project(project, ExportSettings(path=path))
+        with av.open(str(path)) as container:
+            picture = [frame.to_ndarray(format="rgb24") for frame in container.decode(video=0)]
+        with av.open(str(path)) as container:
+            sound = [frame.to_ndarray() for frame in container.decode(audio=0)]
+        written.append((picture, sound, _read_back(path)))
+        assert not any(note.text.encode() in path.read_bytes() for note in notes)
+    (pictures, sounds, chapters), (noted_pictures, noted_sounds, noted_chapters) = written
+    assert len(pictures) == len(noted_pictures) > 0
+    assert len(sounds) == len(noted_sounds) > 0
+    assert all(map(np.array_equal, pictures, noted_pictures))
+    assert all(map(np.array_equal, sounds, noted_sounds))
+    assert chapters == noted_chapters != []

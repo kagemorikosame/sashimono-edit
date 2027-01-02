@@ -14,6 +14,7 @@ import pytest
 from sashimono.core.commands import (
     AddClip,
     AddMarkers,
+    AddNotes,
     AddTrack,
     RemoveClip,
     RemoveClips,
@@ -28,6 +29,7 @@ from sashimono.core.model import (
     LayerMode,
     Marker,
     MediaItem,
+    Note,
     Project,
     ProjectSettings,
     Track,
@@ -304,6 +306,23 @@ class TestWhatFollows:
         after = plain.cut_middle(project)
         assert [(m.frame, m.label) for m in after.timeline.markers] == [(150, "区切り")]
         assert after.timeline.work_area == (50, 150)
+
+    def test_notes_follow_and_shrink_to_what_remains(self, plain: _Plain) -> None:
+        """壊れると、クリップを消して詰めた後、メモ（#690）が別の場面を指すか、消えた中身の
+        「ここを直す」が残る 一部だけ消えた範囲は残った長さに縮める（利用者の決定）"""
+        notes = (
+            Note(50, 100, "前に掛かる"),
+            Note(110, 20, "全部消える"),
+            Note(150, 0, "消える点"),
+            Note(150, 120, "後ろに掛かる"),
+            Note(250, 0, "後ろ"),
+        )
+        after = plain.cut_middle(AddNotes(notes).apply(plain.project))
+        assert [(n.frame, n.duration, n.text) for n in after.timeline.notes] == [
+            (50, 50, "前に掛かる"),
+            (100, 70, "後ろに掛かる"),
+            (150, 0, "後ろ"),
+        ]
 
 
 class TestWhenTheProgrammeGoesOn:

@@ -14,6 +14,7 @@ __all__ = [
     "EffectId",
     "GroupId",
     "MediaId",
+    "NoteId",
     "SceneId",
     "SegmentId",
     "StrokeId",
@@ -22,6 +23,7 @@ __all__ = [
     "new_effect_id",
     "new_group_id",
     "new_media_id",
+    "new_note_id",
     "new_scene_id",
     "new_segment_id",
     "new_stroke_id",
@@ -37,6 +39,8 @@ SegmentId = NewType("SegmentId", str)
 SceneId = NewType("SceneId", str)
 #: テキストの縁取りの層（:class:`~sashimono.core.model.stroke.Stroke`）
 StrokeId = NewType("StrokeId", str)
+#: タイムラインのメモ（:class:`~sashimono.core.model.note.Note`）
+NoteId = NewType("NoteId", str)
 
 
 def _generate() -> str:
@@ -74,3 +78,7 @@ def new_scene_id() -> SceneId:
 
 def new_stroke_id() -> StrokeId:
     return StrokeId(_generate())
+
+
+def new_note_id() -> NoteId:
+    return NoteId(_generate())

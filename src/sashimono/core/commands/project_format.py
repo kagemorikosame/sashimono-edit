@@ -8,14 +8,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
 from sashimono.core.commands.base import Command
 from sashimono.core.commands.edit import MAX_RESOLUTION, MIN_RESOLUTION, SetResolution
 from sashimono.core.i18n import fill_later
-from sashimono.core.model import MediaItem, Project, Timeline
+from sashimono.core.model import MediaItem, Note, Project, Timeline
 from sashimono.core.timebase import FrameRate, Rounding, frame_to_seconds, seconds_to_frame
 
 __all__ = [
@@ -152,7 +152,7 @@ def retime_frame(frame: int, old: FrameRate, new: FrameRate) -> int:
 
 
 def _retimed(timeline: Timeline, old: FrameRate, new: FrameRate) -> Timeline:
-    """目印と書き出し範囲を、同じ時刻（秒）のまま新しいフレームレートで数え直す
+    """目印・メモ・書き出し範囲を、同じ時刻（秒）のまま新しいフレームレートで数え直す
 
     クリップは無い（:class:`SetFrameRate` が確かめている） 目印と範囲だけは空の
     タイムラインにも置けるので、フレームの数のまま持ち越すと、置いた時刻からずれる
@@ -167,7 +167,16 @@ def _retimed(timeline: Timeline, old: FrameRate, new: FrameRate) -> Timeline:
         start, end = convert(work_area[0]), convert(work_area[1])
         # 短い範囲が丸めで 0 フレームに潰れると、範囲そのものを作れない
         work_area = (start, max(end, start + 1))
-    return replace(timeline, rate=new, markers=markers, work_area=work_area)
+    notes = tuple(_retimed_note(note, convert) for note in timeline.notes)
+    return replace(timeline, rate=new, markers=markers, work_area=work_area, notes=notes)
+
+
+def _retimed_note(note: Note, convert: Callable[[int], int]) -> Note:
+    start = convert(note.frame)
+    if note.duration <= 0:
+        return replace(note, frame=start)
+    # 短い範囲が丸めで 0 に潰れると、範囲のメモが黙って点に変わる
+    return replace(note, frame=start, duration=max(1, convert(note.end) - start))
 
 
 @dataclass(frozen=True, slots=True)

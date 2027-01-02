@@ -20,12 +20,12 @@ from sashimono.core.io.aliases import Alias
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
 from sashimono.core.io.serialize import (
+    AVIUTL2_FORMAT_VERSION,
     FORMAT_VERSION,
     NEWER_KINDS,
     NEWER_PARAM_NEEDS,
     NEWER_PARAM_RANGES,
     NEWER_PARAMS,
-    NEWEST_FORMAT_VERSION,
     effect_to_json,
     project_to_dict,
     source_to_json,
@@ -297,8 +297,8 @@ def test_0_2_9_opens_what_does_not_use_the_additions_and_refuses_the_rest() -> N
     aviutl = Effect(kind="glow", params={"manner": "aviutl_glow"})
 
     assert project_to_dict(_project(_clip(plain)))["version"] == FORMAT_VERSION
-    assert FORMAT_VERSION <= reads["project"] < NEWEST_FORMAT_VERSION
-    assert project_to_dict(_project(_clip(aviutl)))["version"] == NEWEST_FORMAT_VERSION
+    assert FORMAT_VERSION <= reads["project"] < AVIUTL2_FORMAT_VERSION
+    assert project_to_dict(_project(_clip(aviutl)))["version"] == AVIUTL2_FORMAT_VERSION
 
     assert Preset(name="標準", effects=(plain,)).to_dict()["version"] <= reads["preset"]
     assert Preset(name="互換", effects=(aviutl,)).to_dict()["version"] == PRESET_VERSION
@@ -316,7 +316,7 @@ def test_only_a_clip_left_out_of_the_groups_needs_the_new_version() -> None:
     off = replace(clip, group_target=False)
     assert "group_target" not in json.dumps(project_to_dict(_project(clip)))
     assert project_to_dict(_project(clip))["version"] == FORMAT_VERSION
-    assert project_to_dict(_project(off))["version"] == NEWEST_FORMAT_VERSION
+    assert project_to_dict(_project(off))["version"] == AVIUTL2_FORMAT_VERSION
     assert Alias.of("外した", off).to_dict()["clip_version"] > _OLD["reads"]["alias_clip"]
     # 効果の中身に同じ名前の欄があっても、クリップの印とは取り違えない
     named = _clip(Effect(kind="glow", params={"group_target": False}))

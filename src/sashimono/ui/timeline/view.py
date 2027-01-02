@@ -114,6 +114,7 @@ from sashimono.ui.timeline.keyframes import (
 )
 from sashimono.ui.timeline.layout import TimelineLayout, TrackBand
 from sashimono.ui.timeline.markers import MarkerEditor
+from sashimono.ui.timeline.notes import NoteEditor, NoteStrip
 from sashimono.ui.timeline.painter import (
     ADD_TRACK_BUTTON_SPACE,
     ADD_TRACK_BUTTON_TEXT,
@@ -312,6 +313,11 @@ class TimelineView(QWidget):
     #: 値の線をドラッグしている途中の値 履歴に残さずプレビューだけ更新する
     #: （設定パネルの :attr:`InspectorPanel.preview_requested` と同じ受け口へ繋ぐ）
     preview_requested = Signal(object)
+    #: メモの一覧を開きたい（#690） 一覧の窓は再生ヘッドも動かすので、窓の側が持つ
+    note_list_requested = Signal()
+    #: 描き終えた 目盛りの上のメモの帯が、拡大・スクロール・再生ヘッドに付いていくのに使う
+    #: 変える所ごとに知らせると、知らせ忘れた所でだけ帯と目盛りの時刻がずれる
+    painted = Signal()
 
     def __init__(
         self, project: Project, analyzer: MediaAnalyzer, parent: QWidget | None = None
@@ -401,6 +407,13 @@ class TimelineView(QWidget):
         #: 再生ヘッドも抱えていて、目印の当たり判定や項目をここへ混ぜると読み分けにくくなる
         #: （書き出し範囲の係と同じ分け方）
         self._markers = MarkerEditor(self._request, self)
+        #: メモ（#690）の置く・直す・消す 帯・目盛りの右クリック・メニュー・一覧のどれもここを通る
+        self._notes = NoteEditor(
+            self._request,
+            lambda: self._project,
+            self,
+            open_list=self.note_list_requested.emit,
+        )
         #: ファイルや素材を引いてきている間の、落ちる所の目安 引いていなければ ``None``
         self._drop_preview: DropPreview | None = None
         #: 動画の映像と音声を分けて置くか（:meth:`set_split_audio`）
@@ -589,9 +602,11 @@ class TimelineView(QWidget):
 
         再生ヘッドが末尾より先にあれば、そこまでを長さに含める 矢印キーで末尾の
         先へ進めたとき、含めないと再生ヘッドが画面の外へ出たまま追えない
+        末尾より先のメモも同じ 後ろのクリップを消した後に残ったメモへ、送っても届かない
         """
         span = self._view_layout.frames_in(self.width())
-        return max(self._project.duration, self._playhead) + span * 0.5
+        noted = max((note.end for note in self._project.timeline.notes), default=0)
+        return max(self._project.duration, self._playhead, noted) + span * 0.5
 
     def _scrollable_height(self) -> int:
         """縦にスクロールできる高さ（画素、目盛りの下から） 縦の範囲はここだけで決める
@@ -919,6 +934,7 @@ class TimelineView(QWidget):
         self._markers.paint_ruler(painter, self._layout, width, timeline)
         draw_playhead(painter, self._layout, self._playhead, self.height())
         self._paint_drop_guide(painter)
+        self.painted.emit()
 
     def _sound_only(self, track: Track, media: dict[MediaId, MediaItem]) -> Callable[[Clip], bool]:
         """レイヤーのクリップが音だけか（細い帯を音声の色で塗るか）
@@ -2053,7 +2069,15 @@ class TimelineView(QWidget):
             menu, self._layout, position, self._project.timeline.work_area
         )
         # トラックを足す・消すは最後に置く 目盛りの上はトラックの欄ではないので出さない
-        if position.y() >= Metrics.RULER_HEIGHT:
+        if position.y() < Metrics.RULER_HEIGHT:
+            # 帯を隠していても、目盛りからメモを置けて一覧で読める
+            if position.x() >= Metrics.TRACK_HEADER_WIDTH:
+                menu.addSeparator()
+                self._notes.add_place_actions(
+                    menu, max(0, round(self._layout.x_to_frame(position.x())))
+                )
+                self._notes.add_list_action(menu)
+        else:
             self._add_menus.add_track_items(menu, band.track if band is not None else None)
         return menu
 
@@ -2524,6 +2548,16 @@ class TimelineView(QWidget):
         if track is not None:
             command = SetTrackState(track_id, **{attribute: not getattr(track, attribute)})
             self._request([command], command.label)
+
+    @property
+    def notes(self) -> NoteEditor:
+        """メモ（#690）の操作"""
+        return self._notes
+
+    def reveal(self, frame: int) -> None:
+        """``frame`` が見える所まで横に送る"""
+        self._layout = self._layout.ensure_visible(frame, self.width())
+        self.update()
 
     def clear_work_area(self) -> bool:
         """書き出し範囲を解除する 編集メニューから 範囲が無ければ知らせて偽を返す"""
@@ -3078,7 +3112,7 @@ class TimelineView(QWidget):
 
 
 class TimelineArea(QWidget):
-    """タイムラインのビューと、その下と右のスクロールバーを並べる
+    """タイムラインのビューと、その上のメモの帯、その下と右のスクロールバーを並べる
 
     横のバーはヘッダの幅だけ右から始める バーが動かすのは時間の軸で、
     ヘッダは動かないので、同じ幅に並べると何を動かすバーなのかが分かりにくい
@@ -3090,12 +3124,15 @@ class TimelineArea(QWidget):
         grid = QGridLayout(self)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(0)
-        grid.addWidget(view, 0, 0, 1, 2)
-        grid.addWidget(view.vertical_scroll_bar, 0, 2)
+        # メモの帯（#690）はビューと同じ幅に並べる 幅が違うと、右の端の時刻がずれる
+        self._note_strip = NoteStrip(view, self)
+        grid.addWidget(self._note_strip, 0, 0, 1, 2)
+        grid.addWidget(view, 1, 0, 1, 2)
+        grid.addWidget(view.vertical_scroll_bar, 1, 2)
         grid.setColumnMinimumWidth(0, Metrics.TRACK_HEADER_WIDTH)
-        grid.addWidget(view.horizontal_scroll_bar, 1, 1)
+        grid.addWidget(view.horizontal_scroll_bar, 2, 1)
         grid.setColumnStretch(1, 1)
-        grid.setRowStretch(0, 1)
+        grid.setRowStretch(1, 1)
         # ビューの子として隠してあったので、並べたら出す 縦は要るときだけ出る
         view.horizontal_scroll_bar.show()
         view.set_project(view.project)
@@ -3103,6 +3140,17 @@ class TimelineArea(QWidget):
     @property
     def view(self) -> TimelineView:
         return self._view
+
+    @property
+    def note_strip(self) -> NoteStrip:
+        return self._note_strip
+
+    def set_note_strip(self, shown: bool) -> bool:
+        """メモの帯を出すか 設定（:attr:`Preferences.note_strip`）から 変わったら真"""
+        if self._note_strip.isHidden() is not shown:
+            return False
+        self._note_strip.setVisible(shown)
+        return True
 
 
 def _action(menu: QMenu, text: str, slot: Callable[[], object]) -> QAction:

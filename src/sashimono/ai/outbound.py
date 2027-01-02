@@ -853,7 +853,9 @@ def _effect_texts(effects: Iterable[Effect]) -> Iterator[str]:
 
 
 def text_secrets(project: Project) -> list[str]:
-    """字幕と文字を伏せる表 字幕起こしの文と、クリップの文字の欄の文（メインとシーン） 長い順
+    """字幕と文字を伏せる表 字幕起こしの文・クリップの文字の欄の文・メモの本文 長い順
+
+    クリップとメモはメインとシーンの両方から拾う
 
     文字の欄は中身・縁取りの層・エフェクト（場面切り替えの後の場面と、層に掛けた物も）のどれでも
     欄の型で拾う（:func:`_typed_texts`）
@@ -863,6 +865,9 @@ def text_secrets(project: Project) -> list[str]:
         for _stream, transcript in media.transcripts:
             found.update(segment.text for segment in transcript.segments)
     for timeline in (project.timeline, *(scene.timeline for scene in project.scenes)):
+        # メモ（#690）の本文も本人の文 「AI に読ませない」メモも表に入れる 診断情報と、ほかの
+        # 文に紛れて出た所の両方で伏せるため
+        found.update(note.text for note in timeline.notes)
         for track in timeline.tracks:
             for clip in track.clips:
                 source = clip.source
