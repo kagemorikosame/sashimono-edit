@@ -267,10 +267,13 @@ class TestAShelfWhereOnlyTheMakingHandleWorks:
             held.create_unshared("仮.copying", "仮.private") as writer,
         ):
             writer.write(b"data")
+            found = held.stat("仮.copying")
         with pytest.raises(PermissionError):
             (shelf / "仮.copying").read_bytes()
-        with pytest.raises(PermissionError):
-            os.utime(shelf / "仮.copying", ns=(0, 0))
+        # 作った時の手を持たないフォルダから、名前で開いて置く ``os.utime`` や名前の削除では見ない
+        # バックアップ用の開き方をするので、CI の管理者の特権があると許しを通り越して成功する
+        with folder_of(shelf, steady=True) as again, pytest.raises(PermissionError):
+            again.place_inherited("仮.copying", "次.sme", (found.device, found.inode))
 
     @pytest.mark.parametrize("by_hand", [True, False])
     def test_a_backup_is_placed(self, shelf: Path, tmp_path: Path, by_hand: bool) -> None:
