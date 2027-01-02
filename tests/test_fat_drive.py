@@ -290,6 +290,53 @@ class TestAShelfWhereOnlyTheMakingHandleWorks:
         # 一時の物を残さない
         assert [item.name for item in shelf.iterdir()] == [placed.name]
 
+    @pytest.mark.parametrize("by_hand", [True, False])
+    def test_a_failed_copy_leaves_nothing_behind(
+        self, shelf: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by_hand: bool
+    ) -> None:
+        # 作った時の手で消さずに名前で消すと断られ、失敗するたびに前の中身の写しが共有に残る
+        def refuse(*_args: object) -> None:
+            raise OSError("時刻を付けられない")
+
+        monkeypatch.setattr(native, "safe_io_set_stat", refuse)
+        target, root = tmp_path / "作品.sme", tmp_path / "置き場"
+        with pytest.raises(OSError, match="時刻を付けられない"):
+            if by_hand:
+                _back_up_by_hand(target, root)
+            else:
+                backup_before_save(target, root)
+        assert list(shelf.iterdir()) == []
+
+    @staticmethod
+    def _access(number: int) -> bytes:
+        """開いた物の許し 受け継ぎを計算済みの印（SE_DACL_AUTO_INHERITED）は、許しを当てるたびに
+        付き、誰が読めるかを変えないので除く 受け継がない印（保護）は残す"""
+        access = native.safe_io_read_access(number)
+        assert access is not None
+        control = int.from_bytes(access[2:4], "little") & ~0x0400
+        return access[:2] + control.to_bytes(2, "little") + access[4:]
+
+    def test_a_taken_name_is_tried_again_with_the_same_handle(self, shelf: Path) -> None:
+        # 先の名前がある時に手を放すと、次の名前で置き直す時に名前で開き直し、共有では置けない
+        # 棚の許しを当てたまま置き直しを待つと、置けていない一時の物を棚を読める人が開ける
+        with folder_of(shelf, steady=True) as held:
+            with held.create_unshared("仮.copying", "仮.private") as writer:
+                writer.write(b"new")
+            (shelf / "先.sme").write_bytes(b"old")
+            found = held.stat("仮.copying")
+            seen = (found.device, found.inode)
+            narrow = self._access(held._made["仮.copying"])
+            with pytest.raises(FileExistsError):
+                held.place_inherited("仮.copying", "先.sme", seen)
+            assert self._access(held._made["仮.copying"]) == narrow
+            # 手を持っている間は、ほかの人が名前を替えられない
+            with pytest.raises(PermissionError):
+                (shelf / "仮.copying").rename(shelf / "別.sme")
+            held.place_inherited("仮.copying", "次.sme", seen)
+            # 置いた後は手を放している 放さないと、置いた控えをほかのアプリが開けない
+            assert (shelf / "次.sme").read_bytes() == b"new"
+        assert (shelf / "先.sme").read_bytes() == b"old"
+
 
 @_WINDOWS_ONLY
 class TestTheMakingHandleOnWindows:
@@ -307,23 +354,23 @@ class TestTheMakingHandleOnWindows:
             _back_up_by_hand(target, root)
         assert list(shelf.iterdir()) == []
 
-    def test_a_taken_name_is_tried_again_with_the_same_handle(self, tmp_path: Path) -> None:
-        # 先の名前がある時に手を放すと、次の名前で置き直す時に名前で開き直し、共有では置けない
-        with folder_of(tmp_path, steady=True) as held:
-            with held.create_unshared("仮.copying", "仮.private") as writer:
-                writer.write(b"new")
-            (tmp_path / "先.sme").write_bytes(b"old")
-            found = held.stat("仮.copying")
-            seen = (found.device, found.inode)
-            with pytest.raises(FileExistsError):
-                held.place_inherited("仮.copying", "先.sme", seen)
-            # 手を持っている間は、ほかの人が名前を替えられない
-            with pytest.raises(PermissionError):
-                (tmp_path / "仮.copying").rename(tmp_path / "別.sme")
-            held.place_inherited("仮.copying", "次.sme", seen)
-            # 置いた後は手を放している 放さないと、置いた控えをほかのアプリが開けない
-            assert (tmp_path / "次.sme").read_bytes() == b"new"
-        assert (tmp_path / "先.sme").read_bytes() == b"old"
+    def test_a_failed_backup_of_a_read_only_project_leaves_nothing_behind(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 置く前の一時の物に読むだけの印を付けると、置けなかった時に消すのを断られて残り続ける
+        target = tmp_path / "作品.sme"
+        save_project(Project.create(), target)
+        root = tmp_path / "置き場"
+        shelf = backup_folder(target, root)
+        shelf.mkdir(parents=True)
+        target.chmod(stat.S_IREAD)
+        monkeypatch.setattr(folder_pin, "STOP_BEFORE_PLACING", True)
+        try:
+            with pytest.raises(OSError, match="interrupted"):
+                backup_before_save(target, root)
+        finally:
+            target.chmod(stat.S_IREAD | stat.S_IWRITE)
+        assert list(shelf.iterdir()) == []
 
     def test_a_read_only_project_keeps_its_mark(self, tmp_path: Path) -> None:
         # 作品から直に取る控えは、読むだけの印も写す 手で付ける形に替えて印を落とすと、戻した作品が

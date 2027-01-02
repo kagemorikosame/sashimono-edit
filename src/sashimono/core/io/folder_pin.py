@@ -31,6 +31,7 @@ import errno
 import logging
 import os
 import re
+import stat
 import sys
 import threading
 import time
@@ -301,9 +302,9 @@ class Folder:
             # 渡した書く手は呼ぶ側が閉じるので、同じ物を指すもう 1 つの手を持つ
             self._made[name] = os.dup(number)
         except BaseException:
-            writer.close()
             with contextlib.suppress(OSError):
-                self.unlink(name)
+                native.safe_io_discard(number)
+            writer.close()
             raise
         return writer
 
@@ -339,6 +340,9 @@ class Folder:
         当ててから移すので、途中で止まっても最後の名前に受け継がない物は残らない Linux と macOS は
         棚に受け継がせる許しが無ければ許しは当てずに置き、置いた後に数字だけを付ける
         ``mode`` は付ける権限の数字（Linux と macOS 棚の決まり :meth:`inherited_mode` を通す）
+        Windows は持ち主の書く分だけを見て、無ければ置いた後に読むだけの印を付ける 置く前に付ける
+        と、置けなかった一時の物を消せずに残す 置けなければ、作った時の手は持ったまま返す（呼ぶ側は
+        次の名前で置き直すか :meth:`unlink` で消す どちらも共有では名前ではできない）
         身元が ``expected`` の物だけを置く 先があれば ``FileExistsError``
         """
         try:
@@ -352,12 +356,18 @@ class Folder:
                 STOP_BEFORE_PLACING,
                 self._made.get(source),
             )
-        except FileExistsError:
-            # 呼ぶ側は次の名前で置き直す 手を放すと、共有では名前で開き直せずに置けなくなる
-            raise
         except BaseException:
-            self._let_go(source)
+            if STOP_BEFORE_PLACING:
+                # 止まったアプリの手は残らない
+                self._let_go(source)
             raise
+        made = self._made.get(source)
+        if made is not None and mode is not None and not mode & stat.S_IWRITE:
+            try:
+                native.safe_io_set_read_only(made)
+            except OSError:
+                # 控えは置けている 印だけのために、作れなかった事にしない
+                _log.warning("控えに読むだけの印を付けられない: %s", self.path / target)
         self._let_go(source)
         return Placed(inherited, applied, private)
 
@@ -402,8 +412,17 @@ class Folder:
 
     def unlink(self, name: str) -> None:
         """``name`` を消す 無ければ ``FileNotFoundError``"""
-        # 作った時の手は消すのを許さない共有で開いているので、先に放す
-        self._let_go(name)
+        made = self._made.get(name)
+        if made is not None:
+            # 自分で作った物は作った時の手で消す 共有では名前で消すのを断られうる 手で消せなければ
+            # 下の名前の道で消す どちらも、消すのを許さない共有で開いている手を放してから
+            try:
+                native.safe_io_discard(made)
+            except OSError:
+                self._let_go(name)
+            else:
+                self._let_go(name)
+                return
         native.safe_io_unlink(self._handle, str(self.path), name)
 
     def find_leftovers(self) -> list[Path]:

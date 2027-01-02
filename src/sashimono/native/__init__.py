@@ -45,6 +45,7 @@ __all__ = [
     "safe_io_current_owners",
     "safe_io_default_access",
     "safe_io_delete_if_unheld",
+    "safe_io_discard",
     "safe_io_folder_identity",
     "safe_io_folder_is",
     "safe_io_folder_real_path",
@@ -333,6 +334,16 @@ def safe_io_set_read_only(descriptor: int) -> None:
     with _loading():
         import sashimono.native._ext as _ext
     _ext.safe_io_set_read_only(descriptor)
+
+
+def safe_io_discard(descriptor: int) -> None:
+    """:func:`safe_io_create` の ``keep`` で作った記述子の物を消す（Windows だけ）
+
+    手をすべて閉じると消える 名前で開けない物も、作った時の手なら消せる（#689）
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_discard(descriptor)
 
 
 def safe_io_set_stat(descriptor: int, mode: int, accessed_ns: int, written_ns: int) -> None:

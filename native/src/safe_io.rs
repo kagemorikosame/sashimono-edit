@@ -323,6 +323,11 @@ mod os {
         Ok(())
     }
 
+    /// 作った時の手を持つのは Windows だけで、ほかの OS は名前で消すので、ここへは来ない
+    pub fn discard(_opened: i64) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
     /// 読める人は権限（[`set_stat`]）で合わせるので、アクセス制御は持たない
     pub fn read_access(_descriptor: i64) -> io::Result<Option<Vec<u8>>> {
         Ok(None)
@@ -3402,23 +3407,90 @@ mod os {
         if (found.0, found.1) != expected {
             return Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED));
         }
-        if let Err(error) = inherit_access(opened, source) {
-            let disposition = FileDisposition { delete: 1 };
-            // SAFETY: 自分で開いたハンドルへ、大きさを合わせた構造体を渡す 消えるのは置いた物だけ
-            unsafe {
-                SetFileInformationByHandle(
-                    opened,
-                    FILE_DISPOSITION_INFO_CLASS,
-                    (&raw const disposition).cast(),
-                    size_of::<FileDisposition>() as u32,
-                )
-            };
-            return Err(error);
-        }
+        let before = match inherit_access(opened, source) {
+            Ok(before) => before,
+            Err(error) => {
+                let _ = discard(opened);
+                return Err(error);
+            }
+        };
         if stop_before_placing {
             return Err(io::Error::from(io::ErrorKind::Interrupted));
         }
-        rename_opened(opened, target)
+        let Err(error) = rename_opened(opened, target) else {
+            return Ok(());
+        };
+        // 置けなかった物（先の名前がある など）は、絞った許しへ戻してから返す 戻さないと、呼ぶ側が
+        // 次の名前で置き直すか片付けるまで、棚を読める人が一時の物を開ける 戻せなければ残さずに消し、
+        // 置き直しへ進ませない
+        if let Some(before) = before
+            && let Err(failed) = before.restore(opened)
+        {
+            let _ = discard(opened);
+            return Err(failed);
+        }
+        Err(error)
+    }
+
+    /// 開いた物に消す印を付ける 開いている手がすべて閉じると消える 名前では開けない物も、作った時の
+    /// 手（[`create`] の `keep`）なら消せる（#689）
+    pub fn discard(opened: isize) -> io::Result<()> {
+        let disposition = FileDisposition { delete: 1 };
+        // SAFETY: 呼んだ側が開いているハンドルへ、大きさを合わせた構造体を渡す 消えるのは開いた物だけ
+        if unsafe {
+            SetFileInformationByHandle(
+                opened,
+                FILE_DISPOSITION_INFO_CLASS,
+                (&raw const disposition).cast(),
+                size_of::<FileDisposition>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// 許しを当て直す前の記述子（GetSecurityInfo が返した物）と、その中の DACL
+    struct Before {
+        descriptor: *mut c_void,
+        dacl: *mut c_void,
+    }
+
+    impl Before {
+        /// 受け継がない形だったなら、元の DACL へ戻す 受け継ぐ形だった物は隠す物が無いので何もしない
+        fn restore(&self, opened: RawHandle) -> io::Result<()> {
+            // SAFETY: descriptor は自己相対の記述子で、頭から 2 バイト目の 2 バイトが印
+            let control = unsafe {
+                std::ptr::read_unaligned((self.descriptor as *const u8).add(2) as *const u16)
+            };
+            if self.dacl.is_null() || control & SE_DACL_PROTECTED == 0 {
+                return Ok(());
+            }
+            // SAFETY: dacl は self が生きている間有効な ACL
+            let status = unsafe {
+                SetSecurityInfo(
+                    opened,
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    self.dacl,
+                    std::ptr::null(),
+                )
+            };
+            if status != 0 {
+                return Err(io::Error::from_raw_os_error(status as i32));
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for Before {
+        fn drop(&mut self) {
+            // SAFETY: GetSecurityInfo が LocalAlloc で返した記述子を 1 度だけ放す
+            unsafe { LocalFree(self.descriptor) };
+        }
     }
 
     /// 開いた物を `target` へ付け替える 先があれば置き換えずに断る（ERROR_ALREADY_EXISTS）
@@ -3466,9 +3538,11 @@ mod os {
     ///
     /// 許しを持てない所（FAT・exFAT）は戻す物が無いので何もしない 読むと「誰でも可」が返り、
     /// 当てようとすると断られるので、エラーの番号では見分けられない（#663）
-    fn inherit_access(opened: RawHandle, source: &Path) -> io::Result<()> {
+    ///
+    /// 戻り値は当て直す前の許し 置けなかった時に戻すのに使う（許しを持てない所は None）
+    fn inherit_access(opened: RawHandle, source: &Path) -> io::Result<Option<Before>> {
         if !keeps_access(opened) {
-            return Ok(());
+            return Ok(None);
         }
         let mut before_dacl: *mut c_void = std::ptr::null_mut();
         let mut before: *mut c_void = std::ptr::null_mut();
@@ -3486,15 +3560,17 @@ mod os {
             )
         };
         if status == ERROR_NOT_SUPPORTED || status == ERROR_INVALID_FUNCTION {
-            return Ok(());
+            return Ok(None);
         }
         if status != 0 {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
-        let result = inherit_from(opened, source, before_dacl);
-        // SAFETY: GetSecurityInfo が LocalAlloc で返した記述子を 1 度だけ放す
-        unsafe { LocalFree(before) };
-        result
+        let before = Before {
+            descriptor: before,
+            dacl: before_dacl,
+        };
+        inherit_from(opened, source, before_dacl)?;
+        Ok(Some(before))
     }
 
     /// 開いた物のあるドライブが、ファイルごとの許しを持てるか 尋ねられなければ持てると見る
@@ -3517,22 +3593,19 @@ mod os {
         !asked || flags & FILE_PERSISTENT_ACLS != 0
     }
 
-    /// 今の利用者が `source` を名前で開いて読めるか 断られた時だけ偽 ほかの失敗（ほかのアプリが
-    /// 開いている など）は許しの話ではないので読めると見る
-    fn readable(source: &Path) -> bool {
-        match open(
+    /// 今の利用者が `source` を名前で開いて読めるか 開けた時だけ真 ほかの失敗も確かめられて
+    /// いないので読めるとは見ない 読めると見ると、誰も戻せない控えを置きうる 断った時は既定の
+    /// 置き場へ控え直すので、控えは失われない
+    pub(super) fn readable(source: &Path) -> bool {
+        open(
             source,
             GENERIC_READ,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT,
-        ) {
-            Ok(opened) => {
-                close(opened);
-                true
-            }
-            Err(error) => error.raw_os_error() != Some(ERROR_ACCESS_DENIED),
-        }
+        )
+        .map(close)
+        .is_ok()
     }
 
     fn inherit_from(opened: RawHandle, source: &Path, before_dacl: *mut c_void) -> io::Result<()> {
@@ -4201,6 +4274,14 @@ fn safe_io_set_read_only(py: Python<'_>, descriptor: i64) -> PyResult<()> {
         .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
 }
 
+/// [`safe_io_create`] の `keep` で作った記述子の物を消す（Windows だけ） 手をすべて閉じると消える
+#[pyfunction]
+fn safe_io_discard(py: Python<'_>, descriptor: i64) -> PyResult<()> {
+    let created = handle_of(py, descriptor)?;
+    py.detach(|| os::discard(created))
+        .map_err(|error| os_error(error, Path::new(&format!("<記述子 {descriptor}>"))))
+}
+
 /// 開いたファイル（記述子）のアクセス制御を読む Windows だけ ほかの OS は None
 /// 前の版で開ける写しを、元の作品の読める人で作るため（[`safe_io_create`] の `access`）
 #[pyfunction]
@@ -4601,6 +4682,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(safe_io_open_read, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_set_stat, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_set_read_only, module)?)?;
+    module.add_function(wrap_pyfunction!(safe_io_discard, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_read_access, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_current_owners, module)?)?;
     module.add_function(wrap_pyfunction!(safe_io_lends_files, module)?)?;
@@ -4674,6 +4756,18 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// 読めるかを確かめられない時は読めると見ない 見ると、受け継がせる許しの無い棚の共有に、誰も
+    /// 戻せない控えを置く（#689） 断られる以外の失敗の見本は、無い名前
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_cannot_be_checked_is_not_readable() {
+        let folder = Scratch::new("readable");
+        let path = folder.0.join("控え");
+        assert!(!os::readable(&path));
+        std::fs::write(&path, b"data").expect("試験の物を書けない");
+        assert!(os::readable(&path));
     }
 
     /// `name` を照らして消す `between` は照らした後に呼ぶ

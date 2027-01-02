@@ -697,7 +697,7 @@ def backup_folder(target: Path, root: Path | None = None) -> Path:
 
 def _copy_into(origin: Path, held: Folder, name: str, copied: CopiedOut | None) -> int | None:
     """``origin`` を、押さえた棚 ``held`` の中に新しく作る ``name`` へ写して時刻を付け、置く時に
-    付ける権限の数字を返す（Windows は ``None``）
+    付ける権限の数字を返す（Windows の使い捨ての写しからは ``None``）
 
     作るのも書くのも棚の手から 名前で作ると、作る前に棚を差し替えられたとき、差し替えた先へ
     書き、置く所（手の中）で見つからずに失敗し、片付けも差し替えた先で行う（#652 の CodeRabbit
@@ -739,11 +739,10 @@ def _copy_into(origin: Path, held: Folder, name: str, copied: CopiedOut | None) 
         # Windows も作った記述子へ付ける 名前で付けると、Windows の権限を保存する共有では、今の
         # 利用者だけに絞った物を作った本人も開き直せず、控えが取れない（#689）
         native.safe_io_set_stat(writer.fileno(), 0o600, *times)
-        # Windows の権限は読むだけの印しか無い 使い捨ての写しから取るとき（``copied``）は付けると
-        # 控えを片付けられなくなるので時刻だけ 作品から直に取るときは今までどおり写す
-        if copied is None and not read.st_mode & stat.S_IWRITE:
-            native.safe_io_set_read_only(writer.fileno())
-    return None
+    # Windows の権限は読むだけの印しか無い 使い捨ての写しから取るとき（``copied``）は付けると
+    # 控えを片付けられなくなるので時刻だけ 作品から直に取るときは今までどおり写す 付けるのは置いた後
+    # （:meth:`Folder.place_inherited`） ここで付けると、置けなかった一時の物を消せずに残す
+    return None if copied is not None else stat.S_IMODE(read.st_mode)
 
 
 def _permission_source(
