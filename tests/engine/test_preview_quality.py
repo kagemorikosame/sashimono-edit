@@ -45,6 +45,12 @@ from sashimono.engine.render import FrameRenderer, RenderQuality
 #: 1/2 でも 1/4 でも割り切れる大きさ 割り切れないと、縮めた等倍の絵と升目がずれる
 SETTINGS = ProjectSettings(width=320, height=176, frame_rate=FrameRate(30))
 
+#: 縁の反射（bevel_light）を見る絵 96x64 の図形の周りに 16 画素ずつ空けた大きさ 見るのは図形の縁
+#: だけで、SETTINGS でも差の平均は小数 2 桁まで同じ 何もない所の画素にも重い式を回すので、SETTINGS
+#: だと macOS の CI で 30 本が 1 本 2 分ずつかかった（#687）
+#: 縁が 4 で割り切れる所に来る大きさにする 割り切れないと、縮めた等倍の絵と段の位置がずれる
+AROUND_THE_SHAPE = ProjectSettings(width=128, height=96, frame_rate=FrameRate(30))
+
 #: 見比べる画質の分母
 DIVISORS = (2, 4)
 
@@ -84,8 +90,10 @@ def checker(tmp_path: Path) -> MediaItem:
     return probe_media(_write_png(tmp_path / "市松.png", image))
 
 
-def _project(clip: Clip, media: MediaItem | None = None) -> Project:
-    project = Project.create(SETTINGS)
+def _project(
+    clip: Clip, media: MediaItem | None = None, settings: ProjectSettings = SETTINGS
+) -> Project:
+    project = Project.create(settings)
     track = Track(kind=TrackKind.VIDEO, name="V1")
     commands = [AddTrack(track), AddClip(track.id, clip)]
     if media is not None:
@@ -394,7 +402,7 @@ class TestFineDetailAtLowerQuality:
         clip = _source(
             "shape", bevel, shape="rect", width=96, height=64, color=(0.2, 0.2, 0.2, 1.0)
         )
-        assert _rim_mismatch(_project(clip), gl_context, divisor) < TOLERANCE / 5
+        assert _bevel_mismatch(clip, gl_context, divisor) < TOLERANCE / 5
 
     @pytest.mark.parametrize("thickness", [3, 5, 6, 10])
     def test_a_bevel_with_a_fraction_of_a_canvas_pixel(
@@ -409,7 +417,7 @@ class TestFineDetailAtLowerQuality:
         clip = _source(
             "shape", bevel, shape="rect", width=96, height=64, color=(0.2, 0.2, 0.2, 1.0)
         )
-        assert _rim_mismatch(_project(clip), gl_context, divisor) < TOLERANCE / 4
+        assert _bevel_mismatch(clip, gl_context, divisor) < TOLERANCE / 4
 
     @pytest.mark.parametrize("thickness", [3, 6, 10])
     def test_a_bevel_on_a_curved_edge(
@@ -424,7 +432,7 @@ class TestFineDetailAtLowerQuality:
         clip = _source(
             "shape", bevel, shape="ellipse", width=96, height=64, color=(0.2, 0.2, 0.2, 1.0)
         )
-        assert _rim_mismatch(_project(clip), gl_context, divisor) < TOLERANCE * 0.7
+        assert _bevel_mismatch(clip, gl_context, divisor) < TOLERANCE * 0.7
 
     @pytest.mark.parametrize(
         ("shape", "thickness", "blur"),
@@ -446,7 +454,7 @@ class TestFineDetailAtLowerQuality:
         bevel = _effect("bevel_light", thickness=thickness, blur=blur, constant=100)
         clip = _source("shape", bevel, shape=shape, width=96, height=64, color=(0.2, 0.2, 0.2, 1.0))
         limit = {2: 1.4, 4: 2.5}[divisor]
-        assert _rim_mismatch(_project(clip), gl_context, divisor) < limit
+        assert _bevel_mismatch(clip, gl_context, divisor) < limit
 
 
 @pytest.mark.parametrize(
@@ -479,7 +487,7 @@ def test_a_bevel_is_no_further_from_the_export_than_before(
     # 見分けられないので並べない
     bevel = _effect("bevel_light", thickness=thickness, blur=blur, profile=profile, constant=100)
     clip = _source("shape", bevel, shape=shape, width=96, height=64, color=(0.2, 0.2, 0.2, 1.0))
-    assert _rim_mismatch(_project(clip), gl_context, divisor) <= before * 1.1
+    assert _bevel_mismatch(clip, gl_context, divisor) <= before * 1.1
 
 
 def _rim_mismatch(project: Project, context: OffscreenGLContext, divisor: int) -> float:
@@ -495,6 +503,10 @@ def _rim_mismatch(project: Project, context: OffscreenGLContext, divisor: int) -
     rim = (np.abs(full - plain).max(axis=-1) > 4) | (np.abs(light - plain).max(axis=-1) > 4)
     assert rim.any()
     return float(np.abs(light - full)[rim].mean())
+
+
+def _bevel_mismatch(clip: Clip, context: OffscreenGLContext, divisor: int) -> float:
+    return _rim_mismatch(_project(clip, settings=AROUND_THE_SHAPE), context, divisor)
 
 
 def _without_effects(project: Project) -> Project:

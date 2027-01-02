@@ -507,7 +507,13 @@ def test_a_keyframed_zoom_reaches_the_edge_without_a_jump(
         keyframes=(Keyframe(0, 100.0 * (480 - 1.2) / 160), Keyframe(24, 300.0)),
     )
     project = _project(_placed(_media_clip(media), scale=zoom), media)
-    seen = [int(_render(project, gl_context, frame)[135, 0, 3]) for frame in range(25)]
+    # 再生と同じく 1 つのレンダラで続けて描く コマごとに作り直すと、macOS の CI の描き手では
+    # シェーダを 25 回組み直し、この 1 本に 5 分かかった（#687）
+    renderer = FrameRenderer(project, context=gl_context)
+    try:
+        seen = [int(renderer.render(frame, transparent=True)[135, 0, 3]) for frame in range(25)]
+    finally:
+        renderer.close()
     steps = np.diff(seen)
     assert seen[-1] >= 253, f"着いた所で暗い: {seen}"
     assert steps.min() >= -2, f"ズームの途中で濃さが戻る: {seen}"

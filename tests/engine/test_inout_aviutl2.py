@@ -45,8 +45,16 @@ def gl() -> Iterator[OffscreenGLContext]:
 
 
 @pytest.fixture
-def draw(gl: OffscreenGLContext) -> Callable[[Effect, int], np.ndarray]:
-    """真ん中の 200x100 の白い四角へ効果を掛け、``frame`` の絵を返す"""
+def draw(gl: OffscreenGLContext) -> Iterator[Callable[[Effect, int], np.ndarray]]:
+    """真ん中の 200x100 の白い四角へ効果を掛け、``frame`` の絵を返す
+
+    1 本の試験の中では同じレンダラを使い回す（プレビューと同じ） コマごとに作り直すと、36 コマを
+    数える試験がシェーダを 36 回組み直し、macOS の CI で 1 本 5 分かかった（#687）
+    """
+    renderer = FrameRenderer(
+        Project.create(ProjectSettings(width=WIDTH, height=HEIGHT, frame_rate=FrameRate(RATE))),
+        context=gl,
+    )
 
     def run(effect: Effect, frame: int) -> np.ndarray:
         source: GeneratedSource = SHAPE.create(
@@ -62,13 +70,13 @@ def draw(gl: OffscreenGLContext) -> Callable[[Effect, int], np.ndarray]:
         project = project.with_timeline(
             project.timeline.__class__(rate=project.rate, tracks=(track,))
         )
-        renderer = FrameRenderer(project, context=gl)
-        try:
-            return renderer.render(frame)
-        finally:
-            renderer.close()
+        renderer.set_project(project)
+        return renderer.render(frame)
 
-    return run
+    try:
+        yield run
+    finally:
+        renderer.close()
 
 
 def _lit(image: np.ndarray) -> np.ndarray:

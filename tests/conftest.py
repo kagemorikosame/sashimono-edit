@@ -43,6 +43,7 @@ from tests.fake_clipboard import FakeClipboard
 from tests.media_fixtures import SampleMedia, ffmpeg_available, make_sample
 from tests.offscreen_windows import hide_windows
 from tests.parts import PART_VARIABLE, in_part, read_part
+from tests.program_pool import install as install_program_pool
 from tests.steady_sin import install as install_steady_sin
 from tests.way_back import EVERYWHERE, block_putting_back
 
@@ -112,6 +113,8 @@ def qt_application() -> Iterator[QApplication]:
     if sys.platform == "darwin":
         # CI の macOS の描き手は sin の値が描く途中で変わる その描き手の時だけ式を替える
         install_steady_sin()
+        # 同じ描き手は、組んだプログラムを初めて描くたびに数秒止まる 捨てた物を使い回す
+        install_program_pool()
     keeper = hide_windows(application)
     yield application
     if keeper is not None:

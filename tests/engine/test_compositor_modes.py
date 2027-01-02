@@ -57,15 +57,22 @@ def _solid(width: int, height: int, value: int) -> np.ndarray:
 def _mix(gl_context: OffscreenGLContext, below: int, above: int, mode: str) -> int:
     with gl_context:
         compositor = Compositor(8, 8)
-        base = Texture.from_array(_solid(8, 8, below))
-        top = Texture.from_array(_solid(8, 8, above))
-        compositor.begin()
-        compositor.draw(base)
-        compositor.draw(top, blend=mode)
-        result = compositor.read()
-        compositor.release()
-        base.release()
-        top.release()
+        try:
+            return _mix_on(compositor, below, above, mode)
+        finally:
+            compositor.release()
+
+
+def _mix_on(compositor: Compositor, below: int, above: int, mode: str) -> int:
+    """今ある合成器で重ねる 何十通りも見る試験が、そのたびにシェーダを組み直さないため（#687）"""
+    base = Texture.from_array(_solid(8, 8, below))
+    top = Texture.from_array(_solid(8, 8, above))
+    compositor.begin()
+    compositor.draw(base)
+    compositor.draw(top, blend=mode)
+    result = compositor.read()
+    base.release()
+    top.release()
     return int(result[4, 4, 0])
 
 
@@ -140,13 +147,20 @@ class TestShaderBlends:
         # 一覧にあるのに描き方が無いと、選んでも通常と同じに見える
         # 比較(明)(暗) はどちらが上かで通常と重なるので、上下を入れ替えた組も見る
         pairs = ((100, 150), (150, 100))
-        normal = [_mix(gl_context, below, above, BlendMode.NORMAL) for below, above in pairs]
-        for mode in BlendMode.ALL:
+        with gl_context:
+            compositor = Compositor(8, 8)
+            try:
+                mixed = {
+                    mode: [_mix_on(compositor, below, above, mode) for below, above in pairs]
+                    for mode in BlendMode.ALL
+                }
+            finally:
+                compositor.release()
+        for mode, values in mixed.items():
             # 輝度は上の明るさを下の色へ移す 灰色どうしでは上の色そのものになり、通常と重なる
             if mode in (BlendMode.NORMAL, BlendMode.LUMINOSITY):
                 continue
-            mixed = [_mix(gl_context, below, above, mode) for below, above in pairs]
-            assert mixed != normal, f"{mode} が通常と同じ"
+            assert values != mixed[BlendMode.NORMAL], f"{mode} が通常と同じ"
 
     def test_extended_modes_mix_in_srgb(self, gl_context: OffscreenGLContext) -> None:
         # YMM4 の合成は sRGB のまま混ぜる 差の絶対値なら符号化した値の差がそのまま出る
