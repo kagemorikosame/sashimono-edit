@@ -528,6 +528,10 @@ WRITE_EXAMPLES: dict[str, Callable[[dict[str, str]], dict[str, Any]]] = {
     "add_markers": lambda _ids: {"markers": [{"frame": 45, "label": ARG_TEXT}]},
     "update_marker": lambda _ids: {"frame": 0, "label": ARG_TEXT},
     "delete_markers": lambda _ids: {"frames": [0]},
+    # タイムラインのメモ（#691） 無い ID は、ID を書いて断る 置いた本文は結果に返さない
+    "add_notes": lambda _ids: {"notes": [{"frame": 45, "text": ARG_TEXT}]},
+    "update_note": lambda _ids: {"note_id": "無い", "text": ARG_TEXT},
+    "delete_notes": lambda _ids: {"note_ids": ["無い"]},
     # 保存と書き出し（#327） 試験の作品は保存してあり（作品のフォルダへ書ける）、結果に
     # 書いた場所が載る 書き出しの止め方は、走っている書き出しを止める試験で見る
     "save_project": lambda _ids: {},
@@ -1717,15 +1721,16 @@ class TestTypedTextIsHidden:
 
 
 class TestTimelineNotesStayInside:
-    """タイムラインのメモ（#690）を読む道具はまだ無い（#691） それまでは、字幕と文字を送る同意が
-    あっても、本文がどの道具の結果にも断りの文にも出ない"""
+    """「AI に読ませない」メモ（#690）の本文は、字幕と文字を送る同意があっても、どの道具の結果にも
+    断りの文にも出ない 読ませるメモの本文が出るのは、メモを読む道具（#691）だけ"""
 
     @pytest.mark.parametrize("readable", [True, False])
     def test_the_text_never_reaches_any_tool(
         self, readable: bool, video_media: MediaItem, transcript: Transcript, tmp_path: Path
     ) -> None:
         """壊れると、AI に読ませないと決めた自分だけの覚え書きが、外の AI へ黙って送られる"""
-        secret = f"{NOTE_MARK}の覚え"
+        # 例の引数で検索に当たる語（今日）も入れておく
+        secret = f"{NOTE_MARK}の覚え 今日"
 
         def prepared() -> FakeHost:
             host = _marked_host(video_media, transcript, "そのまま", tmp_path)
@@ -1739,8 +1744,18 @@ class TestTimelineNotesStayInside:
             return host
 
         leaks: list[str] = []
-        for name, arguments in _every_example(prepared()):
-            bridge = EditorBridge(prepared(), auto_approve=True)
+        calls = [*_every_example(prepared()), ("search_media", {"queries": ["今日", NOTE_MARK]})]
+        for name, arguments in calls:
+            host = prepared()
+            if name in ("update_note", "delete_notes"):
+                # 今あるメモの ID を当てる
+                note_id = str(host.document.project.timeline.notes[0].id)
+                key = "note_id" if name == "update_note" else "note_ids"
+                arguments = {**arguments, key: note_id if key == "note_id" else [note_id]}
+                arguments = {k: v for k, v in arguments.items() if k != "text"} | (
+                    {"frame": 4} if name == "update_note" else {}
+                )
+            bridge = EditorBridge(host, auto_approve=True)
             bridge.set_send_choices(dict.fromkeys(Outbound, SendChoice.ALLOW))
             done, box = call_in_thread(bridge, _operation(name), arguments)
             _answer_sends_and_allow(bridge, done)
@@ -1750,8 +1765,8 @@ class TestTimelineNotesStayInside:
                 default=str,
             )
             if NOTE_MARK in sent:
-                leaks.append(f"{name}: {sent[:200]}")
-        assert not leaks
+                leaks.append(name)
+        assert leaks == (["list_notes", "search_media"] if readable else [])
 
     def test_the_table_of_hidden_texts_has_the_notes(self, host: FakeHost) -> None:
         """壊れると、診断情報や断りの文に紛れたメモの本文を伏せられない シーンの中も同じ"""

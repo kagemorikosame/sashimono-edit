@@ -17,7 +17,7 @@
     "アプリの設定": "App settings",
     "プレビューを描いた画像（指定したコマの絵 映っている人や画面もそのまま）": "Rendered preview images (the chosen frames as they are, including any people or screens shown)",
     "字幕と文字": "Subtitles and text",
-    "字幕起こしの結果の文と、テキストのクリップの文、目印の名前、作品の編集の方針の文、画面の中から読み取った文字（テロップ・看板・資料 手元の OCR で読み、絵は送らない） 取り消しと操作の履歴とクリップの値では、入った文を伏せ字にして送る": "Transcribed subtitle text, text clip contents, marker names, the project's editing guidelines, and text read from the screen (captions, signs, documents; read with local OCR, images are not sent). In the undo history, operation history, and clip values, entered text is sent masked.",
+    "字幕起こしの結果の文と、テキストのクリップの文、目印の名前、作品の編集の方針の文、タイムラインのメモの本文（「AI に読ませない」メモは送らない）、画面の中から読み取った文字（テロップ・看板・資料 手元の OCR で読み、絵は送らない） 取り消しと操作の履歴とクリップの値では、入った文を伏せ字にして送る": "Transcribed subtitle text, text clip contents, marker names, the project's editing guidelines, the text of timeline notes (notes that AI may not read are never sent), and text read from the screen (captions, signs, documents; read with local OCR, images are not sent). In the undo history, operation history, and clip values, entered text is sent masked.",
     "尋ねずに送る": "Send without asking",
     "指示と答え": "Instructions and answers",
     "映像の絵": "Video images",

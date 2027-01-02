@@ -137,6 +137,7 @@ from sashimono.core.commands import (
     SetStyleGuide,
     convert_layers,
     defaults_from_clip,
+    find_note,
     insert_filter,
     insert_generated,
     insert_media,
@@ -6078,12 +6079,30 @@ class MainWindow(QMainWindow):
                 lambda: self._document.project, self._scene_notes.notes, self
             )
             dialog.found_activated.connect(self._go_to_found)
+            dialog.note_activated.connect(self._go_to_note)
             self._media_search = dialog
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
         dialog.field.setFocus()
         return dialog
+
+    def _go_to_note(self, note_id: str, scene_id: str | None) -> None:
+        """探す窓で選んだメモへ行く 別のシーンのメモなら、そのシーンを開いてから動かす"""
+        place = None if scene_id is None else SceneId(scene_id)
+        project = self._document.project
+        # 探した後にシーンごと消えていることもある
+        holder = project if place is None else project.find_scene(place)
+        note = find_note(holder.timeline, NoteId(note_id)) if holder is not None else None
+        if note is None:
+            self.statusBar().showMessage(tr("そのメモはもうありません"), 5000)
+            return
+        self.open_scene(place)
+        self._jump_to_note(note.frame)
+        self.statusBar().showMessage(
+            tr("見つけた所へ移動した（{time}）", time=format_timecode(note.frame, project.rate)),
+            5000,
+        )
 
     def _go_to_found(self, media_id: str, seconds: float, stream: int | None) -> None:
         """探す窓で選んだ所へ行く 開いているタイムラインに置いていれば、そこへ再生位置を動かす

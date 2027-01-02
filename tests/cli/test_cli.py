@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +33,8 @@ from sashimono.cli.host import HEADLESS_REFUSAL
 from sashimono.core.io import atomic, folder_pin, locks, pre_upgrade, serialize
 from sashimono.core.io.locks import hold_new
 from sashimono.core.io.recovery import project_presence_dir
-from sashimono.core.io.serialize import load_project
+from sashimono.core.io.serialize import load_project, save_project
+from sashimono.core.model import Author, Note
 from sashimono.core.timebase import FrameRate
 from sashimono.engine.cache.store import CacheStore
 from sashimono.engine.decode import probe_media
@@ -1301,3 +1303,31 @@ class TestFieldLuaFlag:
         assert field_lua_sources(load_project(with_gap)) == {self.READER}
         (entry,) = field_lua_records()
         assert [body["text"] for body in entry["bodies"]] == [self.READER]
+
+
+class TestNotes:
+    """タイムラインのメモ（#691） 端末から呼んでも、画面の AI と同じ決まり"""
+
+    def test_a_note_is_written_as_the_person(self, cli: Run, made: Path) -> None:
+        # CLI は打った人の操作 AI の印で残ると、本人のメモを AI が頼まれずに直してよい物と読む
+        arguments = json.dumps({"notes": [{"frame": 0, "text": "直す"}]})
+        outcome = cli("run", made, "add_notes", "--args", arguments, "--overwrite")
+        assert outcome.status == "ok", outcome.message
+        (note,) = load_project(made).timeline.notes
+        assert (note.text, note.author) == ("直す", Author.PERSON)
+
+    def test_unreadable_notes_are_not_there(self, cli: Run, made: Path) -> None:
+        # CLI は AI の道具が端末から呼ぶ口でもある ここだけ読めると、読ませない印の意味が無い
+        project = load_project(made)
+        hidden = Note(0, 0, "ZZ自分だけ", ai_readable=False)
+        notes = (hidden, Note(5, 0, "読める"))
+        save_project(project.with_timeline(replace(project.timeline, notes=notes)), made)
+        listed = cli("run", made, "list_notes")
+        assert listed.status == "ok", listed.message
+        assert isinstance(listed.value, dict)
+        assert [row["text"] for row in listed.value["notes"]] == ["読める"]
+        arguments = json.dumps({"note_ids": [str(hidden.id)]})
+        refused = cli("run", made, "delete_notes", "--args", arguments, "--overwrite")
+        assert refused.status != "ok"
+        assert "見つかりません" in refused.message and "ZZ" not in refused.message
+        assert load_project(made).timeline.notes == notes

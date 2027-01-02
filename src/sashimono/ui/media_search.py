@@ -1,11 +1,13 @@
-"""素材の字幕と場面の説明から探す窓（#326 素材の意味検索の人の入口）
+"""素材の字幕と場面の説明とタイムラインのメモから探す窓（#326 素材の意味検索の人の入口）
 
 素材一覧の〔探す…〕で開く AI の道具 ``search_media`` と同じ引き方
 （:func:`~sashimono.core.search.search_media`）で、タイムラインに置いていない素材の字幕と、
-AI が絵を見て覚えた場面の説明まで引く 見つけた行を選ぶと、編集画面がその所へ行く
+AI が絵を見て覚えた場面の説明と、メインとすべてのシーンのメモ（#691）まで引く
+見つけた行を選ぶと、編集画面がその所へ行く
 
 引き方を AI と分けない 分けると、AI に頼めば見つかる場面が人の欄では見つからない
-（またはその逆）になり、同じ「探す」の答えが入口で変わる
+（またはその逆）になり、同じ「探す」の答えが入口で変わる 違うのは「AI に読ませない」メモだけで、
+本人の窓には出す
 """
 
 from __future__ import annotations
@@ -27,7 +29,15 @@ from PySide6.QtWidgets import (
 )
 
 from sashimono.core.model import MediaItem, Project
-from sashimono.core.search import SCENE, Hit, SceneNote, search_media
+from sashimono.core.search import (
+    SCENE,
+    Hit,
+    NoteHit,
+    SceneNote,
+    merged_hits,
+    search_media,
+    search_notes,
+)
 from sashimono.core.timebase import Rounding, format_timecode, seconds_to_frame
 
 __all__ = ["MAX_SHOWN", "MediaSearchDialog"]
@@ -40,6 +50,9 @@ MAX_SHOWN = 500
 _MEDIA = Qt.ItemDataRole.UserRole
 _SECONDS = Qt.ItemDataRole.UserRole + 1
 _STREAM = Qt.ItemDataRole.UserRole + 2
+#: メモの行に持たせる メモの ID と貼ったシーン（メインなら None）
+_NOTE = Qt.ItemDataRole.UserRole + 3
+_SCENE_ID = Qt.ItemDataRole.UserRole + 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +60,7 @@ class _Answer:
     """裏のスレッドで引いた答え 引いた作品も添える（並べる名前と時刻の刻みはその作品で引く）"""
 
     project: Project
-    outcome: list[Hit] | ValueError
+    outcome: list[Hit | NoteHit] | ValueError
 
 
 class _Relay(QObject):
@@ -66,6 +79,9 @@ class MediaSearchDialog(QDialog):
     #: 見つけた所へ行くよう要求された 引数は素材 ID と素材の秒と、字幕の当たりの音声ストリームの
     #: 番号（場面の説明は None） 番号を渡さないと、同じ素材の別の言語の音のクリップへ行く
     found_activated = Signal(str, float, object)
+    #: 見つけたメモへ行くよう要求された 引数はメモの ID と、貼ったシーンの ID（メインなら None）
+    #: 位置は渡さない 探した後にメモが動いていれば、今の位置へ行く
+    note_activated = Signal(str, object)
 
     def __init__(
         self,
@@ -83,7 +99,7 @@ class MediaSearchDialog(QDialog):
         self._field.returnPressed.connect(self.search)
         self._summary = QLabel(
             "ひらがなとカタカナ・全角と半角は同じに見ます 置いていない素材の字幕と、"
-            "AI が覚えた場面の説明も探します",
+            "AI が覚えた場面の説明、タイムラインのメモも探します",
             self,
         )
         self._summary.setWordWrap(True)
@@ -140,9 +156,11 @@ class MediaSearchDialog(QDialog):
         relay = self._relay
 
         def run() -> None:
-            outcome: list[Hit] | ValueError
+            outcome: list[Hit | NoteHit] | ValueError
             try:
-                outcome = search_media(project, words, notes_of=notes_of)
+                outcome = merged_hits(
+                    search_media(project, words, notes_of=notes_of), search_notes(project, words)
+                )
             except ValueError as exc:
                 outcome = exc
             with contextlib.suppress(RuntimeError):
@@ -193,10 +211,23 @@ class MediaSearchDialog(QDialog):
             return
         self._show(answer.project, answer.outcome)
 
-    def _show(self, project: Project, hits: list[Hit]) -> None:
+    def _show(self, project: Project, hits: list[Hit | NoteHit]) -> None:
         names = {media.id: media.name for media in project.media}
+        scenes = {scene.id: scene.name for scene in project.scenes}
         rate = project.rate
         for hit in hits[:MAX_SHOWN]:
+            if isinstance(hit, NoteHit):
+                # メモの時刻はタイムラインの頭から数える 名前の所に、どのタイムラインかを書く
+                place = "メイン" if hit.scene_id is None else scenes.get(hit.scene_id, "")
+                when = format_timecode(hit.note.frame, rate)
+                # 改行のまま並べると 1 行の高さが変わって読みにくい 全文は吹き出しに出す
+                text = " ".join(hit.note.text.split())
+                item = QListWidgetItem(f"{place}  {when}  [メモ]  {text}")
+                item.setData(_NOTE, str(hit.note.id))
+                item.setData(_SCENE_ID, None if hit.scene_id is None else str(hit.scene_id))
+                item.setToolTip(hit.note.text)
+                self._results.addItem(item)
+                continue
             # 時刻は素材の頭から数える（タイムラインの位置ではない 置いていない素材もある）
             moment = Fraction(str(hit.start))
             when = format_timecode(seconds_to_frame(moment, rate, Rounding.FLOOR), rate)
@@ -221,6 +252,10 @@ class MediaSearchDialog(QDialog):
             self._results.setCurrentRow(0)
 
     def _activate(self, item: QListWidgetItem) -> None:
+        note_id = item.data(_NOTE)
+        if note_id is not None:
+            self.note_activated.emit(str(note_id), item.data(_SCENE_ID))
+            return
         stream = item.data(_STREAM)
         self.found_activated.emit(
             str(item.data(_MEDIA)),

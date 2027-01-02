@@ -95,6 +95,7 @@ from sashimono.core.commands.notes import (
     UpdateNote,
     clean_note_text,
     find_note,
+    label_for_ai,
 )
 from sashimono.core.commands.project_format import (
     SetFrameRate,
@@ -248,6 +249,7 @@ __all__ = [
     "insert_generated",
     "insert_media",
     "insert_scene",
+    "label_for_ai",
     "locked_groups",
     "marker_at",
     "match_commands",

@@ -977,12 +977,17 @@ class EditorBridge:
     ) -> None:
         """送ってよいと言われていない絵と文を返す道具を断る 名前と場所は伏せて通す
 
+        道具が自分で文を伏せる物（:attr:`Operation.masked`）も通す
+
         ``waiting`` はこれから尋ねる物 答えを聞く前なので、まだ許していなくても断らない
         """
         refused = [
             kind
             for kind in operation.asked_kinds
-            if kind is not Outbound.FILES and kind not in waiting and not self.may_send(kind)
+            if kind is not Outbound.FILES
+            and kind not in operation.masked
+            and kind not in waiting
+            and not self.may_send(kind)
         ]
         if refused:
             # 名前は入れ子の形でつなぐ 文字でつなぐと、英語の画面で名前だけ日本語に残る

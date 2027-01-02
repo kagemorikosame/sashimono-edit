@@ -241,6 +241,7 @@
     "見つからない素材": "Missing Media",
     "見つからない素材を探し直す…": "Relink Missing Media…",
     "見つけた所へ移動した（{time}）": "Moved to the found spot ({time})",
+    "そのメモはもうありません": "That note no longer exists",
     "見積もるあいだに作品か場面が変わったので、音量を変えなかった もう 1 度選んでください": "The project or scene changed while estimating, so the loudness was not changed. Please choose it again.",
     "設定…": "Settings…",
     "設定を保存できなかった: {error}": "Could not save settings: {error}",

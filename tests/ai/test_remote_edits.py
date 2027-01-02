@@ -23,7 +23,14 @@ import pytest
 from sashimono.ai.bridge import Approval
 from sashimono.ai.host import ToolError
 from sashimono.ai.operations import REGISTRY
-from sashimono.ai.outbound import ASKED, Outbound, SendAnswer, SendChoice, SendRequest
+from sashimono.ai.outbound import (
+    ASKED,
+    TEXT_MARK,
+    Outbound,
+    SendAnswer,
+    SendChoice,
+    SendRequest,
+)
 from sashimono.ai.remote import (
     CHANGED_REFUSAL,
     EDITS,
@@ -44,7 +51,7 @@ from sashimono.ai.remote import (
     undoable_edit,
     visible_text,
 )
-from sashimono.core.commands import RenameProject
+from sashimono.core.commands import AddNotes, RenameProject
 from sashimono.core.commands.history import Author
 from sashimono.core.material_library import (
     CATEGORY_SOUND_EFFECT,
@@ -52,7 +59,7 @@ from sashimono.core.material_library import (
     LibraryFolder,
     MaterialLibrary,
 )
-from sashimono.core.model import Project
+from sashimono.core.model import Note, Project
 from sashimono.external import pipe
 from sashimono.external.mcp import McpServer
 from sashimono.external.relay import PipeBackend
@@ -1480,3 +1487,52 @@ def test_an_outside_ai_follows_the_field_lua_setting(outside: Outside) -> None:
     assert field_lua_sources(outside.host.document.project) == {_FIELD_READER}
     (entry,) = field_lua_records()
     assert entry["label"].startswith("〔外の AI codex-test〕")
+
+
+# --- タイムラインのメモ（#691） ---
+
+
+def test_notes_written_from_outside_are_marked_and_undone_at_once(outside: Outside) -> None:
+    """外の AI の置いたメモが本人かアプリの中の AI の物に見えると、どこから来た気付きか分からない
+    何個置いても、許可の窓は 1 回で取り消しも 1 回
+    """
+    before = _snapshot(outside.host)
+    notes = [{"frame": 0, "text": "外の気付き"}, {"frame": 9, "text": "もう 1 つ"}]
+    result = outside.call("add_notes", {"notes": notes})
+    assert result["isError"] is False, result
+    placed = outside.host.document.project.timeline.notes
+    assert [note.author for note in placed] == [Author.EXTERNAL, Author.EXTERNAL]
+    assert len(outside.screen.approvals) == 1
+    outside.host.document.undo()
+    assert _snapshot(outside.host) == before
+
+
+def test_unreadable_notes_are_not_there_from_outside(outside: Outside) -> None:
+    """アプリの中だけで伏せると、本人が読ませないと決めた覚え書きを、外の AI が読むか消せる"""
+    hidden = Note(0, 0, "ZZ自分だけ", ai_readable=False)
+    readable = Note(5, 0, "ZZ読める")
+    outside.host.document.execute(AddNotes((hidden, readable)), by=Author.PERSON)
+    listed = _text(outside.call("list_notes", {}))
+    assert "ZZ読める" in listed and str(readable.id) in listed
+    assert "ZZ自分だけ" not in listed and str(hidden.id) not in listed
+    assert json.loads(_text(outside.call("get_project", {})))["note_count"] == 1
+    for name, arguments in (
+        ("delete_notes", {"note_ids": [str(hidden.id)]}),
+        ("update_note", {"note_id": str(hidden.id), "text": "上書き"}),
+    ):
+        result = outside.call(name, arguments)
+        assert result["isError"] is True
+        assert "見つかりません" in _text(result) and "ZZ" not in _text(result)
+    assert outside.host.document.project.timeline.notes == (hidden, readable)
+
+
+def test_notes_are_masked_from_outside_without_consent(outside: Outside) -> None:
+    """字幕と文字を断った人のメモが、外の AI の口からだけそのまま出る"""
+    outside.bridge.set_send_choices(
+        {**dict.fromkeys(ASKED, SendChoice.ALLOW), Outbound.TEXT: SendChoice.DENY}
+    )
+    outside.host.document.execute(AddNotes((Note(5, 0, "ZZ読める"),)), by=Author.PERSON)
+    result = outside.call("list_notes", {})
+    assert result["isError"] is False, result
+    (row,) = json.loads(_text(result))["notes"]
+    assert (row["frame"], row["text"]) == (5, TEXT_MARK)

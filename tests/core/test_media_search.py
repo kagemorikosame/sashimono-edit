@@ -17,8 +17,11 @@ import pytest
 from sashimono.core.commands.insert import media_alone
 from sashimono.core.model import (
     MediaItem,
+    Note,
     Project,
     ProjectSettings,
+    Scene,
+    Timeline,
     Track,
     TrackKind,
     Transcript,
@@ -30,9 +33,11 @@ from sashimono.core.search import (
     SceneNote,
     fold,
     hit_places,
+    merged_hits,
     prepared_queries,
     scene_spans,
     search_media,
+    search_notes,
 )
 from sashimono.core.timebase import FrameRate
 from tests.conftest import make_clip
@@ -310,3 +315,50 @@ class TestHitPlaces:
             )
         )
         assert hit_places(project, media, 3.333, None) == []
+
+
+class TestNotes:
+    """タイムラインのメモ（#691）"""
+
+    def _project(self) -> tuple[Project, Scene]:
+        project = _project()
+        scene = Scene("場面", Timeline(project.rate, notes=(Note(4, 0, "テロップ 字幕"),)))
+        notes = (
+            Note(9, 0, "てろっぷ"),
+            Note(1, 0, "関係ない"),
+            Note(2, 0, "字幕", ai_readable=False),
+        )
+        timeline = replace(project.timeline, notes=notes)
+        return replace(project.with_timeline(timeline), scenes=(scene,)), scene
+
+    def test_the_main_and_every_scene_are_searched(self) -> None:
+        # 壊れると、シーンの中に貼ったメモか、表記の違うメモを人も AI も探せない
+        project, scene = self._project()
+        hits = search_notes(project, ["テロップ", "字幕"])
+        # 多くの語が当たった物が先 同じならメインが先
+        assert [(hit.scene_id, hit.note.frame) for hit in hits] == [
+            (scene.id, 4),
+            (None, 9),
+            (None, 2),
+        ]
+
+    def test_refused_notes_are_left_out(self) -> None:
+        # 壊れると、AI に読ませないメモが AI の検索に出る
+        project, _scene = self._project()
+        hits = search_notes(project, ["字幕"], accept=lambda note: note.ai_readable)
+        assert [hit.note.frame for hit in hits] == [4]
+
+    def test_an_empty_word_is_refused(self) -> None:
+        # 壊れると、空白だけの語で全部のメモが返る
+        with pytest.raises(ValueError, match="空"):
+            search_notes(self._project()[0], [" "])
+
+    def test_notes_and_media_are_put_in_one_order(self, video_media: MediaItem) -> None:
+        # 壊れると、多くの語が当たったメモが、1 語だけ当たった字幕の後ろに埋もれる
+        project, _scene = self._project()
+        project = replace(project, media=(_with_lines(video_media, "字幕の行"),))
+        words = ["テロップ", "字幕"]
+        merged = merged_hits(
+            search_media(project, words, notes_of=_no_notes), search_notes(project, words)
+        )
+        assert [type(hit).__name__ for hit in merged] == ["NoteHit", "Hit", "NoteHit", "NoteHit"]

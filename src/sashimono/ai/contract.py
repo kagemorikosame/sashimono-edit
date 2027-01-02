@@ -126,6 +126,11 @@ class Operation:
     #: 今は取り消しと履歴の道具の字幕と文字だけ（操作の名前に文の頭が混ざるだけで、
     #: 道具の役目は文を送ることではない 2026-10-15 利用者の決定）
     hidden: frozenset[Outbound] = field(default=frozenset(), kw_only=True)
+    #: ``sends`` のうち、送る前に尋ね、断られていても道具は動かして、道具が自分で欄を伏せ字にして
+    #: 送る物 メモの一覧（``list_notes`` #691）の本文だけ ``hidden`` にすると尋ねないので、
+    #: まだ答えていない人の AI がメモを読めず、どちらにも書かないと、断った人の所で位置まで
+    #: 読めなくなる ブリッジは伏せない 道具が :func:`~sashimono.ai.outbound.masked_value` を通す
+    masked: frozenset[Outbound] = field(default=frozenset(), kw_only=True)
     #: 結果が操作の名前（履歴と取り消し）か 名前の「動き: 対象」の対象には素材の名前や本文が
     #: 入るが、消した素材の名前は今の作品に無いので、表
     #: （:func:`~sashimono.ai.outbound.file_secrets`）では伏せられない
@@ -189,6 +194,11 @@ class Operation:
             # 伏せ方を持っているのは字幕と文字だけ（名前と場所は道具を問わず伏せる）
             # 絵は伏せられないので、ここに書くと尋ねずに送ることになる
             raise ValueError(f"{self.name}: 伏せて送れるのは sends に書いた字幕と文字だけです")
+        if not self.masked <= self.sends & {Outbound.TEXT} or self.masked & self.hidden:
+            # 名前と場所はブリッジが伏せ、絵は伏せられない 尋ねない物（hidden）とは両立しない
+            raise ValueError(
+                f"{self.name}: 道具が伏せるのは sends に書いた、hidden でない字幕と文字だけです"
+            )
         if not self.irreversible:
             return
         # 取り消せない操作は、何をどこへするかを見せずに確かめても判断できない

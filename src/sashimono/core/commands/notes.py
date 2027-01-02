@@ -27,9 +27,16 @@ __all__ = [
     "UpdateNote",
     "clean_note_text",
     "find_note",
+    "label_for_ai",
     "pulled_notes",
     "pushed_notes",
 ]
+
+#: メモのコマンドの名前 人が画面で変えたときは、この名前のまま取り消しの履歴に載る
+_ADD_LABEL = tr_later("メモを置く")
+_UPDATE_LABEL = tr_later("メモを変更")
+_REMOVE_LABEL = tr_later("メモを削除")
+_PERSON_LABELS = frozenset({_ADD_LABEL, _UPDATE_LABEL, _REMOVE_LABEL})
 
 #: 本文の長さの上限（文字） 覚え書きには十分で、AI の道具が 1 回の返事で返せる大きさ
 NOTE_TEXT_LIMIT = 2000
@@ -38,6 +45,16 @@ NOTE_TEXT_LIMIT = 2000
 def clean_note_text(text: str) -> str:
     """本文の前後の空白を落とし、改行を 1 つの書き方にそろえる 改行そのものは残す"""
     return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def label_for_ai(label: str) -> str:
+    """取り消しの名前を AI へ返す形にする 人がメモを触った段は「人の操作」とだけ書く
+
+    そのまま返すと、AI に読ませないメモしか無い作品で「メモを置く」と出て、読める数が 0 なのに
+    メモがあると分かる 読ませるメモの段も同じ形にするのは、分けると伏せたこと自体が印になるため
+    AI の道具は数を添えた別の名前（「メモを置く: 3 個」）で積むので、AI 自身の段は読める
+    """
+    return tr_later("人の操作") if label in _PERSON_LABELS else label
 
 
 def find_note(timeline: Timeline, note_id: NoteId) -> Note | None:
@@ -87,7 +104,7 @@ class AddNotes(Command):
 
     @property
     def label(self) -> str:
-        return tr_later("メモを置く")
+        return _ADD_LABEL
 
     def apply(self, project: Project) -> Project:
         if not self.notes:
@@ -111,7 +128,7 @@ class UpdateNote(Command):
 
     @property
     def label(self) -> str:
-        return tr_later("メモを変更")
+        return _UPDATE_LABEL
 
     def apply(self, project: Project) -> Project:
         current = find_note(project.timeline, self.note.id)
@@ -137,7 +154,7 @@ class RemoveNotes(Command):
 
     @property
     def label(self) -> str:
-        return tr_later("メモを削除")
+        return _REMOVE_LABEL
 
     def apply(self, project: Project) -> Project:
         if not self.note_ids:

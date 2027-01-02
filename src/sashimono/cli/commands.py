@@ -51,6 +51,7 @@ from sashimono.ai.contract import (
 from sashimono.ai.host import ToolError
 from sashimono.ai.operations import REGISTRY, Pending
 from sashimono.cli.host import HeadlessHost, blank_project
+from sashimono.core.commands import Author
 from sashimono.core.i18n import fill_later
 from sashimono.core.io.atomic import (
     KEPT_GENERATIONS,
@@ -193,7 +194,10 @@ class HeadlessInvoke:
         if refusal is not None:
             raise ToolError(refusal)
         if not operation.irreversible:
-            return finish(operation.start(self._host, arguments))
+            # 道具が物の中に書く作者（メモ #691）も、履歴と同じく打った人にする
+            with self._host.document.labelled("", by=Author.PERSON):
+                outcome = operation.start(self._host, arguments)
+            return finish(outcome)
         # 許しを持つ取り消せない操作 画面と同じく、何をどこへするか（consent）を先に作って
         # 書けない場所ならそこで断らせる 本体には作った中身を渡す（#327 の照らし合わせ）
         describe = operation.consent

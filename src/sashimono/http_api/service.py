@@ -172,7 +172,7 @@ class ApiService:
     """HTTP の要求を契約の呼び出しへ渡す 受け口のスレッドから呼ばれる（UI スレッドではない）
 
     ``invoke`` はブリッジの :meth:`~sashimono.ai.remote.ExternalBridge.invoke` 出す操作は
-    名前付きパイプの外の AI と同じ（:data:`~sashimono.ai.remote.EXPOSED` 読み取りの 12 個と
+    名前付きパイプの外の AI と同じ（:data:`~sashimono.ai.remote.EXPOSED` 読み取りの 13 個と
     取り消せる編集） 受け口ごとに出す物を変えると、どの道から何ができるかを本人が追えない
     """
 
