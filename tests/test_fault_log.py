@@ -272,9 +272,12 @@ def test_a_note_is_kept_only_when_installed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # 壊れると、控えを CPU で作った理由が診断情報に出ないか、試験の失敗が本人の記録に混ざる
+    usual = tmp_path / "いつもの置き場"
+    monkeypatch.setattr(fault_log, "diagnostics_folder", lambda: usual)
     monkeypatch.setattr(fault_log, "_installed", None)
     fault_log.note("掛けていない", source="係")
-    log = FaultLog(tmp_path, catch_faults=False)
+    assert not usual.exists()
+    log = FaultLog(tmp_path / "掛けた置き場", catch_faults=False)
     monkeypatch.setattr(fault_log, "_installed", log)
     fault_log.note("h264_nvenc では控えを作れなかった", source="sashimono-proxy")
     (entry,) = log.recent_errors()

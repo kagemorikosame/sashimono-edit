@@ -43,6 +43,7 @@ from sashimono.engine.cache.store import CacheStore
 from sashimono.engine.decode import VideoDecoder, probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
+from tests.color_bars import skip_without_libx264
 from tests.media_fixtures import (
     SampleMedia,
     decode_all_frames,
@@ -303,6 +304,7 @@ class TestMakingOne:
         self, sample_av: SampleMedia, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # 壊れると、GPU で作れずに CPU で何倍も待った時に、理由がどこにも残らない
+        skip_without_libx264()
         original = proxy_module._transcode
 
         def broken_gpu(source: Path, target: Path, *, codec: str, **options: Any) -> bool:
@@ -326,6 +328,7 @@ class TestMakingOne:
         self, sample_av: SampleMedia, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # 壊れると、例外を出さずに作れなかった GPU から CPU へ移った時だけ理由が残らない
+        skip_without_libx264()
         original = proxy_module._transcode
 
         def quiet_gpu(source: Path, target: Path, *, codec: str, **options: Any) -> bool:

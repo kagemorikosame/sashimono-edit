@@ -1120,16 +1120,17 @@ class ProxyBuilder:
         # 確かめで落ちたか間に合わなかった GPU は候補に入らない その時も理由を残す
         # 見るのは、選んだ物より先に試すはずだった物だけ 後ろの物の不調は選び方に関わらず、
         # 残すと「GPU が使えなかったので」と違う訳を書くことになる
-        usable = proxy_codecs(self._encoder_priority)
+        # 候補を問うのはここの 1 度だけ 後でもう 1 度問うと、時間切れの GPU を確かめ直して
+        # 変換の始まりがさらに遅れることがある
+        codecs = tuple(proxy_codecs(self._encoder_priority))
         wanted = order_by_priority(list(CODEC_PREFERENCE), self._encoder_priority)
-        skipped = trouble_notice(wanted[: wanted.index(usable[0])] if usable else wanted)
+        skipped = trouble_notice(wanted[: wanted.index(codecs[0])] if codecs else wanted)
         if skipped is not None:
             fell_back(skipped)
+        if not codecs:
+            return None
         if self.separate_process:
-            # 試すのは親の側で 1 度だけ（:func:`usable_encoders` が覚える） 子は渡された順に試す
-            codecs = tuple(proxy_codecs(self._encoder_priority))
-            if not codecs:
-                return None
+            # 試すのは親の側だけ 子は渡された順に試す
             working = working_path(target)
             try:
                 made = run_in_process(
@@ -1163,7 +1164,7 @@ class ProxyBuilder:
             target,
             height=self._store.height,
             stream_index=stream_index,
-            encoder_priority=self._encoder_priority,
+            codecs=codecs,
             progress=report,
             should_cancel=cancelled,
             fell_back=fell_back,
