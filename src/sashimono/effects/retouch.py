@@ -197,14 +197,6 @@ void main() {
         frag_color = texture(u_texture, v_uv);
         return;
     }
-    if (u_pixel_scale < 0.999) {
-        // 画質を落としたプレビューの 1 画素は画面の 2 行以上を混ぜた物で、どちらの行を残すかを
-        // もう選べない（混ぜた所が残した行と埋めた行の平均に近い） 行の偶奇で選ぶと、1/2 画質
-        // では全部の画素が同じ偶奇になり、片方の方法は何もせず、もう片方は全部の行を混ぜる
-        // そのまま通し、行を選ぶのは書き出し（等倍）だけにする
-        frag_color = texture(u_texture, v_uv);
-        return;
-    }
     float step_y = 1.0;
     // 行は絵の上から数える
     int row = int(floor(u_row_top - pixel.y));
@@ -268,6 +260,9 @@ def register_retouch_effects() -> None:
             parameters=(SelectSpec("field", tr_later("解除方法"), DEINTERLACE_FIELDS, "odd"),),
             fragment_shader=_DEINTERLACE,
             keeps_content=True,
+            # 縮めた合成の 1 画素は画面の 2 行以上を混ぜた物で、行の偶奇で選ぶと全部の画素が同じ
+            # 偶奇になる シェーダはいつも画面の大きさの絵を受け取る
+            picks_rows=True,
         ),
         # 描くシェーダは持たない エンジンが種類を見て、クリップが最初から持つ配置（反転・変形）を
         # ここで掛け、後ろのエフェクトには画面を絵の範囲として渡す
