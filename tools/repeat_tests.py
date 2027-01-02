@@ -16,8 +16,10 @@ import io
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,24 +34,35 @@ _PASSED = re.compile(r"\b[1-9]\d* passed\b")
 #: 1 回の結果 終了コードと出力
 Result = tuple[int, str]
 
+#: 1 回を待つ秒数 たまに固まる試験も捕まえたい 待ち続けると、残りの回も結果も出ない
+LIMIT = 900
+#: 待ちきれずに止めた回の終了コード（GNU の timeout と同じ） pytest は 0〜5 しか使わない
+TIMED_OUT = 124
 
-def run_once(tests: Sequence[str]) -> Result:
-    completed = subprocess.run(
-        # 控え（.pytest_cache）は並んだ回が書き合うので使わない 遅い順も出すのは、手元に無い
-        # OS で遅い試験を軽くした時に、検証の全部を回さずに前と後を測れるようにするため
-        [
-            *(sys.executable, "-m", "pytest", "-rfEs", "--durations=30"),
-            *("-p", "no:cacheprovider", *tests),
-        ],
-        cwd=ROOT,
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        encoding="utf-8",
-        errors="replace",
-        env={**own_environment(ROOT), "PYTHONIOENCODING": "utf-8"},
-    )
-    return completed.returncode, completed.stdout
+
+def run_once(tests: Sequence[str], limit: float = LIMIT) -> Result:
+    # 控え（.pytest_cache）は並んだ回が書き合うので使わない 遅い順も出すのは、手元に無い
+    # OS で遅い試験を軽くした時に、検証の全部を回さずに前と後を測れるようにするため
+    command = [
+        *(sys.executable, "-m", "pytest", "-rfEs", "--durations=30"),
+        *("-p", "no:cacheprovider", *tests),
+    ]
+    # パイプで受けると、試験が起こしたプロセスが残った時に、pytest を止めても読み終わらない
+    with tempfile.TemporaryFile() as written:
+        try:
+            code = subprocess.run(
+                command,
+                cwd=ROOT,
+                check=False,
+                stdout=written,
+                stderr=subprocess.STDOUT,
+                env={**own_environment(ROOT), "PYTHONIOENCODING": "utf-8"},
+                timeout=limit,
+            ).returncode
+        except subprocess.TimeoutExpired:
+            code = TIMED_OUT
+        written.seek(0)
+        return code, written.read().decode("utf-8", "replace").replace("\r\n", "\n")
 
 
 def repeat(
@@ -72,6 +85,8 @@ def repeat(
                 continue
             broken += 1
             why = f"終了コード {code}" if code else "1 本も走っていない"
+            if code == TIMED_OUT:
+                why = "終わらないので止めた"
             print(f"\n=== {number} 回目に終わった回が落ちた（{why}） ===\n{last}", flush=True)
     if not broken:
         # 何本を走らせ、何を飛ばしたかを 1 回分だけ見せる
@@ -93,9 +108,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--times", type=_positive, default=50, help="回す回数")
     parser.add_argument("--jobs", type=_positive, default=4, help="同時に走らせる数")
+    parser.add_argument("--limit", type=_positive, default=LIMIT, help="1 回を待つ秒数")
     parser.add_argument("tests", nargs="+", help="試験のファイルか名前")
     given = parser.parse_args(argv)
-    return 1 if repeat(given.tests, given.times, given.jobs) else 0
+    run = partial(run_once, limit=given.limit)
+    return 1 if repeat(given.tests, given.times, given.jobs, run) else 0
 
 
 if __name__ == "__main__":

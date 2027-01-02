@@ -11,7 +11,7 @@ macOS の仮の機械のソフトウェアの描き手は、組んだプログ�
 
 from __future__ import annotations
 
-import itertools
+import weakref
 from collections.abc import Callable
 from typing import Any
 
@@ -25,8 +25,8 @@ from tests.platform_skips import APPLE_SOFTWARE_RENDERER
 
 __all__ = ["ProgramPool", "install"]
 
-#: 預かる所の鍵 コンテキストの番号・頂点の本文・断片の本文・版の行
-Key = tuple[int, str, str, str]
+#: 預かる所の鍵 頂点の本文・断片の本文・版の行
+Key = tuple[str, str, str]
 
 #: 行列の uniform を入れる GL の呼び出しと、数の個数
 _MATRICES: dict[int, tuple[Callable[..., None], int]] = {
@@ -54,25 +54,6 @@ _UINTS: dict[int, tuple[Callable[..., None], int]] = {
     int(GL.GL_UNSIGNED_INT_VEC3): (GL.glUniform3uiv, 3),
     int(GL.GL_UNSIGNED_INT_VEC4): (GL.glUniform4uiv, 4),
 }
-
-_PROPERTY = "sashimono_test_context"
-_numbers = itertools.count(1)
-
-
-def _context_number() -> int | None:
-    """今のコンテキストの番号 無ければ ``None``
-
-    番号はコンテキストそのものに書いて持たせる Python の側の ``id`` は、壊れたコンテキストの
-    番号が次の物に付き、もう無いプログラムを渡してしまう
-    """
-    context = QOpenGLContext.currentContext()
-    if context is None:
-        return None
-    number = context.property(_PROPERTY)
-    if number is None:
-        number = next(_numbers)
-        context.setProperty(_PROPERTY, number)
-    return int(number)
 
 
 def _zero(handle: int) -> None:
@@ -102,7 +83,10 @@ class ProgramPool:
     """捨てたプログラムの預かり所"""
 
     def __init__(self) -> None:
-        self._idle: dict[Key, list[dict[str, Any]]] = {}
+        # コンテキストが捨てられたら、そこのプログラムの控えも一緒に消える 残すと、試験が作っては
+        # 捨てるコンテキストの分だけ本文と控えが溜まり続ける
+        self._idle: weakref.WeakKeyDictionary[QOpenGLContext, dict[Key, list[dict[str, Any]]]]
+        self._idle = weakref.WeakKeyDictionary()
         self._build = Program.__init__
         self._delete = Program.release
 
@@ -115,12 +99,13 @@ class ProgramPool:
         version_line: str = SHADER_VERSION_LINE,
     ) -> None:
         """``Program.__init__`` の代わり 預かった物があれば 0 へ戻して渡し、無ければ組む"""
-        number = _context_number()
-        key = (number or 0, vertex_source, fragment_source, version_line)
-        waiting = self._idle.get(key)
-        if number is None or not waiting:
+        context = QOpenGLContext.currentContext()
+        key = (vertex_source, fragment_source, version_line)
+        waiting = self._idle.get(context, {}).get(key) if context is not None else None
+        if not waiting:
             self._build(program, vertex_source, fragment_source, version_line=version_line)
-            program.__dict__["pool_key"] = key
+            if context is not None:
+                program.__dict__["pool_home"] = (weakref.ref(context), key)
             return
         program.__dict__.update(waiting.pop())
         # 前の持ち主が入れた値の控えを残すと、同じ値を入れ直す呼び出しが省かれ、0 のまま描く
@@ -131,13 +116,14 @@ class ProgramPool:
 
     def release(self, program: Program) -> None:
         """``Program.release`` の代わり 消さずに預かる 組んだ所と違うコンテキストなら消す"""
-        key = program.__dict__.get("pool_key")
         if not program.handle:
             return
-        if key is None or key[0] != _context_number():
+        context = QOpenGLContext.currentContext()
+        home, key = program.__dict__.get("pool_home", (None, None))
+        if context is None or home is None or home() is not context:
             self._delete(program)
             return
-        self._idle.setdefault(key, []).append(dict(program.__dict__))
+        self._idle.setdefault(context, {}).setdefault(key, []).append(dict(program.__dict__))
         program.handle = 0
 
 

@@ -88,6 +88,20 @@ def test_a_repeat_does_not_pass_for_the_whole_check(planner: ModuleType) -> None
     assert len(legs) == len(_where(legs)) == 6
 
 
+@pytest.mark.parametrize(("tests", "repeat"), [("  \t", False), (" tests/a.py ", True)])
+def test_blank_tests_mean_the_whole_check(
+    planner: ModuleType, capsys: pytest.CaptureFixture[str], tests: str, repeat: bool
+) -> None:
+    """空白だけの入力を、組は検証・段は繰り返しと読むと、何も確かめないまま赤くなる
+    段も同じ答え（matrix.repeat）で選ぶ
+    """
+    assert planner.main(["--event", "workflow_dispatch", f"--tests={tests}"]) == 0
+    include = json.loads(capsys.readouterr().out)["include"]
+    assert {leg["repeat"] for leg in include} == {repeat}
+    steps = CI.read_text(encoding="utf-8").split("\n  verify:\n", 1)[1]
+    assert not re.search(r"^ *if:.*inputs\.tests", steps, re.M)
+
+
 def test_the_empty_inputs_of_a_push_are_accepted(
     planner: ModuleType, capsys: pytest.CaptureFixture[str]
 ) -> None:

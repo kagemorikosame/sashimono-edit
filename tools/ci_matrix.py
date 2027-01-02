@@ -87,6 +87,9 @@ def legs(
                         "python": version,
                         "part": part,
                         "split": "" if count == 1 else f"{part}/{count}",
+                        # ワークフローの段はこれで選ぶ 入力の字をそれぞれで見ると、空白だけを
+                        # 書いた時に、ここは検証・あちらは繰り返しと読み、何も確かめずに落ちる
+                        "repeat": repeat,
                     }
                 )
     return found

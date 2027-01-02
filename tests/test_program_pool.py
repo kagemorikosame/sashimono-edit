@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import gc
 from collections.abc import Iterator
 
 import numpy as np
@@ -128,3 +129,19 @@ def test_a_program_does_not_cross_contexts(context: OffscreenGLContext) -> None:
             assert _values(made)["u_amount"][0] == 0.0
     finally:
         other.release()
+
+
+def test_a_discarded_context_leaves_nothing_behind(
+    context: OffscreenGLContext, pool: ProgramPool
+) -> None:
+    """捨てたコンテキストの控えが残ると、CI の途中でメモリが増え続ける"""
+    with context:
+        Program(VERTEX, FRAGMENT).release()
+    other = OffscreenGLContext()
+    with other:
+        Program(VERTEX, FRAGMENT).release()
+    assert len(pool._idle) == 2
+    other.release()
+    del other
+    gc.collect()
+    assert len(pool._idle) == 1

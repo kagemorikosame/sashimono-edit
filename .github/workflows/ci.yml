@@ -195,7 +195,7 @@ jobs:
       - name: 頼まれた試験を繰り返す（手動で試験を書いたときだけ）
         # たまにだけ落ちる試験を、手元に無い OS で捕まえる（tools/repeat_tests.py #656）
         # 名前の [ ] をファイルの名前の型として広げないよう、配列に読んでから渡す
-        if: inputs.tests != ''
+        if: matrix.repeat
         shell: bash
         env:
           TESTS: ${{ inputs.tests }}
@@ -211,7 +211,7 @@ jobs:
           fi
 
       - name: 検証
-        if: inputs.tests == ''
+        if: ${{ !matrix.repeat }}
         # 実行機に GPU は無い Linux（llvmpipe）と macOS（Apple Software Renderer）は CPU で描いて
         # OpenGL のテストも走る Windows は求める版の OpenGL が無いので、GL のテストは自分で飛ぶ
         # 件数と落ちたテストの名前は verify.py が実行の要約（GITHUB_STEP_SUMMARY）に
@@ -243,7 +243,7 @@ jobs:
         # 飛ばした測り（ffmpeg や GPU が無い）は止めない 数分かかるので PR と手元の verify.py では
         # 走らせない
         # 組に分ける macOS では 1 組目の側だけで測る（下の SDK も同じ）
-        if: matrix.python == '3.14' && matrix.part == 1 && github.event_name != 'pull_request' && inputs.tests == ''
+        if: matrix.python == '3.14' && matrix.part == 1 && github.event_name != 'pull_request' && !matrix.repeat
         shell: bash
         run: |
           run=(python tools/bench_history.py --history "$RUNNER_TEMP/bench-history" run --repeat 1 --no-compare --fail-on-broken)
@@ -258,7 +258,7 @@ jobs:
       - uses: actions/setup-node@v7
         # TypeScript の SDK（#507 sdk/typescript）は 3.14 の列だけで試す 往復の試験が Python の
         # 受け口を子として起こすので、依存を配る版で入れた列の Python を渡す
-        if: matrix.python == '3.14' && matrix.part == 1 && inputs.tests == ''
+        if: matrix.python == '3.14' && matrix.part == 1 && !matrix.repeat
         with:
           # 下限（package.json の engines 26.15.0 2026-12-09 の脆弱性の修正版）は 26 の最新で満たす
           # check-latest が無いと、ランナーに前から入っている修正前の 26 をそのまま使うことがある
@@ -270,7 +270,7 @@ jobs:
       - name: SDK の型検査と Vitest（3.14 だけ）
         # 型検査（TypeScript strict）・契約試験（openapi.json と型が食い違えば落ちる）・
         # 受け口との往復（tools/http_api_fixture.py）をまとめて走らせる
-        if: matrix.python == '3.14' && matrix.part == 1 && inputs.tests == ''
+        if: matrix.python == '3.14' && matrix.part == 1 && !matrix.repeat
         working-directory: sdk/typescript
         env:
           SASHIMONO_PYTHON: ${{ steps.python.outputs.python-path }}

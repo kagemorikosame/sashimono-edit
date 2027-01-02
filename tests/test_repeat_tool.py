@@ -59,3 +59,14 @@ def test_the_real_pytest_is_run(tool: ModuleType, tmp_path: Path) -> None:
     code, output = tool.run_once([f"--confcutdir={tmp_path}", *files])
     assert code == 1, output
     assert "1 failed, 1 passed" in output, output
+
+
+def test_a_run_that_never_ends_is_stopped_and_counted(
+    tool: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """たまに固まる試験を待ち続けると、残りの回も、どこで固まったかも出ないまま時間が切れる"""
+    stuck = tmp_path / "test_stuck.py"
+    stuck.write_text("import time\ndef test_stuck():\n    time.sleep(600)\n", encoding="utf-8")
+    tests = [f"--confcutdir={tmp_path}", str(stuck)]
+    assert tool.repeat(tests, 1, 1, lambda each: tool.run_once(each, limit=5)) == 1
+    assert "終わらないので止めた" in capsys.readouterr().out
