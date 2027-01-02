@@ -137,6 +137,9 @@ class Layout:
     """今の版のフォルダと、その隣に並べるフォルダ"""
 
     install: Path
+    #: 落として自動で入れ替えられる配り方か Linux の試験版（tar.gz #688）は偽 目録（update.json）が
+    #: 指すのは Windows の zip だけなので、落としても動かない
+    replaceable: bool = True
 
     def _beside(self, suffix: str) -> Path:
         return self.install.with_name(self.install.name + suffix)
@@ -193,7 +196,9 @@ def current_layout() -> Layout | None:
     開発の環境は git で新しくするので、自動では入れ替えない
     """
     folder = app_dir()
-    return Layout(folder) if folder is not None else None
+    if folder is None:
+        return None
+    return Layout(folder, replaceable=sys.platform == "win32")
 
 
 def _remove(path: Path) -> None:
@@ -260,7 +265,12 @@ def stage(
     確かめるのは 3 つ 大きさと SHA-256（目録と照らす 目録は署名で守られている）、
     展開した中の書き付けの版と Python の ABI（目録と照らす） どれかが合わなければ
     何も残さずに止まる（落とした物も消す） 次の確認でまた最初からやり直す
+
+    自動で入れ替えられない配り方なら、落とす前に止める 画面の側（``UpdateController``）も
+    落とさないが、呼ぶ所が増えても Linux の置き場へ Windows の zip を落とさないよう、ここでも守る
     """
+    if not layout.replaceable:
+        raise PackageError("この配り方の版は自動では入れ替えられない")
     for leftover in (layout.download, layout.partial):
         _remove(leftover)
     try:

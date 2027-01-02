@@ -46,6 +46,11 @@ jobs:
           name: package
           path: package
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-linux
+          path: package-linux
+
       - name: リリースの下書きへ上げる
         env:
           GH_TOKEN: ${{ github.token }}
@@ -69,6 +74,19 @@ jobs:
             exit 1
           fi
           echo "SBOM SHA-256: $(sha256sum "$bom" | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
+          # Linux の試験版（#688）も同じ照らし方をする
+          archives=(package-linux/SashimonoEdit-*-linux-x64.tar.gz)
+          if [ "${#archives[@]}" -ne 1 ]; then echo "組み立てた tar.gz が 1 つでない"; exit 1; fi
+          linux="${archives[0]}"
+          linux_bom=package-linux/SashimonoEdit-linux-x64.cdx.json
+          if [ ! -f "$linux_bom" ]; then echo "::error::Linux の部品の一覧（SBOM）が無い"; exit 1; fi
+          linux_digest=$(sha256sum "$linux" | cut -d' ' -f1)
+          linux_listed=$(jq -r '.metadata.component.hashes[] | select(.alg == "SHA-256") | .content' "$linux_bom")
+          if [ "$linux_listed" != "$linux_digest" ]; then
+            echo "::error::部品の一覧の tar.gz の SHA-256 が組み立てた tar.gz と違う"
+            exit 1
+          fi
+          echo "Linux SHA-256: $linux_digest" >> "$GITHUB_STEP_SUMMARY"
           if info=$(gh release view "$TAG" --json isDraft,assets 2>/dev/null); then
             # 公開済みのリリースの zip を差し替えない 組み立て直した zip は SHA-256 が変わり、
             # 署名済みの update.json と食い違って、全員の自動更新が照合で止まる
@@ -114,6 +132,8 @@ jobs:
             version="${TAG#v}"
             name=$(basename "$zip")
             download="https://github.com/$GH_REPO/releases/download/$TAG/$name"
+            linux_name=$(basename "$linux")
+            linux_download="https://github.com/$GH_REPO/releases/download/$TAG/$linux_name"
             install="https://github.com/$GH_REPO/wiki/手順書-ダウンロードして入れる"
             screenshot="https://github.com/$GH_REPO/raw/$TAG/docs/screenshot.png"
             sources="https://github.com/$GH_REPO/releases/tag/sources-$version"
@@ -137,6 +157,10 @@ jobs:
           **[$name をダウンロード]($download)**（Windows 64 ビット）
 
           落とした zip を展開し、中の Sashimono.exe を起動します 入れ方は Wiki の [ダウンロードして入れる]($install) に画像つきで載っています
+          Linux で使う人へ **[$linux_name]($linux_download)**（64 ビットの Ubuntu 22.04 以降か、glibc 2.35 以降の Linux **試験版**）
+          WSL と CI の Ubuntu で確かめた物で、Linux を入れた実機では未確認です 展開した中の README.txt に、要る OS の部品と起動のしかたがあります
+          自動では更新されません（新しい版が出ると知らせます）
+
           下の Assets にある .cdx.json・update.json・update.json.sig は自動更新と確かめに使う物で、入れるのには要りません
 
           ![Sashimono Edit の編集画面]($screenshot)
@@ -148,7 +172,7 @@ jobs:
 
           -
 
-          ## 更新のしかた
+          ## 更新のしかた（Windows）
 
           - **自動更新**（〔ヘルプ〕→〔更新を確かめる…〕 起動したときにも確かめます） 設定・スクリプト・テンプレート・入れた字幕起こしや AI 連携はそのまま残ります `Sashimono.exe` の隣の `scripts` に置いた物も、新しい版へ写します
           - **手で入れ替えるとき**（zip を落として展開し直す） `Sashimono.exe` の隣の `scripts` に自分で置いた物は、フォルダごと入れ替えると消えます 入れ替える前に、〔互換〕→〔スクリプトフォルダを開く〕で開く `%APPDATA%\Sashimono\scripts` へ移してください（〔互換〕→〔exe の隣のスクリプトを移す…〕がある版なら、それで移せます） zip を元のフォルダへ上書きで展開するだけなら消えません `%APPDATA%\Sashimono` と `%LOCALAPPDATA%\Sashimono` にある物（設定・テンプレート・エイリアス・退避・入れた実行環境）は、どちらの入れ替えでも消えません
@@ -157,10 +181,10 @@ jobs:
 
           ## ソース
 
-          この版の zip に積んだ GPL・LGPL の部品のソースは [sources-$version]($sources) にまとめてあります（使うのには要りません）
+          この版の zip と tar.gz に積んだ GPL・LGPL の部品のソースは [sources-$version]($sources) にまとめてあります（使うのには要りません）
           EOF
             } > "$notes"
             gh release create "$TAG" --draft --verify-tag --title "Sashimono Edit $TAG" \
               --notes-file "$notes" "${pre[@]}"
           fi
-          gh release upload "$TAG" "$zip" "$bom" --clobber
+          gh release upload "$TAG" "$zip" "$bom" "$linux" "$linux_bom" --clobber

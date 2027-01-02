@@ -52,6 +52,7 @@
     "戻せる前の版が残っていません": "No previous version is available to roll back to",
     "手で入れ替える前に〔互換〕→〔exe の隣のスクリプトを移す…〕で移してください": "Before replacing it manually, move them with [Compatibility] → [Move Scripts Next to exe…].",
     "新しい版": "New Version",
+    "新しい版 {version} があります Linux の試験版は自動では入れ替わらないので、配布のページから tar.gz を落として入れ替えてください": "New version {version} is available. The Linux preview does not update itself, so please download the tar.gz from the download page and replace it.",
     "新しい版 {version} があります この場所に置いた Sashimono は 自動では入れ替えられないので、配布のページから入れてください": "New version {version} is available. Sashimono in this location cannot be replaced automatically, so please install it from the download page.",
     "新しい版 {version} があります この版からは自動では入れられないので、配布のページから入れ直してください": "New version {version} is available. It cannot be installed automatically from this version, so please reinstall from the download page.",
     "新しい版 {version} があります（開発の環境では入れ替えません）": "New version {version} is available (not replaced in a development environment)",

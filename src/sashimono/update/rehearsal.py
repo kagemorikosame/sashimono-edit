@@ -101,7 +101,7 @@ def rehearse(folder: Path, *, swap: bool = sys.platform == "win32") -> str:
     authorities = context.cert_store_stats().get("x509_ca", 0)
     if authorities == 0:
         # 証明書を 1 枚も読めないと、本物の GitHub へ HTTPS で繋げない
-        raise RuntimeError("HTTPS の証明書を読めない（Windows の証明書の置き場が見えない）")
+        raise RuntimeError("HTTPS の証明書を読めない（OS の証明書の置き場が見えない）")
 
     key = Ed25519PrivateKey.generate()
     transport, manifest = build_release(key)

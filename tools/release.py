@@ -14,6 +14,8 @@ r"""リリースを 1 コマンドで終える（タグ → 下書きの確か�
    zip に入った Python が下限（``build_package.MINIMUM_PYTHON``）より古ければ止める
    部品の一覧（SBOM ``sbom.BOM_NAME``）を zip から作り直し、下書きの物と同じかを照らす
    違えば止める（誤った一覧を公開しない） 下書きに無ければ手元で作って上げる
+   Linux の試験版（tar.gz #688）も落とし、digest・中の版・部品の一覧を同じように照らす
+   走らせて確かめるのは Actions のまっさらな Ubuntu（package.yml） この機械では起こせない
    公開済みなら差し替えず、目録が下書きのときと同じことを確かめて、公開した後の残りだけ続ける
 5. ソース 版のリリースとは別の ``sources-<版>`` のリリース（下書きのプレリリース）に、索引
    （``sources-manifest.json``）に載った物が全部あるか照らし、足りなければ ``collect_sources.py``
@@ -68,6 +70,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_package  # noqa: E402
 import collect_sources  # noqa: E402
+import linux_parts  # noqa: E402
 import sbom  # noqa: E402
 import update_sign  # noqa: E402
 from update_keys import KEY_FILES  # noqa: E402
@@ -383,12 +386,19 @@ def previous_manifest_urls(beta: bool) -> tuple[str, ...]:
 
 
 def distributed_names(version: str) -> tuple[str, ...]:
-    """版のリリースに置いてよい資産 配る zip と、自動更新と確かめに要る物だけ（#571）
+    """版のリリースに置いてよい資産 配る zip と tar.gz、自動更新と確かめに要る物だけ（#571）
 
     ほかの物（ソースの tarball など）を並べると、初めて来た人がどれを落とせばよいか迷う
     ソースは :func:`collect_sources.release_tag` の別のリリースに置く
     """
-    return (zip_name(version), sbom.BOM_NAME, MANIFEST_NAME, SIGNATURE_NAME)
+    return (
+        zip_name(version),
+        sbom.BOM_NAME,
+        linux_parts.archive_name(version),
+        linux_parts.BOM_NAME,
+        MANIFEST_NAME,
+        SIGNATURE_NAME,
+    )
 
 
 def expected_source_files(extracted: Path) -> list[str] | None:
@@ -450,7 +460,9 @@ class Release:
     #: 残すので、積んだ分は 5 で落とせば足りる
     reach: Callable[[], list[str]] = field(
         default=lambda: collect_sources.check_urls(
-            source for source in collect_sources.SOURCES if source.qt_module is None
+            source
+            for source in (*collect_sources.SOURCES, *collect_sources.LINUX_SOURCES)
+            if source.qt_module is None
         )
     )
     #: Defender の検出の記録を読む（読むだけ） 試験では差し替える
@@ -516,6 +528,11 @@ class Release:
     @property
     def archive(self) -> Path:
         return self.folder / zip_name(self.version)
+
+    @property
+    def linux_archive(self) -> Path:
+        """Linux の試験版（tar.gz #688）"""
+        return self.folder / linux_parts.archive_name(self.version)
 
     @property
     def extracted(self) -> Path:
@@ -826,37 +843,66 @@ class Release:
                 f"下書きに {zip_name(self.version)} が無い（Release の run のログを見る）"
             )
         self.done(f"{self.tag} は下書き 資産 {len(self.assets())} 個")
-        if self.matches(self.archive, asset):
-            self.done(f"zip は落としてあり、GitHub の物と同じ: {self.archive}")
-        elif self.dry_run:
-            self.todo(f"zip を落とす（{_size(int(asset['size']))}）: {self.archive}")
+        if not self.fetch_asset("zip", self.archive, asset):
             return False
-        else:
-            self.folder.mkdir(parents=True, exist_ok=True)
-            print(f"落とす: {zip_name(self.version)}（{_size(int(asset['size']))}）")
-            self.call(
-                "gh",
-                "release",
-                "download",
-                self.tag,
-                "--pattern",
-                zip_name(self.version),
-                "--dir",
-                str(self.folder),
-                "--clobber",
-                what="zip を落とすの",
-            )
-            if not self.matches(self.archive, asset):
-                raise StopError(
-                    "落とした zip が GitHub の digest・大きさと合わない（もう一度打つ）"
-                )
-            self.done(f"zip を落とし、GitHub の物と照らした: {self.archive}")
         self.zip_sha256 = sha256_of(self.archive)
         self.zip_size = self.archive.stat().st_size
         self.check_python()
         self.extract()
-        self.ensure_bill()
+        self.ensure_bill(self.archive, sbom.BOM_NAME, self.zip_sha256)
+        self.check_linux()
         return True
+
+    def fetch_asset(self, label: str, path: Path, asset: dict[str, Any]) -> bool:
+        """下書きの資産を手元へ落として照らす 試しに見ていて手元に無ければ False"""
+        if self.matches(path, asset):
+            self.done(f"{label} は落としてあり、GitHub の物と同じ: {path}")
+            return True
+        if self.dry_run:
+            self.todo(f"{label} を落とす（{_size(int(asset['size']))}）: {path}")
+            return False
+        self.folder.mkdir(parents=True, exist_ok=True)
+        print(f"落とす: {path.name}（{_size(int(asset['size']))}）")
+        self.call(
+            "gh",
+            "release",
+            "download",
+            self.tag,
+            "--pattern",
+            path.name,
+            "--dir",
+            str(self.folder),
+            "--clobber",
+            what=f"{label} を落とすの",
+        )
+        if not self.matches(path, asset):
+            raise StopError(
+                f"落とした {label} が GitHub の digest・大きさと合わない（もう一度打つ）"
+            )
+        self.done(f"{label} を落とし、GitHub の物と照らした: {path}")
+        return True
+
+    def check_linux(self) -> None:
+        """Linux の試験版（tar.gz #688）が下書きにあり、この版の物で、部品の一覧と合うか
+
+        リリースノートの雛形が tar.gz へ直に飛ぶリンクを張るので、欠けたまま公開すると 404 になる
+        """
+        name = self.linux_archive.name
+        asset = self.assets().get(name)
+        if asset is None:
+            self.problem(f"下書きに Linux の試験版 {name} が無い（Release の run のログを見る）")
+            return
+        if not self.fetch_asset("tar.gz", self.linux_archive, asset):
+            return
+        bill = self.ensure_bill(
+            self.linux_archive, linux_parts.BOM_NAME, sha256_of(self.linux_archive)
+        )
+        if bill is None:
+            return
+        # 名前だけ今の版で中身が前の版、を配らない zip は目録を作る時に同じことを見ている
+        found = bill["metadata"]["component"]["version"]
+        if found != self.version:
+            self.problem(f"{name} の中の版が {found} この tar.gz は出せない")
 
     def check_python(self) -> None:
         """zip に入った Python が下限（``build_package.MINIMUM_PYTHON``）より古ければ止める（#410）
@@ -903,25 +949,28 @@ class Release:
     def home(self) -> Path:
         return self.extracted / build_package.APP_NAME
 
-    def ensure_bill(self) -> None:
-        """部品の一覧（SBOM）が下書きにあり、落とした zip から作り直した物と同じか
+    def ensure_bill(self, archive: Path, bom_name: str, digest: str) -> dict[str, Any] | None:
+        """部品の一覧（SBOM）が下書きにあり、落とした zip（tar.gz）から作り直した物と同じか
 
         一覧は Release の run が zip と一緒に上げる（package.yml の build が作る） 作り直すのは
         zip だけを読む道具（sbom.py）なので、ネットにも手元の Python 環境にもよらず同じ物ができる
         違えば止める 前の zip の一覧が残っている・組み立てで一覧だけ古い、のどれでも、そのまま
         公開すると配った物と違う一覧を配る 下書きに無い（一覧を作る前の版の run で上げた下書き）
         なら手元で作って上げる 作れない（足し忘れ・版違い）なら、この zip は出さない
+        返すのは作り直した一覧 作れなければ None
         """
+        label = "tar.gz" if sbom.is_linux(archive) else "zip"
         try:
-            expected = self.bill(self.archive)
+            expected = self.bill(archive)
         except sbom.BomError as exc:
             self.problem(
-                f"zip から部品の一覧（SBOM）を作れない この zip は出せない\n{exc}"
-                "\n（THIRD_PARTY_NOTICES.md と build_package.NATIVE_LICENSES を直し、"
-                "版を上げて出す）"
+                f"{label} から部品の一覧（SBOM）を作れない この {label} は出せない\n{exc}"
+                "\n（THIRD_PARTY_NOTICES.md と build_package.NATIVE_LICENSES"
+                "（Linux は linux/notices.md）を直し、版を上げて出す）"
             )
-            return
-        asset = self.assets().get(sbom.BOM_NAME)
+            return None
+        wanted: dict[str, Any] = json.loads(expected)
+        asset = self.assets().get(bom_name)
         if asset is not None:
             out = self.call(
                 "gh",
@@ -929,7 +978,7 @@ class Release:
                 "download",
                 self.tag,
                 "--pattern",
-                sbom.BOM_NAME,
+                bom_name,
                 "--output",
                 "-",
                 what="部品の一覧を読むの",
@@ -938,27 +987,26 @@ class Release:
                 published = json.loads(out)
             except ValueError:
                 published = None
-            wanted = json.loads(expected)
             if published == wanted:
-                self.done(f"部品の一覧（{sbom.BOM_NAME}）は zip から作り直した物と同じ")
-                return
+                self.done(f"部品の一覧（{bom_name}）は {label} から作り直した物と同じ")
+                return wanted
             found = (
                 sbom.differences(published, wanted) if isinstance(published, dict) else ["読めない"]
             )
-            if isinstance(published, dict) and sbom.zip_digest(published) != self.zip_sha256:
-                found.insert(0, "一覧に書いた zip の SHA-256 が下書きの zip と違う")
+            if isinstance(published, dict) and sbom.zip_digest(published) != digest:
+                found.insert(0, f"一覧に書いた {label} の SHA-256 が下書きの {label} と違う")
             self.problem(
-                f"下書きの部品の一覧（{sbom.BOM_NAME}）が zip から作り直した物と違う: "
+                f"下書きの部品の一覧（{bom_name}）が {label} から作り直した物と違う: "
                 + "、".join(found or ["書き方が違う"])
-                + f"（gh release delete-asset {self.tag} {sbom.BOM_NAME} -y で外して打ち直すと、"
+                + f"（gh release delete-asset {self.tag} {bom_name} -y で外して打ち直すと、"
                 "手元で作った物を上げる）"
             )
-            return
+            return wanted
         if self.dry_run:
-            self.todo(f"zip から部品の一覧（{sbom.BOM_NAME}）を作って下書きへ上げる")
-            return
+            self.todo(f"{label} から部品の一覧（{bom_name}）を作って下書きへ上げる")
+            return wanted
         self.folder.mkdir(parents=True, exist_ok=True)
-        local = self.folder / sbom.BOM_NAME
+        local = self.folder / bom_name
         local.write_bytes(expected)
         self.call(
             "gh",
@@ -970,7 +1018,8 @@ class Release:
             what="部品の一覧を上げるの",
         )
         self.load_release()
-        self.done(f"zip から部品の一覧（{sbom.BOM_NAME}）を作って上げた")
+        self.done(f"{label} から部品の一覧（{bom_name}）を作って上げた")
+        return wanted
 
     def bill_change(self) -> list[str]:
         """前に公開した版の一覧と比べた違い 読めなければ、その旨の 1 行（止めない）
@@ -1115,12 +1164,14 @@ class Release:
         version_url = f"{REPOSITORY_URL}/releases/tag/{self.tag}"
         return "\n".join(
             (
-                f"Sashimono Edit {self.version}（[{self.tag}]({version_url})）の配る zip に積んだ"
-                " GPL・LGPL の部品の、対応するソースです",
+                f"Sashimono Edit {self.version}（[{self.tag}]({version_url})）の配る zip と、"
+                "Linux の試験版の tar.gz に積んだ GPL・LGPL の部品の、対応するソースです",
                 "",
                 "**アプリを使うのに落とす必要はありません**"
                 f" アプリは [{self.tag}]({version_url}) の"
-                f" `{zip_name(self.version)}` から入れてください",
+                f" `{zip_name(self.version)}`"
+                f"（Linux の試験版は `{linux_parts.archive_name(self.version)}`）"
+                "から入れてください",
                 "",
                 f"部品ごとの取得元・版・sha256 は `{collect_sources.MANIFEST_NAME}`、"
                 f"sha256 の一覧は `{collect_sources.SUMS_NAME}` にあります",
@@ -1673,6 +1724,8 @@ class Release:
         print(f"  タグ      {self.tag}（{self.commit[:7]}）")
         print(f"  zip       {zip_name(self.version)} {_size(size)}")
         print(f"  sha256    {self.zip_sha256}")
+        linux = self.linux_archive
+        print(f"  Linux     {linux.name} {_size(linux.stat().st_size)}（試験版）")
         print(f"  資産      {len(self.assets())} 個")
         print(f"  署名      {key_label(self.signer)}")
         print(f"  公開先    {self.release.get('url', '')}")

@@ -766,6 +766,10 @@ def _vc_runtime() -> str:
     """
     if not getattr(sys, "frozen", False):
         return "開発環境では見ない（配布版で確かめる）"
+    if sys.platform != "win32":
+        # Windows の部品なので、ほかの OS の配布版（Linux の試験版 #688）には無い 数えに行くと
+        # 「数えられない」で必ず落ち、動いている版を壊れていると伝える
+        return "Windows だけの部品なので見ない"
     return vc_runtime_report(loaded_modules(), Path(sys.executable).parent)
 
 

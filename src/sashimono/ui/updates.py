@@ -542,7 +542,8 @@ class UpdateController(QObject):
         manifest = result.manifest
         if result.outcome is not Outcome.AVAILABLE or manifest is None or self._layout is None:
             return _Finished(manual, result)
-        if not self._layout.writable():
+        # 目録が指すのは Windows の zip だけ Linux の試験版（#688）は落とさずに知らせる
+        if not self._layout.replaceable or not self._layout.writable():
             return _Finished(manual, result, not_replaceable=True)
         try:
             if self._layout.staged_version() == manifest.version:
@@ -610,18 +611,23 @@ class UpdateController(QObject):
                     )
                 return
             if finished.not_replaceable or self._layout is None:
-                text = (
-                    tr(
+                if self._layout is None:
+                    text = tr(
+                        "新しい版 {version} があります（開発の環境では入れ替えません）",
+                        version=manifest.version,
+                    )
+                elif not self._layout.replaceable:
+                    text = tr(
+                        "新しい版 {version} があります Linux の試験版は自動では入れ替わらないので、"
+                        "配布のページから tar.gz を落として入れ替えてください",
+                        version=manifest.version,
+                    )
+                else:
+                    text = tr(
                         "新しい版 {version} があります この場所に置いた Sashimono は"
                         " 自動では入れ替えられないので、配布のページから入れてください",
                         version=manifest.version,
                     )
-                    if self._layout is not None
-                    else tr(
-                        "新しい版 {version} があります（開発の環境では入れ替えません）",
-                        version=manifest.version,
-                    )
-                )
                 self._tell_by_hand(finished.manual, text, manifest.notes_url, manifest.python_abi)
                 return
             if finished.manual:

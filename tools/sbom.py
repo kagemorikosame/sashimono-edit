@@ -47,7 +47,7 @@ import re
 import sys
 import uuid
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -63,6 +63,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_package  # noqa: E402
 import collect_sources  # noqa: E402
+import linux_parts  # noqa: E402
 from package_notices import RustCrate, canonical_name, rust_crates  # noqa: E402
 
 from sashimono import __version__  # noqa: E402
@@ -135,6 +136,11 @@ _SPDX_ID = r"(?:[A-Za-z0-9.+]+-[A-Za-z0-9.+-]+|MIT|Zlib|ISC|0BSD|Unlicense)"
 _SPDX = re.compile(rf"{_SPDX_ID}(?: (?:AND|OR|WITH) {_SPDX_ID})*")
 #: 版として読める欄 「numpy に同梱の版」のような文章は版にしない
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]*")
+
+
+def is_linux(archive: Path) -> bool:
+    """Linux の試験版（tar.gz #688）か 名前の後ろで見分ける"""
+    return archive.name.endswith(".tar.gz")
 
 
 class BomError(Exception):
@@ -223,6 +229,14 @@ def notice_rows(text: str) -> tuple[dict[str, PackageRow], list[PartRow]]:
     「同上」は上の行の値を引き継ぐ 表の書き方が変わってどちらの表も見つからなければ止める
     （空の一覧を書くより、止めて表の読み方を直す方がよい）
     """
+    packages, parts = package_rows(text)
+    if not packages or not parts:
+        raise BomError(["使用許諾の一覧に、Python の包みの表か DLL の表が見つからない"])
+    return packages, parts
+
+
+def package_rows(text: str) -> tuple[dict[str, PackageRow], list[PartRow]]:
+    """:func:`notice_rows` の、表が無くても止めない読み方 Linux の一覧（sbom_linux.py）も使う"""
     packages: dict[str, PackageRow] = {}
     parts: list[PartRow] = []
     for header, rows in tables(text):
@@ -246,8 +260,6 @@ def notice_rows(text: str) -> tuple[dict[str, PackageRow], list[PartRow]]:
                 places = _ticks(cells[2])
                 place = places[0].replace("\\", "/") if places else ""
                 parts.append(PartRow(_head(cells[0]), cells[1], place, cells[3], copies, patterns))
-    if not packages or not parts:
-        raise BomError(["使用許諾の一覧に、Python の包みの表か DLL の表が見つからない"])
     return packages, parts
 
 
@@ -299,7 +311,7 @@ class Found:
         return data
 
 
-def _cpe(name: str, version: str | None) -> str | None:
+def cpe_of(name: str, version: str | None) -> str | None:
     words = name.split()
     if not version or not words:
         return None
@@ -404,14 +416,14 @@ def _python_packages(
         else:
             placed = sorted(path for path, owner in record.files.items() if owner == key)
             evidence = f"{_APP}/{PurePosixPath(placed[0]).parent}" if placed else ""
-        found.append(_package(row, evidence))
+        found.append(package_component(row, evidence))
     for folder in sorted(folders - expected - copies - {"Python"}):
         # 前の組み立ての写しや、積んでいない包みの写しを配らない
         problems.append(f"licenses/{folder} が積んだ包みにもリポジトリの写しにも当たらない")
     return found
 
 
-def _package(row: PackageRow, evidence: str) -> Found:
+def package_component(row: PackageRow, evidence: str) -> Found:
     key = canonical_name(row.name)
     return Found(
         0,
@@ -451,7 +463,7 @@ def _parts(
                 row.name,
                 version,
                 license_entry(row.license),
-                cpe=_cpe(row.name, version),
+                cpe=cpe_of(row.name, version),
                 evidence=f"{_APP}/{row.place}" if row.place else "",
                 note=note,
             )
@@ -571,7 +583,7 @@ def _version_from_files(archive: zipfile.ZipFile, part: Found) -> None:
     versions = {_dll_version(archive, relative) for relative in part.files}
     if len(versions) == 1 and None not in versions:
         part.version = versions.pop()
-        part.cpe = _cpe(part.name, part.version)
+        part.cpe = cpe_of(part.name, part.version)
         part.note = "DLL の版情報から読んだ版"
 
 
@@ -606,7 +618,7 @@ def _python_parts(
                 name,
                 python if is_python else None,
                 PYTHON_LICENSE if is_python else BUNDLED_WITH_PYTHON,
-                cpe=_cpe(name, python) if is_python else None,
+                cpe=cpe_of(name, python) if is_python else None,
                 evidence=f"{_APP}/{row.place}",
                 note="" if is_python else "Python に同梱の版",
             )
@@ -670,7 +682,11 @@ def dumps(data: dict[str, Any]) -> str:
 
 
 def generate(path: Path) -> Bom:
-    """配る zip から一覧を作る 誤った一覧になる理由があれば :class:`BomError`"""
+    """配る zip（Linux は tar.gz）から一覧を作る 誤った一覧になるなら :class:`BomError`"""
+    if is_linux(path):
+        import sbom_linux
+
+        return sbom_linux.generate(path)
     problems: list[str] = []
     zip_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
     with zipfile.ZipFile(path) as archive:
@@ -721,11 +737,23 @@ def generate(path: Path) -> Bom:
         for item in sorted(found, key=lambda item: canonical_name(item.name))
         + sorted(native, key=lambda item: item.order)
     ]
+    return Bom(document(path.name, zip_sha256, version, abi, own_files, components), left_out)
+
+
+def document(
+    archive: str,
+    digest: str,
+    version: str,
+    abi: str,
+    own_files: Mapping[str, str],
+    components: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """一覧の全体（CycloneDX） Windows と Linux で同じ形にする"""
     app_ref = f"{build_package.PRODUCT_NAME}@{version}"
-    data: dict[str, Any] = {
+    return {
         "bomFormat": "CycloneDX",
         "specVersion": SPEC_VERSION,
-        "serialNumber": f"urn:uuid:{uuid.uuid5(_SERIAL_NAMESPACE, zip_sha256)}",
+        "serialNumber": f"urn:uuid:{uuid.uuid5(_SERIAL_NAMESPACE, digest)}",
         "version": 1,
         "metadata": {
             "tools": {"components": [{"type": "application", "name": TOOL_NAME}]},
@@ -736,19 +764,19 @@ def generate(path: Path) -> Bom:
                 "version": version,
                 # 本体のソースは MIT 配る zip は GPL の部品（x264・x265）を積むので全体を GPL で配る
                 "licenses": [{"expression": "MIT"}],
-                "hashes": [{"alg": "SHA-256", "content": zip_sha256}],
+                "hashes": [{"alg": "SHA-256", "content": digest}],
                 # 本体と組み立てが作った物（exe など）のハッシュ 部品の側と同じ形で持つ
                 "components": [
                     {
                         "type": "file",
                         "bom-ref": f"{app_ref}#{name}",
                         "name": name,
-                        "hashes": [{"alg": "SHA-256", "content": digest}],
+                        "hashes": [{"alg": "SHA-256", "content": own}],
                     }
-                    for name, digest in own_files.items()
+                    for name, own in own_files.items()
                 ],
                 "properties": [
-                    {"name": "sashimono:archive", "value": path.name},
+                    {"name": "sashimono:archive", "value": archive},
                     {"name": "sashimono:python-abi", "value": abi},
                     {
                         "name": "sashimono:distributed-under",
@@ -762,7 +790,6 @@ def generate(path: Path) -> Bom:
             {"ref": app_ref, "dependsOn": [item["bom-ref"] for item in components]},
         ],
     }
-    return Bom(data, left_out)
 
 
 # --- 照らす・比べる -----------------------------------------------------------------
@@ -849,12 +876,17 @@ def hash_summary(archive: Path, data: dict[str, Any]) -> list[str]:
 
     一覧を作り直さずに、ハッシュの載らない物が出ていないかを人とログで見られるようにする
     """
-    with zipfile.ZipFile(archive) as opened:
-        binaries = {
-            name[len(_APP) + 1 :]
-            for name in opened.namelist()
-            if name.startswith(f"{_APP}/") and _is_binary(name)
-        }
+    if is_linux(archive):
+        import sbom_linux
+
+        binaries = sbom_linux.hashed_files(archive)
+    else:
+        with zipfile.ZipFile(archive) as opened:
+            binaries = {
+                name[len(_APP) + 1 :]
+                for name in opened.namelist()
+                if name.startswith(f"{_APP}/") and _is_binary(name)
+            }
     holders = [
         *_list(data.get("components")),
         _table(_table(data.get("metadata")).get("component")),
@@ -901,7 +933,8 @@ def main(argv: list[str] | None = None) -> int:
         archive = args.archive or (
             ROOT / "dist" / f"{build_package.ARCHIVE_PREFIX}-{__version__}-windows-x64.zip"
         )
-        out = args.out or archive.with_name(BOM_NAME)
+        name = linux_parts.BOM_NAME if is_linux(archive) else BOM_NAME
+        out = args.out or archive.with_name(name)
         if out.resolve() == archive.resolve():
             # 下で前の一覧を消すので、同じ場所を渡されると配る zip を消してしまう
             parser.error("--out に --archive と同じ場所は渡せない")
@@ -921,7 +954,7 @@ def main(argv: list[str] | None = None) -> int:
         temporary.write_text(bom.text(), encoding="utf-8")
         temporary.replace(out)
         count = len(bom.data["components"])
-        print(f"できた: {out}（部品 {count} 個 zip の SHA-256 {zip_digest(bom.data)}）")
+        print(f"できた: {out}（部品 {count} 個 {archive.name} の SHA-256 {zip_digest(bom.data)}）")
         if bom.left_out:
             print(f"表にあるが積んでいないので載せていない: {'、'.join(bom.left_out)}")
         # 組み立ての記録（CI のログ）だけで、ハッシュの載り方を確かめられるようにする

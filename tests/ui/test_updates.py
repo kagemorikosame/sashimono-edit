@@ -251,6 +251,26 @@ class TestCheckingOnStart:
         assert harness.layout.staged_version() is None
         assert "配布のページ" in harness.window.statusBar().currentMessage()
 
+    @pytest.mark.parametrize("manual", [False, True])
+    def test_the_linux_preview_is_sent_to_the_page_without_downloading(
+        self, harness: _Harness, manual: bool
+    ) -> None:
+        """Linux の試験版（#688）は知らせるだけ
+
+        目録が指すのは Windows の zip なので、落とすと 100 MB 使った末に動かない版へ入れ替わる
+        """
+        harness.controller._layout = replace(harness.layout, replaceable=False)
+        if manual:
+            harness.controller.check_now()
+            said = harness.controller.button.text() + str(harness.informed)
+            assert "Linux の試験版" in said or "配布のページ" in said
+        else:
+            harness.controller.start()
+            assert "tar.gz" in harness.window.statusBar().currentMessage()
+        assert harness.layout.staged_version() is None
+        assert not any(url.endswith(".zip") for url in harness.transport.requested)
+        assert harness.launched == []
+
     def test_a_finished_update_is_told(self, harness: _Harness) -> None:
         # 済んだことを言わないと、再起動しただけで何が変わったか分からず、失敗したと思う
         harness.store.save(UpdateState(ready_version=__version__, last_checked=1_000_000.0))

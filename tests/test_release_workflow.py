@@ -727,3 +727,39 @@ def test_expanded_note_parts_run_no_commands() -> None:
         if opened:
             assert "`" not in line and "$(" not in line, line
     assert checked >= 2
+
+
+def test_the_linux_preview_is_checked_on_a_clean_machine() -> None:
+    """組んだ機械で確かめると、入っている Python と部品を拾って通ってしまう（#688）"""
+    clean = _jobs(PACKAGE)["clean-linux"]
+    assert re.search(r"^    needs: build-linux$", clean, flags=re.M)
+    for tool in ("setup-python", "setup-uv", "pip install", "python "):
+        assert tool not in clean, tool
+    assert "tools/check_clean_linux.sh" in clean
+    assert '"ubuntu:22.04"' in clean
+
+
+def test_the_linux_preview_is_built_on_the_oldest_supported_system() -> None:
+    """新しい Ubuntu の上で組むと、22.04 の glibc では起動しない物ができる"""
+    parts = (ROOT / "tools" / "linux_parts.py").read_text(encoding="utf-8")
+    named = dict(re.findall(r'^(PYTHON_\w+) = "([^"]+)"$', parts, flags=re.M))
+    build = _jobs(PACKAGE)["build-linux"]
+    assert re.search(r"^    container: ubuntu:22\.04$", build, flags=re.M)
+    # 組み込まれた OpenSSL などの版は、この版と日付の組で決まる 写しと一覧もこの組の物
+    assert f'UV_PYTHON_CPYTHON_BUILD: "{named["PYTHON_BUILD"]}"' in build
+    assert f"uv python install {named['PYTHON_VERSION']}\n" in build
+
+
+def test_the_linux_preview_is_shipped_with_its_own_bill() -> None:
+    """別の tar.gz の一覧を上げると、配った物と違う部品の一覧を配る"""
+    publish = _jobs(RELEASE)["publish"]
+    compare = publish.index('"$linux_listed" != "$linux_digest"')
+    assert compare < publish.index('"$linux" "$linux_bom" --clobber')
+
+
+def test_the_notes_say_linux_is_an_untried_preview() -> None:
+    """Windows 版と同じ物と思って入れると、動かない・更新されないことを不具合と読む"""
+    notes = _notes_script()
+    line = next(line for line in notes.splitlines() if "]($linux_download)" in line)
+    assert "試験版" in line and "22.04" in line
+    assert "実機では未確認" in notes and "自動では更新されません" in notes

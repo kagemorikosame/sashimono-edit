@@ -17,3 +17,6 @@
 # 中身が同じでも「写しが古い」と試験が落ちる
 sdk/typescript/openapi.json text eol=lf
 sdk/typescript/src/schema.ts text eol=lf
+
+# Linux で走らせる台本（#688） CRLF で取り出すと、1 行目の sh を見つけられずに起動しない
+*.sh text eol=lf
