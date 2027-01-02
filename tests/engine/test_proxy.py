@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -297,6 +298,29 @@ class TestMakingOne:
         finally:
             proxy_module._transcode = original
         assert len(tried) == 1, f"やめたのに {len(tried)} 個の候補を試した: {tried}"
+
+    def test_falling_back_says_why(
+        self, sample_av: SampleMedia, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、GPU で作れずに CPU で何倍も待った時に、理由がどこにも残らない
+        original = proxy_module._transcode
+
+        def broken_gpu(source: Path, target: Path, *, codec: str, **options: Any) -> bool:
+            if codec == "h264_nvenc":
+                raise OSError("駆動が断った")
+            return original(source, target, codec=codec, **options)
+
+        monkeypatch.setattr(proxy_module, "_transcode", broken_gpu)
+        told: list[str] = []
+        made = create_proxy(
+            sample_av.path,
+            tmp_path / "proxy.mp4",
+            height=120,
+            codecs=("h264_nvenc", "libx264"),
+            fell_back=told.append,
+        )
+        assert made is not None
+        assert told == ["h264_nvenc では控えを作れなかった: OSError: 駆動が断った"]
 
     def test_it_reports_progress(self, sample_av: SampleMedia, tmp_path: Path) -> None:
         # 控えを作る進み具合が 100% まで行かないか途中で戻ると、

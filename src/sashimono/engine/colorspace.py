@@ -12,6 +12,9 @@ swscale は何も言わないと BT.601 で変換する 行列を指定しない
 
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
+
 import av
 import av.video.frame
 import av.video.stream
@@ -28,6 +31,7 @@ __all__ = [
     "VideoReformatter",
     "bt709_planes",
     "color_tags",
+    "reformatted",
     "source_matrix",
     "tag_bt709",
     "tag_frame_bt709",
@@ -69,6 +73,57 @@ def source_matrix(frame: av.video.frame.VideoFrame) -> Colorspace | None:
     return Colorspace.ITU601
 
 
+#: 1 つのスレッドが持っておく変換の表の数 1 枚を読む間に使う組は、全体と右の端の切れ端の 2 つ
+#: 素材を何本か重ねると大きさの違う組が交互に来るので、少し余らせる 表は組ごとに swscale の
+#: スレッドも抱えるので、限り無くは持たない
+_KEPT_TABLES = 6
+
+
+class _Tables(threading.local):
+    """スレッドごとの変換の表 表は 2 つのスレッドから同時に使えないので分ける"""
+
+    def __init__(self) -> None:
+        self.kept: OrderedDict[tuple[object, ...], VideoReformatter] = OrderedDict()
+
+
+_tables = _Tables()
+
+
+def reformatted(
+    frame: av.video.frame.VideoFrame,
+    *,
+    width: int | None = None,
+    height: int | None = None,
+    pixel_format: str,
+    src_colorspace: Colorspace | None = None,
+    dst_colorspace: Colorspace | None = None,
+    dst_color_range: ColorRange | None = None,
+) -> av.video.frame.VideoFrame:
+    """``frame.reformat`` と同じ絵を、変換の表をフレームをまたいで使い回して作る
+
+    ``frame.reformat`` と ``frame.to_ndarray(format=...)`` は、配る版の PyAV 18.1.0 では
+    フレームごとに swscale の表とスレッドを作り直す 1920x1080 の録画を 540p へ縮めるのに
+    1 枚 2.9 ms 掛かり、使い回すと 0.17 ms 64 分の録画の控えが 22 分待ちになっていた
+    （2027-01-02 本人の録画で測った PyAV 19 は中で使い回すので、手元の開発用では見えない）
+    動画のコマを続けて変換する所は、フレームのメソッドではなくここを通す
+    """
+    key = (frame.width, frame.height, frame.format.name, width, height, pixel_format)
+    kept = _tables.kept
+    table = kept.pop(key, None) or VideoReformatter()
+    kept[key] = table
+    while len(kept) > _KEPT_TABLES:
+        kept.popitem(last=False)
+    return table.reformat(
+        frame,
+        width=width,
+        height=height,
+        format=pixel_format,
+        src_colorspace=src_colorspace,
+        dst_colorspace=dst_colorspace,
+        dst_color_range=dst_color_range,
+    )
+
+
 def _reformat(
     frame: av.video.frame.VideoFrame,
     reformatter: VideoReformatter | None,
@@ -80,17 +135,17 @@ def _reformat(
     dst_colorspace: Colorspace | None = None,
     dst_color_range: ColorRange | None = None,
 ) -> av.video.frame.VideoFrame:
-    """``reformatter`` があればそれで、無ければフレーム自身の表で変換する
+    """``reformatter`` があればそれで、無ければスレッドごとの表（:func:`reformatted`）で変換する
 
-    フレーム自身に任せると、フレームごとに swscale の表を作り直す
     受ける項目はここで使う 6 つに絞る ``**options`` で素通しにすると、
     PyAV の引数が変わっても型検査に掛からない
     """
     if reformatter is None:
-        return frame.reformat(
+        return reformatted(
+            frame,
             width=width,
             height=height,
-            format=pixel_format,
+            pixel_format=pixel_format,
             src_colorspace=src_colorspace,
             dst_colorspace=dst_colorspace,
             dst_color_range=dst_color_range,
@@ -125,7 +180,7 @@ def to_rgb_array(frame: av.video.frame.VideoFrame, pixel_format: str) -> np.ndar
     1 枚ごとの変換が倍になる
     """
     matrix = source_matrix(frame)
-    image = frame.to_ndarray(format=pixel_format, src_colorspace=matrix)
+    image = _reformat(frame, None, pixel_format=pixel_format, src_colorspace=matrix).to_ndarray()
     rest = frame.width % _EDGE
     if pixel_format not in _MENDED or rest == 0 or frame.width < _EDGE:
         return image
@@ -134,7 +189,7 @@ def to_rgb_array(frame: av.video.frame.VideoFrame, pixel_format: str) -> np.ndar
     piece = _right_strip(frame)
     if piece is None:
         return image
-    strip = piece.to_ndarray(format=pixel_format, src_colorspace=matrix)
+    strip = _reformat(piece, None, pixel_format=pixel_format, src_colorspace=matrix).to_ndarray()
     mended = np.array(image, copy=True)
     mended[:, -rest:] = strip[:, -rest:]
     return mended
@@ -182,10 +237,9 @@ def to_bt709(
     RGB の書式を頼まれたら行列もタグも関係ないので、書式だけ変える
 
     ``reformatter`` を渡すと、swscale の変換表をフレームをまたいで使い回す
-    渡さないと :class:`~av.video.frame.VideoFrame` ごとに新しい表が作られる
-    毎フレーム作り直すのは 1920x1080 で 1 枚 10ms ほどで、使い回すと 1ms を切る
-    （書き出しの色変換 15.6ms のうち 10ms 近くがこれだった）
-    出る画素は同じなので、同じ設定で呼び続ける所だけ渡す
+    渡さなければスレッドごとの表（:func:`reformatted`）を使う 毎フレーム作り直すと
+    1920x1080 で 1 枚 10ms ほどで、使い回すと 1ms を切る
+    （書き出しの色変換 15.6ms のうち 10ms 近くがこれだった） 出る画素は同じ
     """
     if not _has_matrix(av.VideoFormat(pixel_format)):
         return _reformat(frame, reformatter, width=width, height=height, pixel_format=pixel_format)

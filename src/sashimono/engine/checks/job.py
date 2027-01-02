@@ -51,6 +51,7 @@ from sashimono.engine.checks.scan import (
     VideoScan,
 )
 from sashimono.engine.checks.sound_lanes import LaneMeters
+from sashimono.engine.colorspace import reformatted
 from sashimono.engine.decode.probe import media_origin
 from sashimono.engine.decode.rational import Ratio, as_fraction
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
@@ -610,7 +611,7 @@ def _check_file(path: Path, progress: _Progress) -> None:
                             max(2, round(decoded.width * scale) // 2 * 2),
                             max(2, round(decoded.height * scale) // 2 * 2),
                         )
-                    gray = decoded.reformat(width=size[0], height=size[1], format="gray")
+                    gray = reformatted(decoded, width=size[0], height=size[1], pixel_format="gray")
                     luma = gray.to_ndarray().astype(np.float32) / 255.0
                     with progress.lock:
                         scan = progress.video

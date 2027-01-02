@@ -45,6 +45,7 @@ __all__ = [
     "diagnostics_folder",
     "install",
     "installed",
+    "note",
 ]
 
 #: 拾われなかったエラーの記録の名前
@@ -317,6 +318,16 @@ _installed: FaultLog | None = None
 def installed() -> FaultLog:
     """起動で掛けた係 掛けていなければ（試験・自己診断）同じ置き場を読むだけの係"""
     return _installed if _installed is not None else FaultLog()
+
+
+def note(text: str, *, source: str) -> None:
+    """落ちてはいないが、後で理由を知りたい事を 1 件 ``errors.log`` へ残す
+
+    配る版には Python の ``logging`` の出口が無く、警告はどこにも残らない 掛けていない時
+    （試験・自己診断）は書かない 書くと、試験の失敗が本人の診断情報に混ざる
+    """
+    if _installed is not None:
+        _installed.record_error(RuntimeWarning, RuntimeWarning(text), None, thread=source)
 
 
 def install(folder: Path | None = None) -> FaultLog:

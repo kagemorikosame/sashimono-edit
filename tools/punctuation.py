@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import ast
 import io
+import os
 import sys
 import tokenize
 from collections.abc import Sequence
@@ -248,13 +249,22 @@ def _is_inside(path: Path, root: Path) -> bool:
 
 
 def targets(root: Path = ROOT) -> list[Path]:
+    """検査するファイル 見ないフォルダ（``.venv`` ``.work`` など）には初めから入らない
+
+    全部を並べてから外すと、外付けの遅いディスクでは何十万もの要らないファイルを確かめ、
+    検査だけで 5 分を超えることがあった
+    """
     found: list[Path] = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or _is_skipped(path) or not _is_inside(path, root):
-            continue
-        if path.suffix == ".py" or path.suffix in TEXT_SUFFIXES or path.name == "CODEOWNERS":
-            found.append(path)
-    return found
+    for folder, folders, names in os.walk(root):
+        here = Path(folder)
+        folders[:] = [name for name in folders if not _is_skipped(here / name / "_")]
+        for name in names:
+            path = here / name
+            if path.suffix != ".py" and path.suffix not in TEXT_SUFFIXES and name != "CODEOWNERS":
+                continue
+            if path.is_file() and not _is_skipped(path) and _is_inside(path, root):
+                found.append(path)
+    return sorted(found)
 
 
 def scan(path: Path) -> list[Hit]:

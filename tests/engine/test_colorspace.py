@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import threading
 from fractions import Fraction
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from av.video.reformatter import (
 )
 
 from sashimono.core.model import MediaItem
+from sashimono.engine import colorspace
 from sashimono.engine.cache.proxy import ProxyStore, create_proxy, proxy_codecs
 from sashimono.engine.cache.store import CacheStore, media_key
 from sashimono.engine.colorspace import source_matrix, tag_bt709, to_bt709, to_rgb_array
@@ -309,3 +311,54 @@ class TestProxy:
         media = MediaItem(path=path, duration=Fraction(2))
         store = ProxyStore(CacheStore(tmp_path / "cache"), height=540)
         assert store.key_for(media) != media_key(path, extra="proxy540")
+
+
+class TestTheTablesAreKept:
+    """コマを続けて変換する所は、変換の表を使い回す（配る版の PyAV 18 で 6 倍の差）"""
+
+    @pytest.fixture
+    def made(self, monkeypatch: pytest.MonkeyPatch) -> list[VideoReformatter]:
+        built: list[VideoReformatter] = []
+
+        def build() -> VideoReformatter:
+            built.append(VideoReformatter())
+            return built[-1]
+
+        monkeypatch.setattr(colorspace, "VideoReformatter", build)
+        monkeypatch.setattr(colorspace, "_tables", colorspace._Tables())
+        return built
+
+    def test_frames_of_the_same_shape_share_one(self, made: list[VideoReformatter]) -> None:
+        # 壊れると、配る版でだけ、録画の控えが 64 分の素材で 2 分から 22 分に戻る
+        for _ in range(5):
+            to_bt709(av.VideoFrame(320, 240, "yuv420p"), "yuv420p", width=160, height=120)
+            to_rgb_array(av.VideoFrame(180, 120, "yuv420p"), "rgba")
+        # 縮める組・全体を RGBA へ直す組・右の端の切れ端の組
+        assert len(made) == 3
+
+    def test_only_a_few_are_kept(self, made: list[VideoReformatter]) -> None:
+        # 壊れると、大きさの違う素材を開くたびに表とそのスレッドが溜まり続ける
+        for step in range(20):
+            colorspace.reformatted(av.VideoFrame(64 + step * 2, 64, "yuv420p"), pixel_format="gray")
+        assert len(made) == 20
+        assert len(colorspace._tables.kept) == colorspace._KEPT_TABLES
+
+    def test_threads_do_not_share(self, made: list[VideoReformatter]) -> None:
+        # 壊れると、2 本の裏の仕事が 1 つの表を同時に使い、絵が混ざるか落ちる
+        def convert() -> None:
+            colorspace.reformatted(av.VideoFrame(64, 64, "yuv420p"), pixel_format="gray")
+
+        convert()
+        other = threading.Thread(target=convert)
+        other.start()
+        other.join()
+        assert len(made) == 2
+
+    def test_the_pixels_do_not_change(self) -> None:
+        # 壊れると、前のコマの大きさや行列の表で次のコマを読み、色だけが静かにずれる
+        for width, height in ((320, 240), (1280, 720), (320, 240)):
+            frame = to_bt709(
+                av.VideoFrame.from_ndarray(bars(width, height), format="rgb24"), "yuv420p"
+            )
+            expected = frame.to_ndarray(format="rgba", src_colorspace=source_matrix(frame))
+            assert np.array_equal(to_rgb_array(frame, "rgba"), expected)

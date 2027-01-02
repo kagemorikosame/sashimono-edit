@@ -7913,6 +7913,10 @@ GitHub の Issue フォーム（`.yml`）を使わないのも同じ理由
 扱うふりはしない
 
 色の変換と印は `src/sashimono/engine/colorspace.py` の 1 か所にまとめてある
+動画のコマを続けて変換する所は `frame.reformat` や `frame.to_ndarray(format=...)` を直に呼ばず、
+`engine/colorspace.py` の `reformatted`（か `to_bt709`・`to_rgb_array`）を通す 配る版の PyAV 18.1.0 は
+フレームごとに変換の表を作り直し、控えの作成が 6 倍遅くなっていた（手元の PyAV 19 では差が出ないので、
+速さを測るときは配る版の部品の環境でも測る）
 YUV と RGB の行き来は全部 PyAV（swscale）に任せ、自前の行列やシェーダーは持たない
 （2026-10-02 に実装と突き合わせた 変えたらこの表も直す）
 

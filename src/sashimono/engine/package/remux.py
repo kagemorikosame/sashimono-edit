@@ -32,6 +32,7 @@ import av.error
 import numpy as np
 
 from sashimono.core.model import MediaItem
+from sashimono.engine.colorspace import reformatted
 from sashimono.engine.decode.audio import AudioDecoder
 from sashimono.engine.decode.probe import ProbeError, media_origin, moving_pictures, probe_media
 from sashimono.engine.decode.rational import as_fraction
@@ -1032,7 +1033,7 @@ class _Encoder:
         if self._last_pts is None:
             self._take_colors(frame)
         self._last_pts = frame.pts
-        picture = frame.reformat(format=self._pixel_format)
+        picture = reformatted(frame, pixel_format=self._pixel_format)
         picture.pts = frame.pts
         # ProRes などの絵はどれも I として解ける 型を残すと x264 が全部を I で符号にし、
         # 前後の絵を使った縮めが効かない（大きさの確かめは全部 I でも通ることがある）
@@ -1125,7 +1126,7 @@ def frame_psnr(old: Any, new: Any) -> float:
         return 0.0
     if old.format.name != new.format.name:
         # 詰め方だけが違う形（無圧縮の uyvy422 と yuv422p など）は、新しい形へ並べ直して比べる
-        old = old.reformat(format=new.format.name)
+        old = reformatted(old, pixel_format=new.format.name)
     deep = max(component.bits for component in old.format.components) > 8
     kind = np.uint16 if deep else np.uint8
     peak = float((1 << max(component.bits for component in old.format.components)) - 1)

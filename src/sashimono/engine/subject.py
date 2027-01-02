@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 import av
 import numpy as np
 
+from sashimono.engine.colorspace import reformatted
 from sashimono.engine.vision.report import Face, ScreenSample
 from sashimono.engine.vision.sampling import MAX_GAP
 
@@ -460,7 +461,7 @@ def skin_mask(frame: av.VideoFrame, luma: np.ndarray) -> np.ndarray | None:
     elif frame.format.name in ("gray", "gray8", "gray10le", "gray12le", "gray16le"):
         return None
     else:
-        small = frame.reformat(width=width, height=height, format="yuv444p")
+        small = reformatted(frame, width=width, height=height, pixel_format="yuv444p")
         planes = [
             np.frombuffer(p, np.uint8).reshape(-1, p.line_size)[:height, :width]
             for p in small.planes[1:3]

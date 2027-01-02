@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from sashimono import __version__
+from sashimono import __version__, fault_log
 from sashimono.core.io.locks import try_hold
 from sashimono.fault_log import KEEP_LOST, MAX_LOG_BYTES, FaultLog
 
@@ -266,3 +266,17 @@ def test_an_unwritable_message_still_reaches_the_previous_hook(
     finally:
         log.uninstall()
     assert [str(error) for error in handed] == ["壊れた字 \udcff", "2 つ目"]
+
+
+def test_a_note_is_kept_only_when_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 壊れると、控えを CPU で作った理由が診断情報に出ないか、試験の失敗が本人の記録に混ざる
+    monkeypatch.setattr(fault_log, "_installed", None)
+    fault_log.note("掛けていない", source="係")
+    log = FaultLog(tmp_path, catch_faults=False)
+    monkeypatch.setattr(fault_log, "_installed", log)
+    fault_log.note("h264_nvenc では控えを作れなかった", source="sashimono-proxy")
+    (entry,) = log.recent_errors()
+    assert "h264_nvenc では控えを作れなかった" in entry
+    assert "スレッド sashimono-proxy" in entry
