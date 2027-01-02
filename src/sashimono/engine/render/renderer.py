@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import itertools
+import logging
 import math
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
@@ -20,6 +21,7 @@ from typing import Any
 
 import numpy as np
 from OpenGL import GL
+from OpenGL.error import GLError
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
@@ -91,6 +93,7 @@ from sashimono.engine.gpu import (
     GLScope,
     OffscreenGLContext,
     Placement,
+    ShaderError,
     Texture,
     Transform,
     fit_placement,
@@ -141,6 +144,8 @@ from sashimono.engine.sources import (
 )
 
 __all__ = ["FrameRenderer", "RenderQuality"]
+
+_log = logging.getLogger(__name__)
 
 
 #: RGBA の 4 バイトをリトルエンディアンの 32bit 1 つとして読んだとき、α が 1 以上なら
@@ -1029,6 +1034,7 @@ def _call_transform(call: DrawCall, offset: tuple[float, float]) -> Transform:
 
 
 #: 画面の大きさで描く置き場（:class:`_FullSize`）を、使わないコマが何回続いたら放すか
+#: 作れなかったときに、次に試すまで待つコマの数も同じ
 _FULL_SIZE_IDLE = 300
 
 
@@ -1208,6 +1214,8 @@ class FrameRenderer:
         #: 画質を落としたプレビューで、行を選ぶ効果を持つ物を画面の大きさで描く置き場（#655）
         #: 使うまで作らない 持たない作品では GPU のメモリも重さも増えない
         self._full_size: _FullSize | None = None
+        #: 置き場を作れなかった後、次に試すまでのコマの数 0 なら試してよい
+        self._full_size_wait = 0
         self._closed = False
 
     @property
@@ -1317,6 +1325,8 @@ class FrameRenderer:
         self._scene_quality = "standard" if quality == "standard" else "high"
 
     def _resize(self, width: int, height: int) -> None:
+        # 大きさが変われば要るメモリも変わる 前に作れなかった覚えは引き継がない
+        self._full_size_wait = 0
         with self._context:
             self._compositor.resize(width, height)
             self._effects.resize(width, height)
@@ -1468,13 +1478,15 @@ class FrameRenderer:
             visible = [entry for entry in visible if not entry[2].is_camera]
         below: Compositor | None = None
         drawn_tracks = {track.id for track in tracks}
-        if self._scale != (1.0, 1.0) and self._rows_need_all(visible, frame, drawn_tracks):
-            with self._at_full_size() as whole:
-                self._compose_visible(tracks, visible, frame, rate, depth)
-            # この段の合成先はまだ空なので、縮めた値をそのまま入れる ふつうに重ねると、
-            # 1 を越えて溜まった色（#648）がここで切れる
-            self._put_shrunk(whole, blend=BlendMode.REPLACE)
-            return
+        if self._stages_rows and self._rows_need_all(visible, frame, drawn_tracks):
+            whole = self._try_full_size(
+                partial(self._compose_visible, tracks, visible, frame, rate, depth)
+            )
+            if whole is not None:
+                # この段の合成先はまだ空なので、縮めた値をそのまま入れる ふつうに重ねると、
+                # 1 を越えて溜まった色（#648）がここで切れる
+                self._put_shrunk(whole, blend=BlendMode.REPLACE)
+                return
         # カメラ制御の候補は今回描く物（``visible``）の中のカメラだけ トラックの並び全部から選ぶと、
         # 場面切り替えの前の場面で外した後のカメラが手前の範囲を切り、奥のカメラが撮るはずの物が
         # どちらにも撮られず正面のまま出る 本数を数える並びはトラックのまま
@@ -1629,6 +1641,44 @@ class FrameRenderer:
                 return True
         return False
 
+    @property
+    def _stages_rows(self) -> bool:
+        """行を選ぶ効果のために、画面の大きさで描き分けるか（#655）
+
+        等倍の合成先（書き出しと、:meth:`_at_full_size` の中）では要らない 中では合成先ごと
+        差し替えてあるので :attr:`_scale` がちょうど 1 になり、もう 1 度入ることは無い
+        """
+        return self._full_size_wait == 0 and self._scale != (1.0, 1.0)
+
+    def _try_full_size(self, draw: Callable[[], None]) -> Compositor | None:
+        """``draw`` を画面の大きさで描いた合成先 GPU のメモリが足りなければ ``None``
+
+        足りないときは置き場を放し、呼ぶ側が縮めたまま描く（解除は素通しになる） 投げると、
+        解除を 1 つ足しただけで、画質を落として動いていたプレビューが何も映らなくなる
+        しばらくは試さない 毎コマ試すと、作りかけては放す分だけ再生が止まる
+        """
+        drawn = list(self._drawn)
+        try:
+            with self._at_full_size() as whole:
+                draw()
+            return whole
+        except (ShaderError, GLError) as error:
+            if isinstance(error, GLError) and error.err != GL.GL_OUT_OF_MEMORY:
+                # メモリのほかの失敗は描く側の誤り 素通しの絵で隠すと気付けない
+                raise
+            _log.warning(
+                "画面の大きさで描く GPU のメモリが足りず、インターレース解除を掛けずに描く: %s",
+                error,
+            )
+            self._full_size_wait = _FULL_SIZE_IDLE
+            # 途中まで描いた物を「すぐ下に描いた物」に残すと、描き直しで直前オブジェクトが
+            # 自分より上の物を写す
+            self._drawn = drawn
+            full, self._full_size = self._full_size, None
+            if full is not None:
+                full.release()
+            return None
+
     @contextmanager
     def _at_full_size(self) -> Iterator[Compositor]:
         """この間に描く物を、画質を落とす前の画面の大きさの空の合成先へ描く（#655）
@@ -1649,11 +1699,19 @@ class FrameRenderer:
             full.release()
             full = None
         if full is None:
-            compositor = Compositor(*size, encoded=self._encoded)
-            full = _FullSize(compositor, EffectProcessor(*size, compositor.quad))
+            # 1 画素で作って覚えてから広げる 初めから画面の大きさで作ると、途中でメモリが
+            # 足りなくなったときに、作りかけたバッファを誰からも放せない
+            compositor = Compositor(1, 1, encoded=self._encoded)
+            try:
+                full = _FullSize(compositor, EffectProcessor(1, 1, compositor.quad))
+            except BaseException:
+                compositor.release()
+                raise
+            self._full_size = full
             full.effects.canvas_encoded = self._encoded
             full.effects.retain_images(image_paths(self._project))
-            self._full_size = full
+            full.compositor.resize(*size)
+            full.effects.resize(*size)
         full.idle = 0
         held = self._compositor, self._effects, self._spill, self._grab
         held_stages = self._nested, self._layers, self._cameras
@@ -1693,12 +1751,13 @@ class FrameRenderer:
         draw: Callable[[Clip], None],
         *,
         staging: str | None = None,
-    ) -> None:
+    ) -> bool:
         """``clip`` だけを画面の大きさで描き、縮めてから今の合成先へ重ねる（#655）
 
         ``draw`` には、不透明度を 1、合成を通常にしたクリップを渡す どちらも下の絵と混ぜる
         ときの値なので、縮めた絵を重ねる所で当てる ``effects`` は GPU で掛ける並び（重ね方を
         決める :func:`_blend_of`） ``staging`` も同じ
+        メモリが足りず描けなければ偽を返す 今の合成先は変えていないので、呼ぶ側がそのまま描く
         """
         plain = _is_plain(clip.blend_mode) or _selected(clip.blend_mode) != BlendMode.NORMAL
         # 光の中へ移した不透明度は戻さない この後は 1 枚の絵として重ねるので、ここでしか掛けられない
@@ -1709,8 +1768,10 @@ class FrameRenderer:
         )
         seen = self._object_seen
         scale_x, scale_y = self._scale
-        with self._at_full_size() as whole:
-            draw(bare)
+        whole = self._try_full_size(partial(draw, bare))
+        if whole is None:
+            self._object_seen = seen
+            return False
         found = self._object_seen
         if found is not None and found is not seen:
             # カメラ制御の板の支点に使う入れ物は、画面の画素で覚えている 板は今の合成先の画素で
@@ -1721,6 +1782,7 @@ class FrameRenderer:
                 _scaled_frame(found[2], scale_x, scale_y),
             )
         self._put_shrunk(whole, blend=self._blend(clip, effects, staging=staging), opacity=opacity)
+        return True
 
     def _rest_full_size(self) -> None:
         """画面の大きさで描く置き場のコマの区切り しばらく使わなければ GPU から放す
@@ -1728,6 +1790,8 @@ class FrameRenderer:
         1080p で 100MB を越える 効果を外した後やその場面を過ぎた後も持ち続けると、画質を落として
         空けたメモリを使ってしまう すぐ放すと、クリップの切れ目ごとにシェーダから組み直す
         """
+        if self._full_size_wait:
+            self._full_size_wait -= 1
         full = self._full_size
         if full is None:
             return
@@ -2144,18 +2208,17 @@ class FrameRenderer:
         ``below`` はスクリプトの ``frm`` とフレームバッファが写す合成先 別の合成先へ
         描き分けるとき（:meth:`_draw_into`）に、下の絵を溜めた外側を渡す
         """
-        if self._scale != (1.0, 1.0) and _picks_rows(clip.effects):
+        if self._stages_rows and _picks_rows(clip.effects):
             gpu_only, scripts = split_effects(clip.effects)
             # スクリプトを積んだ物はここでは分けない 絵は画質によらず画面の画素で渡していて、
             # 描画ごとに分ける（:meth:`_draw_calls`） ここで 1 枚にまとめると、描画 1 つずつに
             # 当たる合成モードと、スクリプトが読む下の画面が変わる
-            if not scripts:
-                self._finely(
-                    clip,
-                    gpu_only,
-                    clip.opacity.at(frame - clip.timeline_start),
-                    lambda bare: self._draw_clip(track, bare, frame, rate, depth, below=below),
-                )
+            if not scripts and self._finely(
+                clip,
+                gpu_only,
+                clip.opacity.at(frame - clip.timeline_start),
+                lambda bare: self._draw_clip(track, bare, frame, rate, depth, below=below),
+            ):
                 return
         if clip.scene_id is not None:
             self._draw_scene(track, clip, frame, rate, depth)
@@ -2396,11 +2459,11 @@ class FrameRenderer:
         """
         effects = self._spill
         if effects is None:
-            effects = EffectProcessor(width, height, self._compositor.quad)
+            # 1 画素で作って覚えてから広げる（:meth:`_at_full_size` と同じ訳）
+            effects = EffectProcessor(1, 1, self._compositor.quad)
             effects.retain_images(image_paths(self._project))
             self._spill = effects
-        else:
-            effects.resize(width, height)
+        effects.resize(width, height)
         effects.canvas_encoded = self._encoded
         effects.pixel_scale = self._scale[0]
         return effects
@@ -2583,7 +2646,8 @@ class FrameRenderer:
         key = (role, depth)
         layer = self._layers.get(key)
         if layer is None:
-            layer = Compositor(width, height, encoded=self._encoded)
+            # 1 画素で作って覚えてから広げる（:meth:`_at_full_size` と同じ訳）
+            layer = Compositor(1, 1, encoded=self._encoded)
             self._layers[key] = layer
         layer.resize(width, height)
         return layer
@@ -2784,7 +2848,8 @@ class FrameRenderer:
         width, height = self._compositor.width, self._compositor.height
         nested = self._nested.get(depth)
         if nested is None:
-            nested = Compositor(width, height, encoded=self._encoded)
+            # 1 画素で作って覚えてから広げる（:meth:`_at_full_size` と同じ訳）
+            nested = Compositor(1, 1, encoded=self._encoded)
             self._nested[depth] = nested
         nested.resize(width, height)
         return nested
@@ -2808,14 +2873,17 @@ class FrameRenderer:
         if depth >= MAX_SCENE_DEPTH or not targets:
             return
         group = grouped(group, groups, frame)
-        if self._scale != (1.0, 1.0) and _picks_rows(group.effects):
-            # 1 枚にまとめた後の絵の行を選ぶので、受け持つ物ごと画面の大きさで描く
-            self._finely(
+        # 1 枚にまとめた後の絵の行を選ぶので、受け持つ物ごと画面の大きさで描く
+        if (
+            self._stages_rows
+            and _picks_rows(group.effects)
+            and self._finely(
                 group,
                 split_effects(group.effects)[0],
                 group.opacity.at(frame - group.timeline_start),
                 lambda bare: self._draw_group(track, bare, targets, [], frame, rate, depth),
             )
+        ):
             return
         nested = self._nested_layer(depth + 1)
         outer = self._compositor
@@ -3923,10 +3991,12 @@ class FrameRenderer:
             ahead = orders[index] if orders is not None else leading + requested_effects(call)
             combined = ahead + placing
             alpha = opacity * call.alpha
-            if self._scale != (1.0, 1.0) and _picks_rows(combined):
-                # スクリプトの絵は画面の画素で届いている 縮めて置いてからでは行を選べない
-                # ``obj.effect`` で頼んだ物は走らせるまで分からないので、ここで 1 つずつ見る
-                self._finely(
+            # スクリプトの絵は画面の画素で届いている 縮めて置いてからでは行を選べない
+            # ``obj.effect`` で頼んだ物は走らせるまで分からないので、ここで 1 つずつ見る
+            if (
+                self._stages_rows
+                and _picks_rows(combined)
+                and self._finely(
                     clip,
                     combined,
                     alpha,
@@ -3941,6 +4011,7 @@ class FrameRenderer:
                     ),
                     staging=staging,
                 )
+            ):
                 continue
             texture.upload(call.image)
             transform = _call_transform(call, offset)

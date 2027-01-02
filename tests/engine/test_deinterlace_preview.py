@@ -11,10 +11,14 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
+from OpenGL import GL
+from OpenGL.error import GLError
 
+from sashimono.compat.aviutl import catalog as catalog_module
 from sashimono.compat.aviutl.catalog import ScriptCatalog, set_script_catalog
 from sashimono.core.commands import AddClip, AddMedia, AddScene, AddTrack, InScene, new_scene
 from sashimono.core.commands.fixed import TRANSFORM_EFFECT_KIND, with_fixed_items
@@ -48,7 +52,15 @@ from sashimono.effects.sources import (
     TRANSITION,
 )
 from sashimono.engine.decode import probe_media
-from sashimono.engine.gpu import GLContextError, OffscreenGLContext, Placement, Texture
+from sashimono.engine.gpu import (
+    Compositor,
+    EffectProcessor,
+    Framebuffer,
+    GLContextError,
+    OffscreenGLContext,
+    Placement,
+    Texture,
+)
 from sashimono.engine.render import FrameRenderer, RenderQuality
 from sashimono.engine.render import renderer as renderer_module
 
@@ -95,9 +107,20 @@ def striped(tmp_path: Path) -> MediaItem:
 
 
 @pytest.fixture
-def no_scripts() -> None:
-    """手元のスクリプトの置き場を見ない 欄の Lua だけを走らせる"""
+def no_scripts() -> Iterator[None]:
+    """手元のスクリプトの置き場を見ない 欄の Lua だけを走らせる
+
+    終わったら前の一覧へ戻す 空のまま残すと、同じプロセスで後に走る、置き場の一覧を読む試験が
+    スクリプトを見つけられない
+    """
+    saved = catalog_module._catalog
     set_script_catalog(ScriptCatalog(roots=()))
+    yield
+    if saved is None:
+        # まだ誰も読んでいなかった 次に引いた所が置き場を走査する形へ戻す
+        catalog_module._catalog = None
+    else:
+        set_script_catalog(saved)
 
 
 def _deinterlace(field: str = "odd") -> Effect:
@@ -269,6 +292,9 @@ SCENES: dict[str, Callable[[MediaItem], Project]] = {
         _picture(m),
         Clip(timeline_start=0, duration=10, source=FRAMEBUFFER.create(), effects=(_deinterlace(),)),
     ),
+    "下に何も無い直前オブジェクト": lambda m: _project(
+        m, _previous(), _picture(m), _made(FILTER_KIND, _deinterlace())
+    ),
     "直前オブジェクト": lambda m: _project(m, _picture(m), _previous(_deinterlace())),
     "解除した物を写す直前オブジェクト": lambda m: _project(
         m, _picture(m, _deinterlace()), _previous()
@@ -389,6 +415,206 @@ def test_a_faint_light_stays_faint(gl_context: OffscreenGLContext) -> None:
         drawn.append(_render(project, gl_context, 2))
         assert np.abs(drawn[-1] - full).max() <= LIMIT
     assert drawn[0].max() > drawn[1].max() + 50
+
+
+def test_detail_finer_than_a_preview_pixel_is_averaged(
+    gl_context: OffscreenGLContext, tmp_path: Path
+) -> None:
+    # 1 画素ごとの白黒の縦線は、縮めると灰色になる 近くの 2 画素だけを補って読むと、1/4 では線を
+    # 読み飛ばし、プレビューだけに書き出しに無い縞（モアレ）が出る
+    pixels = np.zeros((96, 160, 4), dtype=np.uint8)
+    pixels[:, ::4, :3] = 255
+    pixels[..., 3] = 255
+    media = _write(tmp_path / "細い縦線.png", pixels)
+    project = _project(media, _picture(media, _deinterlace()))
+    for divisor in (2, 4):
+        shrunk = _shrunk(_render(project, gl_context), divisor)
+        assert np.abs(_render(project, gl_context, divisor) - shrunk).max() <= LIMIT
+
+
+@pytest.mark.parametrize("size", ((321, 177), (1366, 768)))
+def test_full_size_drawing_is_entered_once_per_clip(
+    gl_context: OffscreenGLContext,
+    striped: MediaItem,
+    monkeypatch: pytest.MonkeyPatch,
+    size: tuple[int, int],
+) -> None:
+    # 中へ入った後も縮めた合成だと見ると、同じクリップを止まるまで描き直し、プレビューが
+    # RecursionError で消える 画質の分母で割り切れない大きさでも 1 回で済むこと
+    scales: list[tuple[float, float]] = []
+    real = FrameRenderer._try_full_size
+
+    def watched(self: FrameRenderer, draw: Callable[[], None]) -> Compositor | None:
+        def seen() -> None:
+            scales.append(self._scale)
+            draw()
+
+        return real(self, seen)
+
+    monkeypatch.setattr(FrameRenderer, "_try_full_size", watched)
+    settings = replace(SETTINGS, width=size[0], height=size[1])
+    for divisor in (2, 4):
+        scales.clear()
+        _render(
+            _project(striped, _picture(striped, _deinterlace()), settings=settings),
+            gl_context,
+            divisor,
+        )
+        assert scales == [(1.0, 1.0)]
+
+
+@pytest.mark.parametrize(
+    ("name", "allowed"),
+    [
+        (name, allowed)
+        for name, most in (
+            # 1 本だけを描く物は 6 枚で足りるので、尽きる所までにする
+            ("奇数の行", 4),
+            ("スクリプトと一緒", 4),
+            ("フィルタ", 6),
+            ("1 枚にまとめるグループ制御", 6),
+            ("直前オブジェクト", 6),
+            ("下に何も無い直前オブジェクト", 6),
+        )
+        for allowed in range(0, most + 1, 2)
+    ],
+)
+def test_a_full_gpu_still_shows_the_preview(
+    gl_context: OffscreenGLContext,
+    striped: MediaItem,
+    no_scripts: None,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    allowed: int,
+) -> None:
+    # 画面の大きさのバッファが取れない GPU では、解除を掛けずに今まで通り映す 投げると、画質を
+    # 落として動いていた作品が、解除を 1 つ足しただけで何も映らなくなる
+    # ``allowed`` は取れる枚数 合成先・効果の係・途中で足す層のどこで尽きても同じ
+    # 作りかけたバッファを残すと、試し直すたびに空きが減り、ほかの作品まで描けなくなる
+    alive: set[int] = set()
+    taken = 0
+    real_build, real_release = Framebuffer._build, Framebuffer.release
+
+    def build(self: Framebuffer) -> None:
+        nonlocal taken
+        if (self.width, self.height) == (320, 176):
+            taken += 1
+            if taken > allowed:
+                raise GLError(GL.GL_OUT_OF_MEMORY)
+        real_build(self)
+        alive.add(id(self))
+
+    def release(self: Framebuffer) -> None:
+        alive.discard(id(self))
+        real_release(self)
+
+    project = SCENES[name](striped)
+    plain = replace(
+        project,
+        timeline=replace(
+            project.timeline,
+            tracks=tuple(
+                replace(
+                    track,
+                    clips=tuple(
+                        replace(
+                            clip,
+                            effects=tuple(e for e in clip.effects if e.kind != "deinterlace"),
+                        )
+                        for clip in track.clips
+                    ),
+                )
+                for track in project.timeline.tracks
+            ),
+        ),
+    )
+    expected = _render(plain, gl_context, 2)
+    monkeypatch.setattr(Framebuffer, "_build", build)
+    monkeypatch.setattr(Framebuffer, "release", release)
+    monkeypatch.setattr(renderer_module, "_FULL_SIZE_IDLE", 2)
+    renderer = FrameRenderer(project, context=gl_context, quality=RenderQuality(2))
+    try:
+        seen = renderer.render(0)[..., :3].astype(np.float32)
+        assert taken > allowed, "枚数が足りてしまい、尽きたときの動きを見ていない"
+        assert renderer._full_size is None
+        assert np.abs(seen - expected).max() <= LIMIT
+        kept = len(alive)
+        tried = taken
+        # 待つ間は試さない 毎コマ試すと再生が止まる
+        renderer.render(0)
+        assert taken == tried
+        # 試し直しても、作りかけは残らない
+        taken = 0
+        for _ in range(3):
+            renderer.render(0)
+        assert taken > allowed
+        assert len(alive) == kept
+        # 空きが戻れば、解除の掛かった絵に戻る
+        allowed = 10**6
+        for _ in range(3):
+            restored = renderer.render(0)[..., :3].astype(np.float32)
+    finally:
+        renderer.close()
+    assert np.array_equal(restored, _render(project, gl_context, 2))
+    assert not alive
+
+
+def test_a_failed_effect_processor_releases_its_compositor(
+    gl_context: OffscreenGLContext, striped: MediaItem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 効果の係を作れないとき、先に作った合成先を放さないと、試し直すたびに GPU に 1 組ずつ残る
+    renderer = FrameRenderer(
+        _project(striped, _picture(striped, _deinterlace())),
+        context=gl_context,
+        quality=RenderQuality(2),
+    )
+    made: list[Compositor] = []
+    released: list[Compositor] = []
+    real_init, real_release = Compositor.__init__, Compositor.release
+
+    def init(self: Compositor, width: int, height: int, *, encoded: bool = False) -> None:
+        real_init(self, width, height, encoded=encoded)
+        made.append(self)
+
+    def release(self: Compositor) -> None:
+        released.append(self)
+        real_release(self)
+
+    def failing(self: EffectProcessor, *_: object) -> None:
+        raise GLError(GL.GL_OUT_OF_MEMORY)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Compositor, "__init__", init)
+        patch.setattr(Compositor, "release", release)
+        patch.setattr(EffectProcessor, "__init__", failing)
+        renderer.render(0)
+        assert made and made == released
+    renderer.close()
+
+
+def test_other_gl_errors_are_not_hidden(
+    gl_context: OffscreenGLContext, striped: MediaItem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # メモリのほかの失敗まで素通しの絵で隠すと、描く側の誤りが「解除が効かない」としか見えない
+    # 縮めた合成では失敗させない 両方で失敗させると、隠した後の描き直しが投げて見分けられない
+    real = FrameRenderer._draw_clip
+
+    def broken(self: FrameRenderer, *args: Any, **kwargs: Any) -> None:
+        if self._scale == (1.0, 1.0):
+            raise GLError(GL.GL_INVALID_OPERATION)
+        real(self, *args, **kwargs)
+
+    renderer = FrameRenderer(
+        _project(striped, _picture(striped, _deinterlace())),
+        context=gl_context,
+        quality=RenderQuality(2),
+    )
+    monkeypatch.setattr(FrameRenderer, "_draw_clip", broken)
+    try:
+        with pytest.raises(GLError):
+            renderer.render(0)
+    finally:
+        renderer.close()
 
 
 def test_a_work_without_it_never_makes_the_full_size_stage(

@@ -197,6 +197,13 @@ void main() {
         frag_color = texture(u_texture, v_uv);
         return;
     }
+    if (u_pixel_scale < 0.999) {
+        // 縮めた絵がここへ来るのは、画面の大きさで描く GPU のメモリが足りなかったときだけ（#655）
+        // 1 画素が画面の 2 行以上を混ぜた物で、偶奇で選ぶと全部の画素が同じ偶奇になり、片方の
+        // 方法は何もせず、もう片方は全部の行を混ぜて絵が崩れる そのまま通す
+        frag_color = texture(u_texture, v_uv);
+        return;
+    }
     float step_y = 1.0;
     // 行は絵の上から数える
     int row = int(floor(u_row_top - pixel.y));
@@ -261,7 +268,7 @@ def register_retouch_effects() -> None:
             fragment_shader=_DEINTERLACE,
             keeps_content=True,
             # 縮めた合成の 1 画素は画面の 2 行以上を混ぜた物で、行の偶奇で選ぶと全部の画素が同じ
-            # 偶奇になる シェーダはいつも画面の大きさの絵を受け取る
+            # 偶奇になる レンダラに画面の大きさで描かせる
             picks_rows=True,
         ),
         # 描くシェーダは持たない エンジンが種類を見て、クリップが最初から持つ配置（反転・変形）を
