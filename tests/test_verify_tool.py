@@ -77,6 +77,33 @@ def test_the_reasons_for_skips_are_gathered(verify: ModuleType) -> None:
     ]
 
 
+def test_the_same_reason_with_other_paths_is_one_line(verify: ModuleType) -> None:
+    """一時フォルダの場所まで理由に数えると、同じ理由が試験の数だけ並び、ほかの理由が埋もれる"""
+    refused = "リンクを作れない: [WinError 1314] 特権が無い"
+    output = "\n".join(
+        [
+            "short test summary info",
+            f"SKIPPED [1] tests/a.py:1: {refused}: 'C:\\\\1' -> 'D:\\\\2'",
+            f"SKIPPED [1] tests/b.py:1: {refused}: 'C:\\\\3' -> 'D:\\\\4'",
+            "SKIPPED [1] tests/c.py:1: 読めない: [Errno 2] 無い: '/tmp/5'",
+            "2 passed, 3 skipped in 1.00s",
+        ]
+    )
+    assert verify.skip_reasons(output)[1:] == [
+        "- 2 件 リンクを作れない: [WinError 1314] 特権が無い",
+        "- 1 件 読めない: [Errno 2] 無い",
+    ]
+
+
+def test_only_the_common_reasons_are_shown_next_to_the_result(verify: ModuleType) -> None:
+    """残りの件数を書かないと、並んだ理由だけで全部と読み、飛んだ試験の数が合わない"""
+    assert verify.skip_reasons(SKIPPED_OUTPUT, 1) == [
+        "飛ばした試験 6 件（確かめていない物）",
+        "- 5 件 GPU が無い: 理由の続き",
+        "- 1 件 ほかの理由 1 種類",
+    ]
+
+
 def test_no_skips_add_nothing(verify: ModuleType) -> None:
     """飛ばしていない回に「飛ばした」の見出しを出すと、何か確かめ損ねたように読める"""
     assert verify.skip_reasons("== short test summary info ==\n5 passed in 1.00s\n") == []

@@ -159,7 +159,7 @@ def _run_tests(
     print(completed.stdout, end="")
     print(completed.stderr, end="", file=sys.stderr)
     if skipped is not None:
-        skipped.extend(skip_reasons(completed.stdout))
+        skipped.extend(skip_reasons(completed.stdout, SHOWN_REASONS))
     returncode = completed.returncode
     if not any(_COUNTS.search(line) for line in _plain(completed.stdout).splitlines()):
         # 集計の行が無い回は、通ったのか落ちたのかを件数で読めない pytest が途中で止まった
@@ -209,23 +209,38 @@ def _plain(output: str) -> str:
 #: pytest の ``-rs`` の行 ``SKIPPED [件数] 場所: 理由`` 場所は行の番号が付かないこともある
 _SKIPPED = re.compile(r"^SKIPPED \[(\d+)\] .+?\.py(?::\d+)?: (.+)$")
 
+#: OS の誤りの文の終わりに付く場所（``: '元' -> '先'``） 一時フォルダの名前は試験ごとに違う
+_WHERE = re.compile(r":? '[^']*'(?: -> '[^']*')?$")
 
-def skip_reasons(output: str) -> list[str]:
+
+#: 結果のすぐ上に並べる理由の数 手元では理由が 90 種類ほどあり、全部を並べると結果の行が流れる
+#: 全部は pytest の出力と CI の要約に出る
+SHOWN_REASONS = 10
+
+
+def skip_reasons(output: str, most: int | None = None) -> list[str]:
     """飛ばした試験を理由ごとにまとめた行 多い順 1 本も飛ばしていなければ空（#587）
 
     理由は pytest が出す字のまま分ける 言い換えの表を持つと、理由が増えるたびに直す所が増える
+    終わりの場所だけは落とす 残すと、リンクを作れない機械で同じ理由が試験の数だけ並ぶ
+    ``most`` を渡すと多い方からその数だけを並べ、残りは件数だけを書く
     """
     # 落ちた試験が印刷した字を拾わないよう、pytest が名前を並べる所より後だけを読む
     _, found, listed = _plain(output).rpartition("short test summary info")
     counts: Counter[str] = Counter()
     for line in listed.splitlines() if found else []:
         if match := _SKIPPED.match(line):
-            counts[match[2].removeprefix("Skipped: ").strip()] += int(match[1])
+            reason = _WHERE.sub("", match[2].removeprefix("Skipped: ").strip())
+            counts[reason] += int(match[1])
     if not counts:
         return []
+    shown = counts.most_common(most)
+    left = counts.total() - sum(count for _, count in shown)
+    rest = [f"- {left} 件 ほかの理由 {len(counts) - len(shown)} 種類"] if left else []
     return [
         f"飛ばした試験 {counts.total()} 件（確かめていない物）",
-        *(f"- {count} 件 {reason}" for reason, count in counts.most_common()),
+        *(f"- {count} 件 {reason}" for reason, count in shown),
+        *rest,
     ]
 
 

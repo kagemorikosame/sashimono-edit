@@ -156,5 +156,5 @@ def install() -> None:
         # 預かった印の無い物は、pool.release が今までどおり消す
         pool.release(program)
 
-    Program.__init__ = build  # type: ignore[method-assign]
-    Program.release = release  # type: ignore[method-assign]
+    Program.__init__ = build  # type: ignore[method-assign,assignment]
+    Program.release = release  # type: ignore[method-assign,assignment]
