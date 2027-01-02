@@ -829,3 +829,12 @@ class TestSelfCheckTranslation:
         # 日本語訳を正しく積んだのに自己診断が落ちると、正しい配布物を配れない
         del qt_application
         assert selfcheck._qt_translation() == selfcheck.JAPANESE_CANCEL
+
+    def test_the_self_check_reads_past_the_key_mark(
+        self, qt_application: QApplication, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """壊れると、Linux の GNOME では訳せているのに、自己診断が毎回落ちたと言う（#688）"""
+        del qt_application
+        plain = QPushButton.text
+        monkeypatch.setattr(QPushButton, "text", lambda button: f"{plain(button)}(&C)")
+        assert selfcheck._qt_translation() == selfcheck.JAPANESE_CANCEL

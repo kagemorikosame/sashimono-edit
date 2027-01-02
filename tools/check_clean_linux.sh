@@ -59,6 +59,8 @@ inside() {
       local movie
       movie=$(find "$HOME_IN" -name '*.mp4' -size +1k | head -1)
       [ -n "$movie" ] || { echo "書き出した動画が無い"; exit 1; }
+      # X11 と Wayland で 2 度読み直す 前の作品が残っていると、CLI は上書きを断る
+      rm -f "$HOME_IN"/読み直し*.sme
       ./Sashimono-cli new "$HOME_IN/読み直し.sme"
       ./Sashimono-cli import "$HOME_IN/読み直し.sme" "$movie" -o "$HOME_IN/読み直し-2.sme"
       ./Sashimono-cli info "$HOME_IN/読み直し-2.sme" | tee /tmp/info.json

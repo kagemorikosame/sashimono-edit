@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -364,7 +365,9 @@ def _qt_translation() -> str:
         raise RuntimeError(f"{QT_TRANSLATION}.qm が見つからない")
     box = QMessageBox()
     box.setStandardButtons(QMessageBox.StandardButton.Cancel)
-    label = box.button(QMessageBox.StandardButton.Cancel).text()
+    # Linux の GNOME では「キャンセル(&C)」のように、キーの印が付いて返る 付いたまま比べると、
+    # 訳せているのに自己診断が落ちる
+    label = re.sub(r"\(&.\)$", "", box.button(QMessageBox.StandardButton.Cancel).text())
     # 英語でないことではなく日本語であることを見る 別の言語の翻訳を積み違えても
     # 「英語ではない」で通ってしまう
     if label != JAPANESE_CANCEL:
