@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -42,6 +43,7 @@ from sashimono.engine.cache.store import CacheStore
 from sashimono.engine.decode import VideoDecoder, probe_media
 from sashimono.engine.gpu import GLContextError, OffscreenGLContext
 from sashimono.engine.render import FrameRenderer
+from tests.color_bars import skip_without_libx264
 from tests.media_fixtures import (
     SampleMedia,
     decode_all_frames,
@@ -297,6 +299,78 @@ class TestMakingOne:
         finally:
             proxy_module._transcode = original
         assert len(tried) == 1, f"やめたのに {len(tried)} 個の候補を試した: {tried}"
+
+    def test_falling_back_says_why(
+        self, sample_av: SampleMedia, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、GPU で作れずに CPU で何倍も待った時に、理由がどこにも残らない
+        skip_without_libx264()
+        original = proxy_module._transcode
+
+        def broken_gpu(source: Path, target: Path, *, codec: str, **options: Any) -> bool:
+            if codec == "h264_nvenc":
+                raise OSError("駆動が断った")
+            return original(source, target, codec=codec, **options)
+
+        monkeypatch.setattr(proxy_module, "_transcode", broken_gpu)
+        told: list[str] = []
+        made = create_proxy(
+            sample_av.path,
+            tmp_path / "proxy.mp4",
+            height=120,
+            codecs=("h264_nvenc", "libx264"),
+            fell_back=told.append,
+        )
+        assert made is not None
+        assert told == ["h264_nvenc では控えを作れなかった: OSError: 駆動が断った"]
+
+    def test_a_quiet_failure_says_why_too(
+        self, sample_av: SampleMedia, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 壊れると、例外を出さずに作れなかった GPU から CPU へ移った時だけ理由が残らない
+        skip_without_libx264()
+        original = proxy_module._transcode
+
+        def quiet_gpu(source: Path, target: Path, *, codec: str, **options: Any) -> bool:
+            return codec != "h264_nvenc" and original(source, target, codec=codec, **options)
+
+        monkeypatch.setattr(proxy_module, "_transcode", quiet_gpu)
+        told: list[str] = []
+        made = create_proxy(
+            sample_av.path,
+            tmp_path / "proxy.mp4",
+            height=120,
+            codecs=("h264_nvenc", "libx264"),
+            fell_back=told.append,
+        )
+        assert made is not None
+        assert told == ["h264_nvenc では控えを作れなかった: 映る絵が 1 枚もできなかった"]
+
+    @pytest.mark.parametrize(("usable", "told"), [("libx264", 1), ("h264_nvenc", 0)])
+    def test_only_a_skipped_encoder_is_blamed(
+        self,
+        sample_av: SampleMedia,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        usable: str,
+        told: int,
+    ) -> None:
+        # 壊れると、NVENC で作れているのに、後に控える AMF の不調が「GPU が使えなかった」と残る
+        monkeypatch.setattr(proxy_module, "proxy_codecs", lambda _priority: [usable])
+        monkeypatch.setattr(
+            "sashimono.engine.encoders.probe_troubles", lambda: {"h264_amf": "落ちた"}
+        )
+        monkeypatch.setattr(proxy_module, "create_proxy", lambda *_args, **_options: None)
+        notes: list[str] = []
+        monkeypatch.setattr(
+            "sashimono.fault_log.note", lambda text, *, source: notes.append(f"{source} {text}")
+        )
+        builder = ProxyBuilder(ProxyStore(CacheStore(tmp_path)))
+        builder._make(_media(sample_av.path, 3840, 2160), lambda _value: None, lambda: False)
+        builder.close()
+        assert len(notes) == told
+        # 残すのは作る前なので、作れたとは書かない（ここでは何も作れていない）
+        assert all("h264_amf は落ちた" in note and "書いた" not in note for note in notes)
 
     def test_it_reports_progress(self, sample_av: SampleMedia, tmp_path: Path) -> None:
         # 控えを作る進み具合が 100% まで行かないか途中で戻ると、

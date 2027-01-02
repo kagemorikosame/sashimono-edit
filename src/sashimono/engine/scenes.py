@@ -32,6 +32,7 @@ import av
 import av.error
 import numpy as np
 
+from sashimono.engine.colorspace import reformatted
 from sashimono.engine.decode.probe import media_origin, moving_pictures
 from sashimono.engine.decode.rational import as_fraction
 from sashimono.engine.subject import SubjectScan, SubjectTrack, sample_grid, skin_mask
@@ -439,7 +440,7 @@ def _luma(frame: av.VideoFrame) -> np.ndarray:
         # 大きさでも絵の端まで拾う（#407）
         picked = rows[np.ix_(sample_grid(frame.height, height), sample_grid(frame.width, width))]
         return np.ascontiguousarray(picked, np.uint8)
-    return frame.reformat(width=width, height=height, format="gray").to_ndarray()
+    return reformatted(frame, width=width, height=height, pixel_format="gray").to_ndarray()
 
 
 def _histogram(luma: np.ndarray) -> np.ndarray:

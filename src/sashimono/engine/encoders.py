@@ -48,6 +48,7 @@ __all__ = [
     "remembered",
     "retry_unsettled",
     "trouble_notice",
+    "trouble_reasons",
     "unsettled",
     "usable",
     "usable_encoders",
@@ -416,17 +417,25 @@ def probe_troubles() -> dict[str, str]:
         return dict(_troubles)
 
 
-def trouble_notice(names: Iterable[str]) -> str | None:
-    """``names`` のうち確かめで落ちたか固まった物があれば、利用者への知らせの文 無ければ ``None``
+def trouble_reasons(names: Iterable[str]) -> str | None:
+    """``names`` のうち確かめで落ちたか固まった物と、その訳 無ければ ``None``
 
-    書き出しと控えで同じ文にする 片方だけ「再起動で直る」を書き忘れると、利用者は
-    GPU が壊れたのか設定の誤りなのか分からない
+    書く前に残す記録（控えの作成）が使う :func:`trouble_notice` は書き終えた後の文なので、
+    書く前に残すと、何も書けずに終わった時も「ほかのエンコーダで書いた」と読める
     """
     troubles = probe_troubles()
     hit = [name for name in dict.fromkeys(names) if name in troubles]
-    if not hit:
+    return " / ".join(f"{name} は{troubles[name]}" for name in hit) or None
+
+
+def trouble_notice(names: Iterable[str]) -> str | None:
+    """``names`` に使えなかった物があれば、書き出した後に見せる知らせの文 無ければ ``None``
+
+    「再起動で直る」まで書く 無いと、利用者は GPU が壊れたのか設定の誤りなのか分からない
+    """
+    reasons = trouble_reasons(names)
+    if reasons is None:
         return None
-    reasons = " / ".join(f"{name} は{troubles[name]}" for name in hit)
     return (
         f"GPU のエンコーダが使えなかったので、ほかのエンコーダで書いた（{reasons}）"
         " GPU の駆動の不調のことが多く、PC を再起動すると直ることがある"

@@ -467,13 +467,19 @@ class TestProxyCandidates:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         # 渡さないと、設定で選んだ優先が控えの作成にだけ効かない
-        seen: list[str] = []
+        seen: list[tuple[str, ...]] = []
         done = threading.Event()
 
-        def fake(*_args: object, encoder_priority: str, **_kwargs: object) -> None:
-            seen.append(encoder_priority)
+        def fake(*_args: object, codecs: tuple[str, ...], **_kwargs: object) -> None:
+            seen.append(codecs)
             done.set()
 
+        # 優先が問う時に渡り、答えが作る側へ届くことを見る
+        monkeypatch.setattr(
+            proxy,
+            "proxy_codecs",
+            lambda priority: ["libx264" if priority == PRIORITY_CPU else "h264_nvenc"],
+        )
         monkeypatch.setattr(proxy, "create_proxy", fake)
         builder = proxy.ProxyBuilder(
             proxy.ProxyStore(CacheStore(tmp_path), height=120), encoder_priority=PRIORITY_CPU
@@ -499,4 +505,4 @@ class TestProxyCandidates:
             assert done.wait(30)
         finally:
             builder.close()
-        assert seen == [PRIORITY_CPU]
+        assert seen == [("libx264",)]

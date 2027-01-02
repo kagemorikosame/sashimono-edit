@@ -125,6 +125,7 @@ import av.error
 import av.video.stream
 import numpy as np
 
+from sashimono import fault_log
 from sashimono.core.model import MediaId, MediaItem, Project, SceneId
 from sashimono.core.model.timeline import Timeline
 from sashimono.engine.cache.progress import JobBoard, ProgressSnapshot
@@ -138,6 +139,7 @@ from sashimono.engine.encoders import (
     MonotonicProgress,
     encoder_options,
     order_by_priority,
+    trouble_reasons,
     usable_encoders,
 )
 from sashimono.engine.worker import WorkerUnavailableError, run_in_process
@@ -487,6 +489,7 @@ def create_proxy(
     progress: Callable[[float], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
     working: Path | None = None,
+    fell_back: Callable[[str], None] | None = None,
 ) -> Path | None:
     """``source`` の映像を縮めて ``target`` へ書く 作れなければ ``None``
 
@@ -506,6 +509,9 @@ def create_proxy(
 
     ``working`` は書きかけの場所 別のプロセスで作るときに親が決めて渡す 子を止めたときに
     消す物を、親の側で知っておくため
+
+    ``fell_back`` は、候補の 1 つで作れずに次へ移る（か諦める）ときに理由の文を受ける
+    GPU で作れずに CPU で作ると何倍も待つのに、黙って移ると理由が誰にも分からない
     """
     if codec is not None:
         names = [codec]
@@ -543,10 +549,14 @@ def create_proxy(
             if made and (should_cancel is None or not should_cancel()):
                 working.replace(target)
                 return target
-        except (av.error.FFmpegError, OSError, ValueError):
+            # 例外を出さずに作れないこともある（1 枚も復号できない控えになった など）
+            if not made and fell_back is not None and not (should_cancel and should_cancel()):
+                fell_back(f"{name} では控えを作れなかった: 映る絵が 1 枚もできなかった")
+        except (av.error.FFmpegError, OSError, ValueError) as exc:
             # このコーデックでは作れなかった 次の候補へ移るので、ここで投げると
             # NVENC が使えない環境で控えが一切作れなくなる
-            pass
+            if fell_back is not None:
+                fell_back(f"{name} では控えを作れなかった: {type(exc).__name__}: {exc}")
         working.unlink(missing_ok=True)
         if should_cancel is not None and should_cancel():
             # やめると言われている 次の候補を試さない 試すと、候補の数だけ
@@ -564,6 +574,7 @@ def proxy_job(
     *,
     progress: Callable[[float], None],
     should_cancel: Callable[[], bool],
+    publish: Callable[[str], None] | None = None,
     source: str,
     target: str,
     working: str,
@@ -584,6 +595,7 @@ def proxy_job(
         progress=progress,
         should_cancel=should_cancel,
         working=Path(working),
+        fell_back=publish,
     )
     return str(made) if made is not None else None
 
@@ -828,6 +840,8 @@ class ProxyBuilder:
         #: 子のプロセスを起こせなかった 以後はスレッドで作る 毎回起こし直して失敗すると、
         #: 素材ごとに起動の失敗を待つことになる
         self._process_broken = False
+        #: 記録へ残した「GPU で作れなかった」理由 係のスレッドだけが触る
+        self._told: set[str] = set()
         # どの作り手のエンコーダを先に試すか（#365） 本人の設定から来る 変えたときは
         # 呼ぶ側が作り直す（大きさを変えたときと同じ） 途中で替えられる形にすると、
         # 走っている変換と次の変換で選び方が混ざる
@@ -1094,11 +1108,29 @@ class ProxyBuilder:
         target = self._store.prepare(media)
         # 1 本目の映像だけを控えにする 読む側（レンダラ）も 1 本目を指すクリップにしか渡さない
         stream_index = media.video_streams[0].index if media.video_streams else None
+
+        def fell_back(reason: str) -> None:
+            # 同じ理由は 1 度だけ 素材の数だけ残すと、診断情報に載る新しい 5 件が埋まる
+            if reason in self._told:
+                return
+            self._told.add(reason)
+            _log.warning("%s", reason)
+            fault_log.note(reason, source="sashimono-proxy")
+
+        # 確かめで落ちたか間に合わなかった GPU は候補に入らない その時も理由を残す
+        # 見るのは、選んだ物より先に試すはずだった物だけ 後ろの物の不調は選び方に関わらず、
+        # 残すと「GPU が使えなかったので」と違う訳を書くことになる
+        # 候補を問うのはここの 1 度だけ 後でもう 1 度問うと、時間切れの GPU を確かめ直して
+        # 変換の始まりがさらに遅れることがある
+        codecs = tuple(proxy_codecs(self._encoder_priority))
+        wanted = order_by_priority(list(CODEC_PREFERENCE), self._encoder_priority)
+        skipped = trouble_reasons(wanted[: wanted.index(codecs[0])] if codecs else wanted)
+        if skipped is not None:
+            fell_back(f"確かめで使えなかったエンコーダを、控えの候補から外した: {skipped}")
+        if not codecs:
+            return None
         if self.separate_process:
-            # 試すのは親の側で 1 度だけ（:func:`usable_encoders` が覚える） 子は渡された順に試す
-            codecs = tuple(proxy_codecs(self._encoder_priority))
-            if not codecs:
-                return None
+            # 試すのは親の側だけ 子は渡された順に試す
             working = working_path(target)
             try:
                 made = run_in_process(
@@ -1113,6 +1145,7 @@ class ProxyBuilder:
                     },
                     progress=report,
                     should_cancel=cancelled,
+                    partial=fell_back,
                     name="sashimono-proxy",
                 )
             except WorkerUnavailableError as exc:
@@ -1131,9 +1164,10 @@ class ProxyBuilder:
             target,
             height=self._store.height,
             stream_index=stream_index,
-            encoder_priority=self._encoder_priority,
+            codecs=codecs,
             progress=report,
             should_cancel=cancelled,
+            fell_back=fell_back,
         )
 
     def set_long_gop(self, enabled: bool) -> None:
