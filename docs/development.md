@@ -58,6 +58,16 @@ CPU の取り合いで落ちることがある 同じワーカーにまとめた
 `@pytest.mark.xdist_group("名前")` を付ける（`--dist loadgroup` で効く）
 遅いテストの上位 30 本は、毎回 pytest の出力の最後（`slowest 30 durations`）に出る
 
+飛ばした試験は、`verify.py` の結果のすぐ上と CI の要約に、理由ごとの件数で出る（#587） 「すべて通過」は
+走った試験が通ったという意味なので、GPU や ffmpeg の無い機械では、何を確かめていないかをここで見る
+
+たまにだけ落ちる試験は、1 回の検証では直ったかが分からない 何十回も走らせて確かめる（#656）
+1 回ごとに別の pytest を起こし、4 つずつ並べる 飛ばしただけの回は通ったと数えない
+
+```
+.venv\Scripts\python.exe tools\repeat_tests.py --times 50 tests/external/test_pipe.py
+```
+
 試験の窓は画面へ出さない（`tests/offscreen_windows.py` の `OffScreenWindows` conftest が
 掛ける） 出すと、走らせるたびに編集画面が数百回出ては消え、本人の作業の前へ割り込む
 窓は Qt の上では表示中のまま（大きさ・前面化・GL の描画も今まで通り）で、Windows の画面に
@@ -98,14 +108,27 @@ CI（`.github/workflows/ci.yml`）は同じ `tools/verify.py` を 3 つの OS �
 |---|---|---|
 | Windows | PR・main への push・夜・手動 | `verify (3.12)`・`verify (3.14)`（main の必須の検査） |
 | Linux（ubuntu） | PR・main への push・夜・手動 | `verify-ubuntu (3.12)`・`verify-ubuntu (3.14)` |
-| macOS | main への push・夜・手動（PR では走らせない 実行機が重いため） | `verify-macos (3.12 1/2)`・`(3.12 2/2)`・`verify-macos (3.14 1/2)`・`(3.14 2/2)` |
+| macOS | main への push・手動は 3.14 だけ 夜は 3.12 と 3.14 の両方（PR では走らせない 実行機が重いため） | `verify-macos (3.14 1/4)`〜`(3.14 4/4)` 夜は `(3.12 1/4)`〜`(3.12 4/4)` も |
 
 - 必須の検査の名前は Windows の 2 本のまま変えない ブランチ保護が名前で見ているので、変えると main へマージできなくなる
-- OS は matrix の 1 か所にまとめてある 全部の OS に効かせたい段（Rust の拡張を組む #607 など）は 1 か所に書けばよい
-- PR で macOS を確かめたいときは、そのブランチで手動で回す（`gh workflow run ci.yml --ref <ブランチ>`）
+- どの OS と Python を何組に分けて走らせるかは `tools/ci_matrix.py` の 1 か所で決める `ci.yml` の中に式で書くと、
+  組の数と台数がずれても試験で見張れない（見張りは `tests/test_ci_matrix.py` #687） 全部の OS に効かせたい段
+  （Rust の拡張を組む #607 など）は `ci.yml` の 1 か所に書けばよい
+- macOS の 3.12 を夜だけにするのは、同じ時に走れる台数が限られ、push で 2 つとも回すと待ち時間が延びるため
+  （本人の決定 2027-01-02） macOS の 3.12 だけの壊れ方は次の朝に分かる
+- PR で macOS を確かめたいときは、そのブランチで macOS だけを手動で回す Windows と Linux は PR の分で足りる
+
+```
+gh workflow run ci.yml --ref <ブランチ> -f os=macos
+```
+
+- 手動の入力は `os`（`all`・`windows`・`ubuntu`・`macos`）と `python`（`push` は push と同じ組み合わせ・`both`・`3.12`・`3.14`）
+  `tests` に試験の名前を書くと、検証の代わりに `tools/repeat_tests.py` でその試験だけを `times` 回繰り返す 手元に無い
+  OS でたまに落ちる試験を捕まえる時と、遅い試験を軽くした前と後を測る時に使う 検査の名前は `repeat-macos (3.14)` のように
+  変わり、必須の検査の代わりにはならない
 - Linux は xvfb の仮の画面の上で走らせ、PySide6 の X の部品と PortAudio を apt で入れる GL は Mesa のソフトウェアの描き手（llvmpipe）
 - 描く試験は Linux と macOS で走る macOS の GL は Apple Software Renderer（4.1 まで #678）で、CPU で描くので長い
-  試験を 2 組に分けて 2 台で走らせる 組は `SASHIMONO_TEST_PART`（`1/2`・`2/2`）で選び、試験の名前から決まる
+  試験を 4 組に分けて 4 台で走らせる 組は `SASHIMONO_TEST_PART`（`1/4`〜`4/4`）で選び、試験の名前から決まる
   （`tests/parts.py`） Windows の実行機には求める版の OpenGL が無く、描く試験は飛ぶ
 - macOS の実行機は 15 に留める 26 の Apple silicon では、GPU の無い機械の OpenGL を Qt 6.12 が壊れていると見て、
   窓の GL（`QOpenGLWidget`）を断る

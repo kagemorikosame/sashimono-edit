@@ -1,7 +1,8 @@
 """試験を何組かに分けて、その 1 組だけを走らせる（#678）
 
-macOS の CI は GPU が無く、描く試験を CPU で描くので、全部を 1 台で回すと 1 時間を越える
-2 台に分けて、合わせて全部になるように走らせる 手元と Windows・Linux の CI では分けない
+macOS の CI は GPU が無く、描く試験を CPU で描くので、全部を 1 台で回すと 2 時間を越える
+何台かに分けて（数は tools/ci_matrix.py）、合わせて全部になるように走らせる
+手元と Windows・Linux の CI では分けない
 """
 
 from __future__ import annotations

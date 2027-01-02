@@ -36,7 +36,9 @@ on:
 concurrency:
   # 同じブランチへ続けて push したとき、古い実行を止める 手動は選んだ物ごとに分ける
   # 分けないと、macOS の検証の途中で Linux の試験を繰り返すだけで、macOS が止まる
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.os }}-${{ inputs.python }}-${{ inputs.tests }}
+  # 繰り返しの回は実行の番号で分ける 試験の名前を入れると、長い時に GitHub の字数の上限を越えて
+  # 実行そのものが始まらない
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.os }}-${{ inputs.python }}-${{ inputs.tests && github.run_id }}
   cancel-in-progress: true
 
 jobs:
