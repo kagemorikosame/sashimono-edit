@@ -580,6 +580,9 @@ def test_a_stuck_screen_job_still_returns(host: FakeHost, monkeypatch: pytest.Mo
     from sashimono.ai import bridge as bridge_module
 
     bridge = ExternalBridge(host)
+    # 待ちは区切って回る（WAIT_SLICE） 期限を残すと、すぐ返る下の合図の上で、期限の 60 秒が
+    # 過ぎるまで空回りし、CPU を 1 つ塞ぐ 期限が過ぎた後の道を見る試験なので、始めから切らしておく
+    bridge.call_timeout = 0.0
     release = threading.Event()
     started = threading.Event()
     claimed = threading.Event()

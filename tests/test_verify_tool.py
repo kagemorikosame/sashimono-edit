@@ -44,6 +44,92 @@ def test_the_counts_and_the_failed_names_are_kept(verify: ModuleType) -> None:
     ]
 
 
+#: -rs を付けた時の終わりの並び Windows の道の区切りと、行の番号の無い場所も入れる
+SKIPPED_OUTPUT = """\
+SKIPPED [9] tests/fake.py:1: 試験が印刷した字
+=========================== short test summary info ===========================
+SKIPPED [2] tests\\engine\\test_gl.py:30: GPU が無い: 理由の続き
+SKIPPED [1] tests/test_media.py:12: ffmpeg が無い
+SKIPPED [3] tests/engine/test_more.py: GPU が無い: 理由の続き
+FAILED tests/test_x.py::test_y - AssertionError
+1 failed, 5 passed, 6 skipped in 3.10s
+"""
+
+
+def test_the_reasons_for_skips_are_gathered(verify: ModuleType) -> None:
+    """飛ばした理由が無いと、GPU の無い機械で描く試験が丸ごと飛んでも「通った」と読む（#587）
+
+    理由ごとに足して多い順に並べ、落ちた試験の名前とは分ける
+    """
+    assert verify.skip_reasons(SKIPPED_OUTPUT) == [
+        "飛ばした試験 6 件（確かめていない物）",
+        "- 5 件 GPU が無い: 理由の続き",
+        "- 1 件 ffmpeg が無い",
+    ]
+    assert verify.summarize(SKIPPED_OUTPUT, "3.12") == [
+        "### Python 3.12: 1 failed, 5 passed, 6 skipped in 3.10s",
+        "- FAILED tests/test_x.py::test_y - AssertionError",
+        "",
+        "飛ばした試験 6 件（確かめていない物）",
+        "",
+        "- 5 件 GPU が無い: 理由の続き",
+        "- 1 件 ffmpeg が無い",
+    ]
+
+
+def test_no_skips_add_nothing(verify: ModuleType) -> None:
+    """飛ばしていない回に「飛ばした」の見出しを出すと、何か確かめ損ねたように読める"""
+    assert verify.skip_reasons("== short test summary info ==\n5 passed in 1.00s\n") == []
+    assert verify.skip_reasons("5 passed in 1.00s\n") == []
+
+
+def test_the_real_pytest_lists_the_reasons(verify: ModuleType, tmp_path: Path) -> None:
+    """渡す引数から s を落とすか、pytest が書き方を変えると、理由が黙って 1 つも出なくなる"""
+    (tmp_path / "test_one.py").write_text(
+        "import pytest\n"
+        "@pytest.mark.skip(reason='印の理由')\n"
+        "def test_marked():\n    pass\n"
+        "def test_called():\n    pytest.skip('呼んだ理由')\n",
+        encoding="utf-8",
+    )
+    (pytest_step,) = [arguments for name, arguments in verify.STEPS if name == "pytest"]
+    environment = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    completed = subprocess.run(
+        [sys.executable, *pytest_step, "-p", "no:cacheprovider", str(tmp_path)],
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+        cwd=tmp_path,
+        env={**environment, "PYTHONIOENCODING": "utf-8"},
+    )
+    assert sorted(verify.skip_reasons(completed.stdout)[1:]) == [
+        "- 1 件 印の理由",
+        "- 1 件 呼んだ理由",
+    ]
+
+
+def test_the_reasons_are_shown_next_to_the_result(
+    verify: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """手元では pytest の出力が後の段に流れる 結果の隣に無いと「すべて通過」だけを見て、
+    飛んだ試験まで確かめたと思う 飛ばしただけでは落とさない
+    """
+
+    def run(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        output = SKIPPED_OUTPUT.replace("1 failed, ", "")
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    monkeypatch.setattr(verify.subprocess, "run", run)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    assert verify.main() == 0
+    assert capsys.readouterr().out.splitlines()[-4:] == [
+        "飛ばした試験 6 件（確かめていない物）",
+        "- 5 件 GPU が無い: 理由の続き",
+        "- 1 件 ffmpeg が無い",
+        "すべて通過",
+    ]
+
+
 @pytest.mark.parametrize(
     "counts",
     [

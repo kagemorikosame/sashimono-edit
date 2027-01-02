@@ -176,7 +176,8 @@ def test_ci_checks_the_shipped_dependencies_on_every_pull_request() -> None:
     assert "if: matrix.python == '3.14'" in step
     written = ci.index("--write-constraints build/constraints.txt")
     assert written < pinned < ci.index("python tools/verify.py")
-    assert '"3.14"' in ci
+    # 走らせる Python は tools/ci_matrix.py が決める
+    assert '"3.14"' in (ROOT / "tools" / "ci_matrix.py").read_text(encoding="utf-8")
 
 
 #: package.yml の検証を走らせる条件 タグ（release.yml から呼ばれたとき github.ref と

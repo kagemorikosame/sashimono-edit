@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 if isinstance(sys.stdout, io.TextIOWrapper):
@@ -35,9 +36,10 @@ STEPS: list[tuple[str, list[str]]] = [
     # -q は pyproject の addopts にもある 2 つ重ねると集計の行まで消えるので、ここでは
     # 足さない -rfE は落ちたテストと、準備で落ちたテスト（ERROR）の名前を最後に並べる
     # （CI の要約に写す） -rf だけでは ERROR の行が出ず、要約に名前が載らなかった
+    # s は飛ばした試験の理由を並べる（#587） 無いと、飛んだだけの試験を通ったと取り違える
     # --durations は遅いテストの上位を出す 手元と CI で飛ぶテストが違い、手元の内訳では
     # CI の時間を説明できなかった（#239） CI のログに残せば、遅くなったときに原因を追える
-    ("pytest", ["-m", "pytest", "-rfE", "--durations=30"]),
+    ("pytest", ["-m", "pytest", "-rfEs", "--durations=30"]),
     # 文章に句点を使わない約束 データとしての句点は見ない（tools/punctuation.py）
     ("句点", ["tools/punctuation.py"]),
     # 試験に壊れたときに何が起きるかを書き添える約束（tools/test_notes.py #363）
@@ -71,12 +73,13 @@ def own_environment(root: Path, base: dict[str, str] | None = None) -> dict[str,
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
     failures: list[str] = []
+    skipped: list[str] = []
     environment = own_environment(root)
 
     for name, arguments in STEPS:
         print(f"\n=== {name} ===", flush=True)
         if name == "pytest":
-            returncode = _run_tests(root, arguments, environment)
+            returncode = _run_tests(root, arguments, environment, skipped)
         else:
             returncode = subprocess.run(
                 [sys.executable, *arguments], cwd=root, check=False, env=environment
@@ -85,6 +88,10 @@ def main() -> int:
             failures.append(name)
 
     print()
+    # 結果の行のすぐ上に出す pytest の出力の中だけだと、後の段に流されて「すべて通過」しか
+    # 目に入らず、GPU や ffmpeg の無い機械で飛んだ試験まで確かめたと思わせる（#587）
+    for line in skipped:
+        print(line)
     if failures:
         print("失敗: " + "、".join(failures))
         return 1
@@ -121,8 +128,12 @@ def pytest_arguments(arguments: list[str], environment: dict[str, str]) -> list[
     return [*arguments, "-n", workers, "--dist", "loadgroup", "--max-worker-restart=0"]
 
 
-def _run_tests(root: Path, arguments: list[str], base: dict[str, str]) -> int:
+def _run_tests(
+    root: Path, arguments: list[str], base: dict[str, str], skipped: list[str] | None = None
+) -> int:
     """pytest を回し、件数と落ちたテストの名前を CI の要約にも残す
+
+    ``skipped`` を渡すと、飛ばした試験の理由の行（:func:`skip_reasons`）を足す
 
     CI はこれとは別に件数を取るためだけにもう 1 度 pytest を回していた 時間が倍に
     なるうえ、たまにだけ落ちるテストを踏む回数も倍になる（PR #12） 1 回で済ませる
@@ -147,6 +158,8 @@ def _run_tests(root: Path, arguments: list[str], base: dict[str, str]) -> int:
     )
     print(completed.stdout, end="")
     print(completed.stderr, end="", file=sys.stderr)
+    if skipped is not None:
+        skipped.extend(skip_reasons(completed.stdout))
     returncode = completed.returncode
     if not any(_COUNTS.search(line) for line in _plain(completed.stdout).splitlines()):
         # 集計の行が無い回は、通ったのか落ちたのかを件数で読めない pytest が途中で止まった
@@ -193,15 +206,42 @@ def _plain(output: str) -> str:
     return _ANSI.sub("", output)
 
 
+#: pytest の ``-rs`` の行 ``SKIPPED [件数] 場所: 理由`` 場所は行の番号が付かないこともある
+_SKIPPED = re.compile(r"^SKIPPED \[(\d+)\] .+?\.py(?::\d+)?: (.+)$")
+
+
+def skip_reasons(output: str) -> list[str]:
+    """飛ばした試験を理由ごとにまとめた行 多い順 1 本も飛ばしていなければ空（#587）
+
+    理由は pytest が出す字のまま分ける 言い換えの表を持つと、理由が増えるたびに直す所が増える
+    """
+    # 落ちた試験が印刷した字を拾わないよう、pytest が名前を並べる所より後だけを読む
+    _, found, listed = _plain(output).rpartition("short test summary info")
+    counts: Counter[str] = Counter()
+    for line in listed.splitlines() if found else []:
+        if match := _SKIPPED.match(line):
+            counts[match[2].removeprefix("Skipped: ").strip()] += int(match[1])
+    if not counts:
+        return []
+    return [
+        f"飛ばした試験 {counts.total()} 件（確かめていない物）",
+        *(f"- {count} 件 {reason}" for reason, count in counts.most_common()),
+    ]
+
+
 def summarize(output: str, version: str) -> list[str]:
-    """pytest の出力から、要約に書く行を作る 集計の行と、落ちたテストの名前"""
+    """pytest の出力から、要約に書く行を作る 集計の行・落ちたテストの名前・飛ばした理由"""
     lines = [line for line in _plain(output).splitlines() if line.strip()]
     counts = next(
         (line for line in reversed(lines) if _COUNTS.search(line)),
         "集計の行が見つからない（pytest が途中で止まった）",
     )
     failed = [f"- {line}" for line in lines if line.startswith(("FAILED", "ERROR"))]
-    return [f"### Python {version}: {counts.strip('= ')}", *failed]
+    skipped = skip_reasons(output)
+    if skipped:
+        # 空の行で分ける 続けて書くと、Markdown では落ちた試験と同じ並びの続きに見える
+        skipped = ["", skipped[0], "", *skipped[1:]]
+    return [f"### Python {version}: {counts.strip('= ')}", *failed, *skipped]
 
 
 if __name__ == "__main__":
