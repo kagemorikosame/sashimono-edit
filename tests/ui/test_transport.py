@@ -7,13 +7,16 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 
 import pytest
 import shiboken6
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
+from sashimono.core.model import Clip, Project, ProjectSettings, Track, TrackKind
 from sashimono.core.timebase import FrameRate
+from sashimono.ui.main_window import MainWindow
 from sashimono.ui.theme import Colors
 from sashimono.ui.transport import TransportBar, transport_icon
 
@@ -105,3 +108,18 @@ class TestTransportButtons:
             left = weight(image, range(24, 32))
             right = weight(image, range(32, 40))
             assert (left < right) is pointing_left, name
+
+
+def test_a_project_opened_at_launch_shows_its_length(qt_application: QApplication) -> None:
+    """壊れると、ファイルから起動した作品の全体の長さが、最初の編集まで 0 と出る"""
+    del qt_application
+    track = Track(TrackKind.MIXED, "レイヤー 1", (Clip(timeline_start=0, duration=120),))
+    project = Project.create(ProjectSettings())
+    project = project.with_timeline(replace(project.timeline, tracks=(track,)))
+    window = MainWindow(project, confirm_unsaved=False)
+    try:
+        shown = [label.text() for label in window._transport.findChildren(QLabel)]
+        assert "00:00:04:00" in shown
+    finally:
+        window.close()
+        window.deleteLater()

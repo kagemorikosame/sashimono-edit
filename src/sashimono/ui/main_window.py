@@ -937,6 +937,9 @@ class MainWindow(QMainWindow):
         self._preview.set_keyframe_drag(self._preferences.keyframe_drag)
         self._preview.set_snap(self._preferences.preview_snap, self._preferences.snap_distance)
         self._transport = TransportBar(project.rate, self)
+        # 起動と一緒に開いた作品は「変わった」の合図を通らない ここで渡さないと、最初の編集まで
+        # 全体の長さが 0 のまま出る
+        self._transport.set_duration(project.duration)
         self._timeline = TimelineView(project, self._analyzer, self)
         self._timeline.set_value_lines(self._preferences.value_lines)
         self._timeline.set_detail_min_width(self._preferences.detail_min_width)

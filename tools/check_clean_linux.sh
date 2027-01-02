@@ -143,8 +143,11 @@ WESTON_DISPLAY=:98
 Xvfb "$WESTON_DISPLAY" -screen 0 1600x900x24 -nolisten tcp -ac > "$report/xvfb-weston.log" 2>&1 &
 children+=($!)
 wait_for 30 xdpyinfo -display "$WESTON_DISPLAY" || { fail "weston のための Xvfb が起きない"; exit 1; }
-DISPLAY="$WESTON_DISPLAY" XDG_RUNTIME_DIR="$runtime" weston --backend=x11 \
-  --socket=wayland-check --fullscreen --idle-time=0 > "$report/weston.log" 2>&1 &
+# 窓の管理が居ないと、weston の窓へキーの行き先（フォーカス）を移せない
+DISPLAY="$WESTON_DISPLAY" openbox > "$report/openbox-weston.log" 2>&1 &
+children+=($!)
+DISPLAY="$WESTON_DISPLAY" XDG_RUNTIME_DIR="$runtime" weston --backend=x11 --renderer=pixman \
+  --socket=wayland-check --width=1500 --height=840 --idle-time=0 > "$report/weston.log" 2>&1 &
 children+=($!)
 wait_for 30 test -S "$runtime/wayland-check" || { fail "weston が起きない"; exit 1; }
 chmod 711 "$runtime"
@@ -211,6 +214,18 @@ else
   tail -40 "$report/cli.log"
 fi
 
+# キーの行き先を本体の窓へ移す 押すのは、押しても何も起きないオブジェクト設定の空いた所
+# weston では、1 度目は weston の窓が前に来るだけで、中の窓まで届かないことがある
+focus_window() {
+  local x
+  for x in 1290 1300; do
+    DISPLAY="$1" xdotool mousemove "$x" 300
+    sleep 1
+    DISPLAY="$1" xdotool click 1
+    sleep 1
+  done
+}
+
 # 窓で作品を開き、Ctrl+E から書き出し、読み直して、閉じる $2 は窓の出る X11 の画面
 check_window() {
   local platform="$1" screen="$2" code=0 app
@@ -230,9 +245,14 @@ check_window() {
   # Wayland の窓は外から名前で探せないので、起動に足りる時間を待つ
   sleep 20
   DISPLAY="$screen" import -window root "$report/window-$platform.png" || true
+  focus_window "$screen"
   DISPLAY="$screen" xdotool key --clearmodifiers ctrl+e
   sleep 6
   DISPLAY="$screen" import -window root "$report/export-$platform.png" || true
+  # 開いた時は「形式」の欄が選ばれていて、GNOME の Enter はその一覧を開く 1 つ前へ戻ると
+  # 並びの最後の「書き出し」に着く
+  DISPLAY="$screen" xdotool key shift+Tab
+  sleep 1
   DISPLAY="$screen" xdotool key Return
   # 動画の名前は、書き終えてから付く
   if wait_for 120 docker exec "$name" sh -c "$movies | grep -q ."; then
@@ -250,6 +270,8 @@ check_window() {
   else
     fail "窓からの書き出しが終わらない（$platform）"
   fi
+  # weston は、知らせを閉じた後に本体の窓へキーの行き先を戻さない
+  focus_window "$screen"
   DISPLAY="$screen" xdotool key --clearmodifiers ctrl+q
   if wait_for 30 sh -c "! kill -0 $app"; then
     wait "$app" || code=$?
