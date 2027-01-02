@@ -736,14 +736,13 @@ def _copy_into(origin: Path, held: Folder, name: str, copied: CopiedOut | None) 
             # 棚の決まりと別の時点の数字が混ざる（#654 の CodeRabbit の講評） 一時の物は置くまで
             # 持ち主だけ
             return placed_mode(like, os.fstat(number))
-    # Windows の権限は読むだけの印しか無い 使い捨ての写しから取るとき（``copied``）は付けると
-    # 控えを片付けられなくなるので時刻だけ 作品から直に取るときは今までどおり写す 押さえた棚は
-    # 改名できない（:func:`folder_of` の ``steady``）ので、名前で付けても同じ棚の物に付く
-    placed = held.path / name
-    if copied is None:
-        shutil.copystat(origin, placed)
-    else:
-        os.utime(placed, ns=times)
+        # Windows も作った記述子へ付ける 名前で付けると、Windows の権限を保存する共有では、今の
+        # 利用者だけに絞った物を作った本人も開き直せず、控えが取れない（#689）
+        native.safe_io_set_stat(writer.fileno(), 0o600, *times)
+        # Windows の権限は読むだけの印しか無い 使い捨ての写しから取るとき（``copied``）は付けると
+        # 控えを片付けられなくなるので時刻だけ 作品から直に取るときは今までどおり写す
+        if copied is None and not read.st_mode & stat.S_IWRITE:
+            native.safe_io_set_read_only(writer.fileno())
     return None
 
 
@@ -1044,7 +1043,8 @@ def _check_taken(held: Folder, folder: Path, temporary: str, copied: CopiedOut) 
     """Windows で、写し終えた一時の控えが写した物かを照らす 照らした物の身元（装置と番号）を返す
     違えば ``OSError``
 
-    読めれば中身で照らす 読む許しの無い棚では、棚の手で見た大きさと更新時刻を、写した時の物と
+    読めれば中身で照らす この棚の手で作った物は作った時の手で読むので、いつも中身で照らせる（#689）
+    その手を持たず、読む許しも無い物だけは、棚の手で見た大きさと更新時刻を、写した時の物と
     比べる（リンクでない普通のファイルだけ） 置く所（:func:`_place_exclusive`）は、返した身元の
     物だけを置く
     """
