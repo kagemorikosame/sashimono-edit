@@ -21,12 +21,19 @@ import uuid
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import BinaryIO
 
 import pytest
 
 from sashimono import native
 from sashimono.core.io import atomic, folder_pin, serialize
-from sashimono.core.io.atomic import TargetChangedError, copy_atomic, expect_now, write_atomic
+from sashimono.core.io.atomic import (
+    CopiedOut,
+    TargetChangedError,
+    copy_atomic,
+    expect_now,
+    write_atomic,
+)
 from sashimono.core.io.folder_pin import Folder, Moved, folder_of, mark_of
 from sashimono.core.io.pre_upgrade import (
     PlacedCopy,
@@ -206,6 +213,22 @@ def _back_up_by_hand(path: Path, root: Path) -> MadeBackup | None:
     )
 
 
+def _back_up_for_refused_saves(
+    path: Path, root: Path, times: int, *, by_hand: bool
+) -> list[MadeBackup]:
+    """本体を置く所で断られる保存を ``times`` 回繰り返した時の控え（入れ替えず、使い回しを許す）"""
+
+    def take(into: tuple[Folder, str] | None) -> CopiedOut:
+        return snapshot_of(path, expect_now(path), None, into=into)
+
+    made: list[MadeBackup] = []
+    for _ in range(times):
+        kept = backup_with_shelf(path, root, most=0, reuse=True, take=take if by_hand else None)
+        assert kept is not None
+        made.append(kept)
+    return made
+
+
 def _put_dacl(path: Path, sddl: str) -> None:
     """``path`` の DACL を ``sddl`` で丸ごと置き換える（Windows）"""
     if sys.platform != "win32":
@@ -357,7 +380,102 @@ class TestAShelfWhereOnlyTheMakingHandleWorks:
 
 
 @_WINDOWS_ONLY
+class TestReuseWhereTheOwnerIsNotThisPc:
+    """持ち主の SID がこの PC の利用者と違う共有のまね（#695 の CodeRabbit）
+
+    逆に、この PC の利用者の SID の方を居ない利用者に替える 置いた物の持ち主は本当の利用者なので、
+    共有と同じく合わない
+    """
+
+    @pytest.fixture
+    def target(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        stranger = bytes((1, 5, 0, 0, 0, 0, 0, 5)) + b"".join(
+            part.to_bytes(4, "little") for part in (21, 1, 2, 3, 1001)
+        )
+        monkeypatch.setattr(native, "safe_io_current_owners", lambda: [stranger])
+        target = tmp_path / "作品.sme"
+        save_project(Project.create(), target)
+        return target
+
+    @pytest.mark.parametrize("by_hand", [True, False])
+    def test_refused_saves_keep_one_backup(
+        self, target: Path, tmp_path: Path, by_hand: bool
+    ) -> None:
+        # 持ち主をこの PC の SID とだけ比べると、本体の保存が断られるたびに同じ中身の控えが増え、
+        # 容量の上限がある人は古い本物の世代を先に失う
+        made = _back_up_for_refused_saves(target, tmp_path / "置き場", 4, by_hand=by_hand)
+        assert [item.added for item in made] == [True, False, False, False]
+        # 試しに置いた物も残さない
+        assert [item.name for item in made[0].shelf.path.iterdir()] == [made[0].path.name]
+
+    def test_a_backup_of_someone_else_is_not_reused(
+        self, target: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 今置く物と持ち主の違う控え（別の人の物）を使い回すと、その人だけが許しを変えられる控えが
+        # 自分の控えの代わりになる（#653）
+        root = tmp_path / "置き場"
+        (first,) = _back_up_for_refused_saves(target, root, 1, by_hand=True)
+        number = first.path.stat().st_ino
+        plain = native.safe_io_read_access
+
+        def other(descriptor: int) -> bytes | None:
+            access = plain(descriptor)
+            if access is None or os.fstat(descriptor).st_ino != number:
+                return access
+            # 持ち主の SID の最後の番号だけを替える
+            place = int.from_bytes(access[4:8], "little")
+            last = place + 8 + 4 * access[place + 1] - 4
+            return access[:last] + bytes(4) + access[last + 4 :]
+
+        monkeypatch.setattr(native, "safe_io_read_access", other)
+        (again,) = _back_up_for_refused_saves(target, root, 1, by_hand=True)
+        assert again.added and again.path != first.path
+
+    def test_a_backup_with_other_access_is_not_reused(self, target: Path, tmp_path: Path) -> None:
+        # 許しを足した控えを使い回すと、元を読めない人が読める控えが残り続ける（#654）
+        root = tmp_path / "置き場"
+        (first,) = _back_up_for_refused_saves(target, root, 1, by_hand=True)
+        _put_dacl(first.path, "D:P(A;;FA;;;OW)(A;;FR;;;WD)")
+        (again,) = _back_up_for_refused_saves(target, root, 1, by_hand=True)
+        assert again.added and again.path != first.path
+
+    def test_a_shelf_that_takes_nothing_new_is_not_reused(
+        self, target: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 試しに置けない時に同じ物と見ると、持ち主の分からない控えを自分の控えの代わりにする
+        root = tmp_path / "置き場"
+        (first,) = _back_up_for_refused_saves(target, root, 1, by_hand=True)
+
+        def refuse(*_args: object) -> None:
+            raise PermissionError("棚に新しく作れない")
+
+        monkeypatch.setattr(Folder, "create_unshared", refuse)
+        with pytest.raises(PermissionError, match="棚に新しく作れない"):
+            _back_up_for_refused_saves(target, root, 1, by_hand=True)
+        assert [item.name for item in first.shelf.path.iterdir()] == [first.path.name]
+
+
+@_WINDOWS_ONLY
 class TestTheMakingHandleOnWindows:
+    def test_reusing_on_this_pc_places_no_trial(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # この PC の棚でも試しに置くと、新しく作れない棚の控えを使い回せなくなり（#653）、保存の
+        # たびに余分な物を作る
+        target = tmp_path / "作品.sme"
+        save_project(Project.create(), target)
+        made: list[str] = []
+        plain = Folder.create_unshared
+
+        def counted(held: Folder, name: str, shelter: str) -> BinaryIO:
+            made.append(name)
+            return plain(held, name, shelter)
+
+        monkeypatch.setattr(Folder, "create_unshared", counted)
+        kept = _back_up_for_refused_saves(target, tmp_path / "置き場", 3, by_hand=True)
+        assert [item.added for item in kept] == [True, False, False]
+        assert len(made) == 1
+
     def test_a_shelf_its_saver_cannot_read_still_gets_a_backup(self, tmp_path: Path) -> None:
         # NTFS の棚が保存する人に読む許しを渡さなくても置く 共有のための断り方（上の試験）を
         # ここまで広げると、戻す人が別の人の棚に直前の版が残らない（#653 の CodeRabbit）
@@ -490,3 +608,10 @@ class TestOnARealFatDrive:
         assert made is not None
         assert made.path.read_bytes() == path.read_bytes()
         assert [item.name for item in made.shelf.path.iterdir()] == [made.path.name]
+
+    @pytest.mark.parametrize("by_hand", [True, False])
+    def test_refused_saves_keep_one_backup(self, fat: Path, by_hand: bool) -> None:
+        # 壊れると、本体の保存が断られてやり直すたびに、同じ中身の控えが置き場に増える
+        made = _back_up_for_refused_saves(self._project(fat), fat / "控え", 4, by_hand=by_hand)
+        assert [item.added for item in made] == [True, False, False, False]
+        assert [item.name for item in made[0].shelf.path.iterdir()] == [made[0].path.name]

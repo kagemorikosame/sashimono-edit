@@ -1157,12 +1157,14 @@ def _same_digest_as_newest(held: Folder, copied: CopiedOut) -> str | None:
             opened = os.fstat(reader.fileno())
             if not stat.S_ISREG(opened.st_mode) or _is_reparse_point(opened):
                 return None
+            if copied.size is not None and opened.st_size != copied.size:
+                return None
             asked = placed_mode(_permission_source(copied, reader, opened), opened)
-            if not _same_permissions(held, opened, copied, reader, opened, reader):
+            if not _same_permissions(held, opened, copied, reader, opened):
                 return None
-            if not _access_like_new(held, reader, asked):
+            if _digest_from(reader) != copied.digest:
                 return None
-            return newest if _digest_from(reader) == copied.digest else None
+            return newest if _access_like_new(held, reader, asked) else None
     except OSError:
         return None
 
@@ -1332,15 +1334,15 @@ def _same_as_newest(held: Folder, origin: Path, copied: CopiedOut | None = None)
             read = os.fstat(source.fileno())
             if opened.st_size != read.st_size:
                 return None
-            if not _same_permissions(held, opened, copied, source, read, reader):
+            if not _same_permissions(held, opened, copied, source, read):
+                return None
+            if _digest_from(reader) != _digest_from(source):
                 return None
             # 棚の受け継がせる許しも新しく置くなら付く物と同じか 前の作り方の控え（許しを受け
             # 継がない物）を使い回すと、戻す人が読めないまま残る（#654 の CodeRabbit の講評）
+            # 共有では試しに置いて比べる（:func:`_like_a_trial`）ので、中身が同じ時だけ見る
             asked = placed_mode(_permission_source(copied, source, read), opened)
-            if not _access_like_new(held, reader, asked):
-                return None
-            same = _digest_from(reader) == _digest_from(source)
-        return newest if same else None
+            return newest if _access_like_new(held, reader, asked) else None
     except OSError:
         return None
 
@@ -1351,14 +1353,12 @@ def _same_permissions(
     copied: CopiedOut | None,
     source: BinaryIO,
     read: os.stat_result,
-    held: BinaryIO,
 ) -> bool:
-    """控え ``kept``（開いた手 ``held``）の権限が、元から今新しく作るなら付く物と同じか
+    """控え ``kept`` の権限が、元から今新しく作るなら付く物と同じか
     （:func:`_same_as_newest`）
     """
     if sys.platform == "win32":
-        if not _placed_like_new(held):
-            return False
+        # 持ち主と許しは棚と合わせて見る（:func:`_access_like_new`）
         # 使い捨ての写しから取る時（``copied``）は印を付けない（:func:`_copy_into`）
         if copied is not None:
             return (kept.st_mode & stat.S_IWRITE) != 0
@@ -1369,21 +1369,53 @@ def _same_permissions(
     return stat.S_IMODE(kept.st_mode) == wanted
 
 
-def _placed_like_new(held: BinaryIO) -> bool:
-    """Windows で、開いた控え ``held`` の持ち主が、新しく置く控えと同じ（今の利用者）か
+def _like_a_trial(held: Folder, access: bytes) -> bool:
+    """持ち主が今の利用者の SID と違う控えの許し ``access`` が、棚 ``held`` に今新しく置く物と
+    同じか（Windows）
 
-    持ち主が別の人の控えを同じ中身だからと使い回すと、戻す人が読めない控えが残り続ける DACL の
-    形は棚の受け継がせ方で決まるので、棚と合わせて :func:`_access_like_new` で見る
-    アクセス制御を持たない所（FAT など）は、新しく作っても持たないので使い回してよい
+    共有では、置いた物の持ち主が共有の側の利用者の SID になり、この PC の SID と合わない 共有が
+    合成して返す許しは、受け継いだ印も付かない この PC の SID と印で見ると自分の控えを別の人の
+    物と見て、本体の保存が断られるたびに同じ中身の控えが増える（#695 の CodeRabbit） 空の一時の
+    物を同じ作り方で置いて、持ち主と許しをそのまま比べる
+
+    共有が繋いだ人をみな 1 人の利用者にまとめる（Samba の ``force user`` など）と、別の人の控えも
+    同じに見える その共有では自分が今置く物も同じ持ち主と同じ許しになり、読める人も書き換えられる
+    人も変わらないので、中身が同じなら使い回してよい NTFS では試しに置いた物の持ち主は今の利用者
+    なので、別の人の控えは今までどおり使い回さない（#653）
+
+    置けない・読めない時は、使い回さない側に倒す 名前は一時の控えの形なので、途中で落ちて残っても
+    世代に数えず、後の保存が片付ける（:func:`_clear_stale_copies`）
     """
+    stamp = f".{_next_stamp():%Y%m%d-%H%M%S-%f}"
+    made, trial = (f"{stamp}-{uuid.uuid4().hex[:8]}{_COPYING}" for _ in range(2))
     try:
-        access = native.safe_io_read_access(held.fileno())
-        owners = native.safe_io_current_owners()
+        with held.create_unshared(made, made + SHELTER_SUFFIX) as writer:
+            opened = os.fstat(writer.fileno())
+        held.place_inherited(made, trial, (opened.st_dev, opened.st_ino))
+        with held.open_read(trial) as reader:
+            fresh = native.safe_io_read_access(reader.fileno())
     except OSError:
         return False
-    if access is None:
-        return True
-    return _owner_of(access) in owners
+    finally:
+        for name in (made, trial):
+            with contextlib.suppress(OSError):
+                held.unlink(name)
+    return fresh is not None and _owner_and_entries(fresh) == _owner_and_entries(access)
+
+
+def _owner_and_entries(descriptor: bytes) -> tuple[bytes, int, tuple[bytes, ...]] | object:
+    """自己相対のセキュリティ記述子（Windows）の、持ち主・受け継がない印・DACL の項目 読み取れない
+    形なら、ほかのどれとも等しくない物（使い回さない側に倒す）
+    """
+    owner = _owner_of(descriptor)
+    if owner is None:
+        return object()
+    control = int.from_bytes(descriptor[2:4], "little")
+    offset = int.from_bytes(descriptor[16:20], "little")
+    items = _acl_items(descriptor, offset) if control & 0x4 and offset else None
+    if items is None:
+        return object()
+    return owner, control & 0x1000, tuple(items)
 
 
 def _access_like_new(held: Folder, reader: BinaryIO, asked: int) -> bool:
@@ -1399,6 +1431,9 @@ def _access_like_new(held: Folder, reader: BinaryIO, asked: int) -> bool:
     前の作り方の控え（保護された今の利用者だけの DACL）や明示の許しを足した控えを使い回すと、戻す
     人が読めない控えや、元を読めない人が読める控えが残り続ける 既定の DACL で置いた控えまで断ると、
     受け継がせる許しの無い棚で、同じ中身の保存をやり直すたびに控えが増える（#654 の CodeRabbit）
+    持ち主が別の人の控えは使い回さない 使い回すと、戻す人が読めない控えが残り続ける 共有では
+    自分の控えも持ち主の SID が違うので、その時だけ試しに置いて比べる（:func:`_like_a_trial`）
+    アクセス制御を持たない所（FAT など）は、新しく作っても持たないので使い回してよい
     ほかの OS は名前付きの許しを比べる（:meth:`Folder.access_like_new`）
     """
     if sys.platform != "win32":
@@ -1407,6 +1442,8 @@ def _access_like_new(held: Folder, reader: BinaryIO, asked: int) -> bool:
         access = native.safe_io_read_access(reader.fileno())
         if access is None:
             return True
+        if _owner_of(access) not in native.safe_io_current_owners():
+            return _like_a_trial(held, access)
         if native.safe_io_lends_files(str(held.path)):
             return _inherited_only(access)
         default = native.safe_io_default_access()
