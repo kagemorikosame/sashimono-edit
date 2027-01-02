@@ -31,6 +31,7 @@ import errno
 import logging
 import os
 import re
+import stat
 import sys
 import threading
 import time
@@ -244,6 +245,9 @@ class Folder:
         self._thread = threading.get_ident()
         #: 閉じたら偽 閉じた手の番号は、次に開いた別の物に使い回される
         self._open = True
+        #: :meth:`create_unshared` で作った物の、作った時の手（記述子 Windows だけ） 置くか消すか
+        #: フォルダを閉じるまで持つ（:meth:`_let_go`）
+        self._made: dict[str, int] = {}
 
     def create(
         self,
@@ -280,10 +284,37 @@ class Folder:
         （:func:`sashimono.native.safe_io_create_private`）、Windows は今の利用者だけに許す受け継が
         ない DACL を持たせて作る どちらもこのフォルダの手を基準に作る（名前で開き直さない）
         Windows で照らし終えた物は :meth:`place_inherited` で置き、棚の許しを受け継ぎ直す
+
+        Windows は作った時の手を、置くか消すかこのフォルダを閉じるまで持ち、:meth:`stat`・
+        :meth:`open_read`・:meth:`place_inherited` は名前で開き直さずにその手を使う Windows の権限を
+        保存する共有（Samba の ``acl_xattr`` など）では、共有の側の利用者の SID がこの PC の物と
+        違い、今の利用者だけに絞った物を作った本人も名前では開けない（#689） 許しは手を開いた時に
+        決まるので、作った時の手なら絞ったまま最後まで置ける 持っている間は消す・名前を変えるのを
+        許さない共有なので、照らした後に別の物へ替えられもしない
         """
-        if sys.platform == "win32":
-            return self.create(name, private=True, access=owner_only_access())
-        return self.create(name, private=True, shelter=shelter)
+        if sys.platform != "win32":
+            return self.create(name, private=True, shelter=shelter)
+        number = native.safe_io_create(
+            self._handle, str(self.path), name, 0o600, owner_only_access(), True
+        )
+        writer = os.fdopen(number, "wb")
+        try:
+            # 渡した書く手は呼ぶ側が閉じるので、同じ物を指すもう 1 つの手を持つ
+            self._made[name] = os.dup(number)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                native.safe_io_discard(number)
+            writer.close()
+            raise
+        return writer
+
+    def _let_go(self, name: str | None = None) -> None:
+        """作った時の手を閉じる 名前を省けばすべて 閉じるまでほかのアプリは普通に開けない"""
+        for made in [name] if name is not None else list(self._made):
+            number = self._made.pop(made, None)
+            if number is not None:
+                with contextlib.suppress(OSError):
+                    os.close(number)
 
     def rename(self, source: str, target: str, *, replace: bool) -> Moved | None:
         """``source`` を ``target`` へ付け替える 動かした物の身元を返す（分からなければ ``None``）
@@ -309,11 +340,35 @@ class Folder:
         当ててから移すので、途中で止まっても最後の名前に受け継がない物は残らない Linux と macOS は
         棚に受け継がせる許しが無ければ許しは当てずに置き、置いた後に数字だけを付ける
         ``mode`` は付ける権限の数字（Linux と macOS 棚の決まり :meth:`inherited_mode` を通す）
+        Windows は持ち主の書く分だけを見て、無ければ置いた後に読むだけの印を付ける 置く前に付ける
+        と、置けなかった一時の物を消せずに残す 置けなければ、作った時の手は持ったまま返す（呼ぶ側は
+        次の名前で置き直すか :meth:`unlink` で消す どちらも共有では名前ではできない）
         身元が ``expected`` の物だけを置く 先があれば ``FileExistsError``
         """
-        inherited, applied, private = native.safe_io_place_inherited(
-            self._handle, str(self.path), source, target, expected, mode, STOP_BEFORE_PLACING
-        )
+        try:
+            inherited, applied, private = native.safe_io_place_inherited(
+                self._handle,
+                str(self.path),
+                source,
+                target,
+                expected,
+                mode,
+                STOP_BEFORE_PLACING,
+                self._made.get(source),
+            )
+        except BaseException:
+            if STOP_BEFORE_PLACING:
+                # 止まったアプリの手は残らない
+                self._let_go(source)
+            raise
+        made = self._made.get(source)
+        if made is not None and mode is not None and not mode & stat.S_IWRITE:
+            try:
+                native.safe_io_set_read_only(made)
+            except OSError:
+                # 控えは置けている 印だけのために、作れなかった事にしない
+                _log.warning("控えに読むだけの印を付けられない: %s", self.path / target)
+        self._let_go(source)
         return Placed(inherited, applied, private)
 
     def inherited_mode(self, mode: int) -> int:
@@ -339,6 +394,11 @@ class Folder:
 
     def stat(self, name: str) -> NameStatus:
         """``name`` の身元（リンクは辿らない） 無ければ ``FileNotFoundError``"""
+        made = self._made.get(name)
+        if made is not None:
+            found = os.fstat(made)
+            device, inode, size, touched = mark_of(found)
+            return NameStatus(device, inode, size, found.st_mtime_ns, True, False, touched)
         return NameStatus(*native.safe_io_stat(self._handle, str(self.path), name))
 
     def remove_shelter(self, shelter: str, expected: NameStatus) -> None:
@@ -352,6 +412,17 @@ class Folder:
 
     def unlink(self, name: str) -> None:
         """``name`` を消す 無ければ ``FileNotFoundError``"""
+        made = self._made.get(name)
+        if made is not None:
+            # 自分で作った物は作った時の手で消す 共有では名前で消すのを断られうる 手で消せなければ
+            # 下の名前の道で消す どちらも、消すのを許さない共有で開いている手を放してから
+            try:
+                native.safe_io_discard(made)
+            except OSError:
+                self._let_go(name)
+            else:
+                self._let_go(name)
+                return
         native.safe_io_unlink(self._handle, str(self.path), name)
 
     def find_leftovers(self) -> list[Path]:
@@ -454,6 +525,18 @@ class Folder:
 
     def open_read(self, name: str) -> BinaryIO:
         """``name`` を読むために開く リンクは辿らない 無ければ ``FileNotFoundError``"""
+        made = self._made.get(name)
+        if made is not None:
+            copied = os.dup(made)
+            try:
+                # 読み書きの位置は書いた手と共有で、書き終えた所にある
+                os.lseek(copied, 0, os.SEEK_SET)
+                return os.fdopen(copied, "rb")
+            except BaseException:
+                # 渡し終えるまでは誰も閉じない 開いたまま残すと、消した一時の控えが棚に残る
+                with contextlib.suppress(OSError):
+                    os.close(copied)
+                raise
         number = native.safe_io_open_read(self._handle, str(self.path), name)
         return os.fdopen(number, "rb")
 
@@ -540,6 +623,7 @@ def pin_folder(path: Path) -> Iterator[PinnedFolder]:
         finally:
             _OPEN.reset(token)
             pinned._open = False
+            pinned._let_go()
     finally:
         native.safe_io_close_folder(handle)
 
@@ -582,6 +666,7 @@ def folder_of(path: Path, *, steady: bool = False) -> Iterator[Folder]:
         finally:
             _OPEN.reset(token)
             opened._open = False
+            opened._let_go()
     finally:
         native.safe_io_close_folder(handle)
 

@@ -45,6 +45,7 @@ __all__ = [
     "safe_io_current_owners",
     "safe_io_default_access",
     "safe_io_delete_if_unheld",
+    "safe_io_discard",
     "safe_io_folder_identity",
     "safe_io_folder_is",
     "safe_io_folder_real_path",
@@ -68,6 +69,7 @@ __all__ = [
     "safe_io_remove_shelter",
     "safe_io_remove_verified",
     "safe_io_rename",
+    "safe_io_set_read_only",
     "safe_io_set_stat",
     "safe_io_stat",
     "safe_io_sync_folder",
@@ -308,16 +310,40 @@ def safe_io_folder_real_path(handle: int) -> str | None:
 
 
 def safe_io_create(
-    handle: int, folder: str, name: str, mode: int = 0o666, access: bytes | None = None
+    handle: int,
+    folder: str,
+    name: str,
+    mode: int = 0o666,
+    access: bytes | None = None,
+    keep: bool = False,
 ) -> int:
     """フォルダの中に ``name`` を新しく作り、書くための記述子を返す あれば ``FileExistsError``
 
     ``mode`` は作るときの権限（Linux と macOS だけ umask が引かれる） ``access`` は Windows で
-    作る時から持たせるアクセス制御（:func:`safe_io_read_access` で読んだ物）
+    作る時から持たせるアクセス制御（:func:`safe_io_read_access` で読んだ物） ``keep`` は、置き
+    終えるまで名前で開き直さずに済むよう、読み戻す・許しを当て直す・付け替える権利も取る
+    （Windows だけ その記述子を :func:`safe_io_place_inherited` の ``made`` へ渡す #689）
     """
     with _loading():
         import sashimono.native._ext as _ext
-    return _ext.safe_io_create(handle, folder, name, mode, access)
+    return _ext.safe_io_create(handle, folder, name, mode, access, keep)
+
+
+def safe_io_set_read_only(descriptor: int) -> None:
+    """:func:`safe_io_create` で作った記述子へ読むだけの印を付ける（Windows だけ）"""
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_set_read_only(descriptor)
+
+
+def safe_io_discard(descriptor: int) -> None:
+    """:func:`safe_io_create` の ``keep`` で作った記述子の物を消す（Windows だけ）
+
+    手をすべて閉じると消える 名前で開けない物も、作った時の手なら消せる（#689）
+    """
+    with _loading():
+        import sashimono.native._ext as _ext
+    _ext.safe_io_discard(descriptor)
 
 
 def safe_io_set_stat(descriptor: int, mode: int, accessed_ns: int, written_ns: int) -> None:
@@ -430,6 +456,7 @@ def safe_io_place_inherited(
     expected: tuple[int, int],
     mode: int | None = None,
     stop_before_placing: bool = False,
+    made: int | None = None,
 ) -> tuple[bool, int | None, bool]:
     """一時の物 ``source`` に棚が受け継がせる許しを当て直してから、置き換えずに ``target`` へ置く
     （当て直したか, 当てた権限の数字, 持ち主だけで置いたか）を返す
@@ -439,12 +466,14 @@ def safe_io_place_inherited(
     通してから付けて置く 無ければ当てずに置き、置いた後に数字を付ける 棚の既定の ACL を読めない
     Linux では持ち主だけで置く 開いた物の身元（装置と番号）が ``expected`` でなければ断る 先があれば
     ``FileExistsError`` 許しを当てられなければ移さずに消して ``OSError`` ``stop_before_placing`` は
-    試験が、当てた後で移す前に止まった時を作るための物（消さずに ``OSError``）
+    試験が、当てた後で移す前に止まった時を作るための物（消さずに ``OSError``） ``made`` は作った時の
+    記述子（Windows だけ :func:`safe_io_create` の ``keep``） 渡せば名前で開き直さずにその手で行う
+    閉じるのは呼ぶ側
     """
     with _loading():
         import sashimono.native._ext as _ext
     return _ext.safe_io_place_inherited(
-        handle, folder, source, target, expected, mode, stop_before_placing
+        handle, folder, source, target, expected, mode, stop_before_placing, made
     )
 
 
