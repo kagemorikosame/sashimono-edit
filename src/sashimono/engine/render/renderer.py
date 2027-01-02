@@ -1701,6 +1701,7 @@ class FrameRenderer:
         決める :func:`_blend_of`） ``staging`` も同じ
         """
         plain = _is_plain(clip.blend_mode) or _selected(clip.blend_mode) != BlendMode.NORMAL
+        # 光の中へ移した不透明度は戻さない この後は 1 枚の絵として重ねるので、ここでしか掛けられない
         bare = replace(
             clip,
             blend_mode=_PLAIN_NORMAL if plain else _STAGED_NORMAL,

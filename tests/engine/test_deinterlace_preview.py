@@ -38,6 +38,7 @@ from sashimono.core.model import (
 from sashimono.core.timebase import FrameRate
 from sashimono.effects import registry
 from sashimono.effects.region import PARTIAL_FILTER
+from sashimono.effects.scenery import FLARE
 from sashimono.effects.script_control import SCRIPT_CONTROL_KIND
 from sashimono.effects.sources import (
     CAMERA,
@@ -367,6 +368,27 @@ def test_a_colour_over_white_still_shines_through(gl_context: OffscreenGLContext
             made = AddClip(track.id, placed).apply(AddTrack(track).apply(made))
         pictures.append(_render(made, gl_context, 2))
     assert np.abs(pictures[0] - pictures[1]).max() <= LIMIT
+
+
+def test_a_faint_light_stays_faint(gl_context: OffscreenGLContext) -> None:
+    # 光は不透明度を描くエフェクトの中に持つ 画面の大きさで描く所でそれまで 1 へ戻すと、薄くした
+    # 光がプレビューでだけ元の明るさで光る
+    source = FLARE.create(manner="aviutl")
+    drawn = []
+    for strength in (1.0, 0.3):
+        light = Clip(
+            timeline_start=0,
+            duration=10,
+            source=source,
+            effects=(_deinterlace(),),
+            opacity=AnimatedValue(strength),
+        )
+        track = Track(kind=TrackKind.VIDEO)
+        project = AddClip(track.id, light).apply(AddTrack(track).apply(Project.create(SETTINGS)))
+        full = _shrunk(_render(project, gl_context), 2)
+        drawn.append(_render(project, gl_context, 2))
+        assert np.abs(drawn[-1] - full).max() <= LIMIT
+    assert drawn[0].max() > drawn[1].max() + 50
 
 
 def test_a_work_without_it_never_makes_the_full_size_stage(
