@@ -7508,7 +7508,7 @@ bash tools/check_clean_linux.sh <tar.gz> ubuntu:22.04 <結果のフォルダ>   
 - **更新** `Layout.replaceable` が偽なので、新しい版を知らせて配布のページへ案内するだけ 目録は Windows の
   zip だけを指す形のまま（項目を足さない）
 - **確かめ**（`package.yml` の clean-linux） Ubuntu 22.04・24.04・26.04 のまっさらなコンテナへ tar.gz と、README.txt に
-  書いた包みだけを入れ、自己診断（X11 と Wayland）・CLI の編集・窓からの書き出し・終了を見る 画面（Xvfb・weston）は
+  書いた包みだけを入れ、自己診断・CLI の編集・窓からの書き出し・終了を見る（X11 と Wayland） 画面（Xvfb・weston）は
   外の機械で動かす 中に入れると、一緒に入る部品が書き忘れを埋める CLI に動画の書き出しは無いので、窓を操作して書く
 - リリースでは `release.yml` が 2 つを下書きへ上げ、`release.py` の 4 が digest・中の版・部品の一覧を照らす
   Windows の手元では起こせないので、走らせた確かめは CI の物を信じる

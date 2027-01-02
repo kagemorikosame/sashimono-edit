@@ -16,7 +16,7 @@
 #   2. 端末用の Sashimono-cli で作品を作り、素材を読み、文字を置いて割り、保存する 上書きは断る
 #   3. 窓でその作品を開き、Ctrl+E から動画へ書き出す 書けた動画を CLI で読み直して長さを見る
 #   4. 閉じて終了コード 0 で終わる
-#   5. Wayland の画面でも窓のまま動き続ける
+#   5. 3 と 4 を Wayland の画面（X11 の窓の中の weston）でも行う
 #
 # 実機の GPU とデスクトップ（GNOME・KDE）では確かめていない 描くのは CPU の llvmpipe
 set -euo pipefail
@@ -137,8 +137,14 @@ children+=($!)
 
 runtime=$(mktemp -d)
 chmod 700 "$runtime"
-XDG_RUNTIME_DIR="$runtime" weston --backend=headless --socket=wayland-check \
-  --width=1600 --height=900 --idle-time=0 > "$report/weston.log" 2>&1 &
+# weston は別の X11 の画面に窓として出す 画面を持たない動かし方（headless）では、キーを送れず
+# 写真も撮れない
+WESTON_DISPLAY=:98
+Xvfb "$WESTON_DISPLAY" -screen 0 1600x900x24 -nolisten tcp -ac > "$report/xvfb-weston.log" 2>&1 &
+children+=($!)
+wait_for 30 xdpyinfo -display "$WESTON_DISPLAY" || { fail "weston のための Xvfb が起きない"; exit 1; }
+DISPLAY="$WESTON_DISPLAY" XDG_RUNTIME_DIR="$runtime" weston --backend=x11 \
+  --socket=wayland-check --fullscreen --idle-time=0 > "$report/weston.log" 2>&1 &
 children+=($!)
 wait_for 30 test -S "$runtime/wayland-check" || { fail "weston が起きない"; exit 1; }
 chmod 711 "$runtime"
@@ -174,11 +180,13 @@ SETUP
 }
 
 # 環境変数は画面の口と家だけにする 外の PATH や言語を渡すと、利用者の機械と違ってしまう
+# 机の名前は Ubuntu の標準の GNOME にする 終了の Ctrl+Q も、Qt が机の名前を見て割り当てる
 run_inside() {
   local platform="$1" step="$2"
   docker exec -u tester -e "HOME=$HOME_IN" -e LANG=ja_JP.UTF-8 -e XDG_RUNTIME_DIR=/run/tester \
     -e "QT_QPA_PLATFORM=$platform" -e "DISPLAY=$DISPLAY" \
     -e WAYLAND_DISPLAY=/wayland/wayland-check \
+    -e XDG_CURRENT_DESKTOP=GNOME \
     "$name" bash /check.sh --inside "$step"
 }
 
@@ -203,66 +211,63 @@ else
   tail -40 "$report/cli.log"
 fi
 
-run_inside xcb window > "$report/window-x11.log" 2>&1 &
-app=$!
-if wait_for 90 xdotool search --onlyvisible --name '確かめ.*Sashimono'; then
-  window=$(xdotool search --onlyvisible --name '確かめ.*Sashimono' | tail -1)
-  sleep 5
-  import -window root "$report/window-x11.png" || true
-  xdotool windowactivate --sync "$window" key --clearmodifiers ctrl+e
-  if wait_for 30 xdotool search --onlyvisible --name '^書き出し$'; then
-    sleep 3
-    import -window root "$report/export-dialog.png" || true
-    xdotool key Return
-    # 書き終わると「書き出しました」の窓が増える 動画の名前は書き終えてから付く
-    if wait_for 120 docker exec "$name" sh -c "find '$HOME_IN' -name '*.mp4' | grep -q ."; then
-      sleep 3
-      import -window root "$report/exported.png" || true
-      if run_inside xcb exported > "$report/exported.log" 2>&1; then
-        say "[ok] $image: 窓で作品を開き、書き出した動画を読み直した"
-      else
-        fail "書き出した動画を読み直せない"
-        cat "$report/exported.log"
-      fi
-      xdotool key Return
-      sleep 2
-    else
-      import -window root "$report/export-failed.png" || true
-      fail "窓からの書き出しが終わらない"
+# 窓で作品を開き、Ctrl+E から書き出し、読み直して、閉じる $2 は窓の出る X11 の画面
+check_window() {
+  local platform="$1" screen="$2" code=0 app
+  local movies="find '$HOME_IN' -name '*.mp4'"
+  # 前の画面で書いた動画を、今回の物と取り違えない
+  docker exec "$name" sh -c "$movies -delete"
+  run_inside "$platform" window > "$report/window-$platform.log" 2>&1 &
+  app=$!
+  if [ "$platform" = xcb ]; then
+    if ! wait_for 90 xdotool search --onlyvisible --name '確かめ.*Sashimono'; then
+      DISPLAY="$screen" import -window root "$report/window-$platform-failed.png" || true
+      fail "窓が出ない（$platform）"
+      return
     fi
-  else
-    import -window root "$report/export-failed.png" || true
-    fail "書き出しの窓が開かない"
+    xdotool search --onlyvisible --name '確かめ.*Sashimono' windowactivate --sync || true
   fi
-  xdotool windowactivate --sync "$window" key --clearmodifiers alt+F4 || true
+  # Wayland の窓は外から名前で探せないので、起動に足りる時間を待つ
+  sleep 20
+  DISPLAY="$screen" import -window root "$report/window-$platform.png" || true
+  DISPLAY="$screen" xdotool key --clearmodifiers ctrl+e
+  sleep 6
+  DISPLAY="$screen" import -window root "$report/export-$platform.png" || true
+  DISPLAY="$screen" xdotool key Return
+  # 動画の名前は、書き終えてから付く
+  if wait_for 120 docker exec "$name" sh -c "$movies | grep -q ."; then
+    sleep 4
+    DISPLAY="$screen" import -window root "$report/exported-$platform.png" || true
+    if run_inside xcb exported > "$report/exported-$platform.log" 2>&1; then
+      say "[ok] $image: 窓で作品を開き、書き出した動画を読み直した（$platform）"
+    else
+      fail "書き出した動画を読み直せない（$platform）"
+      cat "$report/exported-$platform.log"
+    fi
+    # 「書き出しました」の知らせを閉じる
+    DISPLAY="$screen" xdotool key Return
+    sleep 2
+  else
+    fail "窓からの書き出しが終わらない（$platform）"
+  fi
+  DISPLAY="$screen" xdotool key --clearmodifiers ctrl+q
   if wait_for 30 sh -c "! kill -0 $app"; then
-    code=0
     wait "$app" || code=$?
     if [ "$code" -eq 0 ]; then
-      say "[ok] $image: 閉じて終了コード 0 で終わった"
+      say "[ok] $image: 閉じて終了コード 0 で終わった（$platform）"
     else
-      fail "閉じた後の終了コードが $code"
+      fail "閉じた後の終了コードが $code（$platform）"
     fi
   else
-    import -window root "$report/close-failed.png" || true
-    fail "閉じても終わらない"
+    DISPLAY="$screen" import -window root "$report/close-$platform-failed.png" || true
+    fail "閉じても終わらない（$platform）"
+    # 残った窓が次の確かめの邪魔をしないよう、中のプロセスを全部止める
+    docker restart -t 0 "$name" > /dev/null
   fi
-else
-  import -window root "$report/window-failed.png" || true
-  fail "窓が出ない"
-fi
-cat "$report/window-x11.log"
+  cat "$report/window-$platform.log"
+}
 
-# 閉じ切れなかった窓を残して Wayland を見ない 同じ作品を 2 つの窓で開くことになる
-docker restart -t 0 "$name" > /dev/null
-run_inside wayland window > "$report/window-wayland.log" 2>&1 &
-app=$!
-sleep 25
-if kill -0 "$app" 2> /dev/null; then
-  say "[ok] $image: Wayland の画面で 25 秒動き続けた（窓の操作は見ていない）"
-else
-  fail "Wayland の画面で窓が終わった"
-fi
-cat "$report/window-wayland.log"
+check_window xcb "$DISPLAY"
+check_window wayland "$WESTON_DISPLAY"
 
 [ "$failures" -eq 0 ]
