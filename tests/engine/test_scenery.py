@@ -71,6 +71,8 @@ MINUTES_EACH = f"{SLOW}（1 本 5〜24 分）"
 
 SETTINGS = ProjectSettings(width=192, height=108, frame_rate=FrameRate(60))
 WIDE = ProjectSettings(width=960, height=540, frame_rate=FrameRate(60))
+#: WIDE の縦横半分 個数を 1/4 にすると升目の画素の大きさと込み具合が変わらず、画素だけが 1/4 に減る
+QUARTER = ProjectSettings(width=480, height=270, frame_rate=FrameRate(60))
 SMALL = ProjectSettings(width=640, height=360, frame_rate=FrameRate(60))
 
 
@@ -386,15 +388,18 @@ class TestLightRainPreview:
 
     def test_the_renderer_passes_its_limit(self, gl_context: OffscreenGLContext) -> None:
         """設定を切ったプレビュー（上限なし）は書き出しと同じ絵 入れたままなら軽く描く"""
-        # 何回かに分けて描く雨なら足りる 重い雨にすると CI の llvmpipe で 1 本 100 秒を超え、
-        # 並んで走る時間に敏い試験まで遅らせる
-        rain = RAIN.create(count=200.0, speed=20.0, streak_length=20.0, spread=90.0, depth=0.0)
+        # 何回か（3 回）に分けて描く雨なら足りる 重い雨だと CI の llvmpipe で 1 本 100 秒を超え、
+        # 並んで走る時間に敏い試験まで遅らせる 個数 200 では筋が込んで、軽く描いた絵も書き出しと
+        # 同じになり、上限を外せていなくても通っていた（#687）
+        rain = RAIN.create(count=20.0, speed=20.0, streak_length=20.0, spread=90.0, depth=0.0)
         project = _project(_clip(rain))
         assert rain_passes(with_scenery(_clip(rain), (192, 108)).effects[0].params) > 1
         exact = FrameRenderer(project, context=gl_context)
         light = FrameRenderer(project, context=gl_context, rain_passes=1)
         try:
             same = exact.render(20).astype(np.float64)
+            limited = light.render(20).astype(np.float64)
+            assert np.abs(limited - same).max() > 20.0, "上限の有無で絵が変わらず、見分けられない"
             light.set_rain_passes(None)
             assert_same_picture(light.render(20).astype(np.float64), same)
         finally:
@@ -1124,16 +1129,19 @@ class TestGrains:
         """調べる升目が足りないと、星の先が升目の境でまっすぐ切れる 1 つ遠くまで調べた絵と比べる"""
         # 一番手前の層だけ、半径を升目の一辺の 0.7 倍にする 星の先（1.727 倍）は隣の升目を越える
         # 奥の層まで大きいと、ほかの粒に隠れて先端の欠けが見えない
-        cell = math.sqrt(960.0 * 540.0 / (6000.0 / 12.0))
+        # 絵は WIDE の 1/4 macOS の CI では WIDE だと 1 本 9 分近くかかった（#687） 升目の大きさと
+        # 込み具合は同じで、形の広がりの見込みを 1/1.3 に縮めた時の差も同じ 6 段が出る
+        count = 1500.0
+        cell = math.sqrt(QUARTER.width * QUARTER.height / (count / 12.0))
         nearest = 1.0 + 100.0 * 0.5 / 12.0
         snow = SNOW.create(
-            count=6000.0,
+            count=count,
             size=cell * 0.7 / 0.67 * nearest,
             depth=100.0,
             sway_width=0.0,
             shape=shape,
         )
-        project = _project(_clip(snow), settings=WIDE)
+        project = _project(_clip(snow), settings=QUARTER)
         (drawn,) = _render(project, gl_context, 0)
         known = registry.require(drawing_kind("snow"))
         near = "int(floor(r_reach / cell)) + 1"
@@ -1188,8 +1196,9 @@ class TestGrains:
         circle, *others = (
             _render(
                 _project(
-                    _clip(SNOW.create(count=100.0, size=60.0, depth=0.0, shape=shape)),
-                    settings=WIDE,
+                    # WIDE に大きさ 60 と同じ並び 面積の比は小数 2 桁まで変わらない
+                    _clip(SNOW.create(count=100.0, size=30.0, depth=0.0, shape=shape)),
+                    settings=QUARTER,
                 ),
                 gl_context,
                 0,
