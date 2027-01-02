@@ -981,8 +981,9 @@ class TestMeasuredLights:
             if isinstance(node, ast.FunctionDef)
             and "opacity=AnimatedValue(1.0)" in (ast.get_source_segment(source, node) or "")
         ]
-        # 光を先に 1 枚描く所（光の中の分は、ここで 1 度だけ掛ける）と、カメラを新しく作る所
-        assert owners == ["_lone_camera", "_draw_scripted_scenery"]
+        # 光を先に 1 枚描く所 2 つ（光の中の分は、ここで 1 度だけ掛ける 画面の大きさで描く所の
+        # 絵は ``test_deinterlace_preview.py`` が見る #655）と、カメラを新しく作る所
+        assert owners == ["_lone_camera", "_finely", "_draw_scripted_scenery"]
 
     def test_effects_of_a_group_do_not_reach_the_light(self) -> None:
         """AviUtl2 の光は、グループ制御の置き方だけを受ける 色まで変えると別の絵になる"""

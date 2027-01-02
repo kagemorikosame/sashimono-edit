@@ -560,25 +560,26 @@ class TestReviewed:
         rows = image[top + 2 : top + 38, left + 20, 0].astype(int)
         assert np.all(np.abs(rows - 200) <= 1)
 
-    def test_deinterlace_leaves_a_half_quality_preview_alone(
+    def test_deinterlace_picks_rows_in_a_half_quality_preview(
         self, gl: OffscreenGLContext, tmp_path: Path
     ) -> None:
-        """1/2 画質の 1 画素は画面の 2 行を混ぜた物 行を選ぶと全部の画素が同じ偶奇になる"""
+        """1/2 画質の 1 画素は画面の 2 行を混ぜた物 縮める前の行を選ばないと、書き出しで消える
+        行の色（200）がプレビューに残る（掛かる道ごとの試験は ``test_deinterlace_preview.py``）"""
         grey = np.zeros((40, 40), dtype=np.uint8)
         grey[0::2] = 200
         grey[1::2] = 40
         media = _png(tmp_path / "fields.png", grey)
         effect = registry.require("deinterlace").create(field="even")
-        images = []
-        for effects in ((), (effect,)):
-            renderer = FrameRenderer(
-                _project(None, effects, media), context=gl, quality=RenderQuality(2)
-            )
-            try:
-                images.append(np.asarray(renderer.render(0)).astype(int))
-            finally:
-                renderer.close()
-        assert np.abs(images[0] - images[1]).max() <= 1
+        renderer = FrameRenderer(
+            _project(None, (effect,), media), context=gl, quality=RenderQuality(2)
+        )
+        try:
+            image = np.asarray(renderer.render(0)).astype(int)
+        finally:
+            renderer.close()
+        top, left = (HEIGHT - 40) // 4, (WIDTH - 40) // 4
+        rows = image[top + 2 : top + 18, left + 10, 0]
+        assert np.all(np.abs(rows - 40) <= 1)
 
     def test_a_lua_script_runs_after_the_effects_before_it(
         self, draw: Callable[[Project], np.ndarray]
