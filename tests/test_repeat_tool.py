@@ -53,6 +53,9 @@ def test_the_real_pytest_is_run(tool: ModuleType, tmp_path: Path) -> None:
     """
     (tmp_path / "test_good.py").write_text("def test_good():\n    pass\n", encoding="utf-8")
     (tmp_path / "test_bad.py").write_text("def test_bad():\n    assert 0\n", encoding="utf-8")
-    code, output = tool.run_once([str(tmp_path / "test_good.py"), str(tmp_path / "test_bad.py")])
-    assert code == 1
-    assert "1 failed, 1 passed" in output
+    # 範囲を区切らないと、pytest は親の一時フォルダの中身まで並べる 並んで走る別のプロセスが
+    # 自分のフォルダを消すのと重なると、集める所で止まり終了コードが 2 になる
+    files = [str(tmp_path / "test_good.py"), str(tmp_path / "test_bad.py")]
+    code, output = tool.run_once([f"--confcutdir={tmp_path}", *files])
+    assert code == 1, output
+    assert "1 failed, 1 passed" in output, output
