@@ -513,6 +513,13 @@ class Document:
         """開いている一番外の段の名前 段を開いていなければ ``None``"""
         return self._checkpoint_label if self._checkpoint_depth else None
 
+    def author_for(self, by: Author) -> Author:
+        """``by`` として積むつもりの変更が、履歴に残る印 :meth:`labelled` の中ならその印
+
+        変えた物の中にも作者を書く道具（メモ #691）が、履歴と同じ印を書くのに使う
+        """
+        return self._author_override or by
+
     @contextmanager
     def labelled(self, prefix: str, *, by: Author | None = None) -> Iterator[None]:
         """この中で積む段と、段の中の小さな段の名前の頭に ``prefix`` を付ける

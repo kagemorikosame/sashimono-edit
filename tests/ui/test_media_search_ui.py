@@ -29,11 +29,12 @@ from PySide6.QtWidgets import (
 
 from sashimono.ai.operations import find_operation
 from sashimono.ai.sheet import sheet_layout
-from sashimono.core.commands import AddClip, SetTranscript
+from sashimono.core.commands import AddClip, AddNotes, AddTrack, RemoveNotes, SetTranscript
 from sashimono.core.commands.insert import media_alone
 from sashimono.core.model import (
     MediaId,
     MediaItem,
+    Note,
     Project,
     ProjectSettings,
     Track,
@@ -483,3 +484,37 @@ def test_the_pool_button_asks_for_the_window(qt_application: QApplication) -> No
     button.click()
     assert asked == [True]
     pool.deleteLater()
+
+
+class TestNotes:
+    """タイムラインのメモも探す（#691）"""
+
+    def test_a_note_in_a_scene_is_found_and_opened(
+        self, window: MainWindow, placed: MediaItem
+    ) -> None:
+        # 壊れると、シーンの中のメモを探しても出ないか、選んでも別のタイムラインの位置へ行く
+        scene_id = window.create_scene("場面")
+        assert scene_id is not None
+        note = Note(12, 0, "テロップを\n大きく", ai_readable=False)
+        track = Track(TrackKind.VIDEO, "V1")
+        clip = make_clip(0, 60, placed)
+        window.execute_all([AddTrack(track), AddClip(track.id, clip), AddNotes((note,))], "場面")
+        window.open_scene(None)
+        dialog = window.show_media_search()
+        # 本人の窓なので、AI に読ませないメモも出る 改行は 1 行に直す
+        (row,) = _search(dialog, "てろっぷ")
+        assert "場面" in row and "[メモ]" in row and "テロップを 大きく" in row
+        dialog.results.itemActivated.emit(dialog.results.item(0))
+        assert window.active_scene == scene_id
+        assert window.playhead == 12
+
+    def test_a_note_deleted_after_the_search_goes_nowhere(self, window: MainWindow) -> None:
+        # 壊れると、探した後に消したメモを選んで例外になるか、関係ない位置へ飛ぶ
+        note = Note(12, 0, "テロップ")
+        window.execute_all([AddNotes((note,))], "メモ")
+        dialog = window.show_media_search()
+        assert len(_search(dialog, "テロップ")) == 1
+        window.execute_all([RemoveNotes((note.id,))], "メモ")
+        dialog.results.itemActivated.emit(dialog.results.item(0))
+        assert window.playhead == 0
+        assert "もうありません" in window.statusBar().currentMessage()

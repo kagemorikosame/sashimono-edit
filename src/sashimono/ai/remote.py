@@ -8,7 +8,7 @@
 
 出すのは次の 2 つ（:func:`exposed` 一覧と名前での呼び出しの両方をこれで絞る）
 
-- 作品を読むだけの 12 個（:data:`~sashimono.ai.operations.QUIET_READS` #504 の 1 段目）
+- 作品を読むだけの 13 個（:data:`~sashimono.ai.operations.QUIET_READS` #504 の 1 段目とメモの一覧 #691）
   区分が読み取りでも、人と分け合う物（コピーの置き場・選択・再生位置・計画）を書き換える操作
   （``copy_clips``・``select_clips``・``seek`` など）と人に尋ねる操作は出さない（#562）
 - 取り消せる編集（#560 :data:`EDITS`） 印（``writes`` が有り、``irreversible``・``asks``・
@@ -112,6 +112,10 @@ EDITS = frozenset(
         "add_markers",
         "update_marker",
         "delete_markers",
+        # タイムラインのメモ（#691）
+        "add_notes",
+        "update_note",
+        "delete_notes",
         # 素材（場所を受け取る物は :data:`PATH_ARGUMENTS` の範囲で確かめる）
         "import_media",
         "relink_media",
@@ -280,6 +284,7 @@ EXPOSED: Callable[[Operation], bool] = exposed
 ADDITIVE_EDITS = frozenset(
     {
         "add_markers",
+        "add_notes",
         "import_media",
         "place_media",
         "place_sound",
@@ -308,6 +313,7 @@ ADDITIVE_EDITS = frozenset(
 IDEMPOTENT_EDITS = frozenset(
     {
         "update_marker",
+        "update_note",
         "set_track_state",
         "rename_track",
         "set_track_height",

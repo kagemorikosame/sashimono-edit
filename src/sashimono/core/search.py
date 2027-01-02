@@ -27,7 +27,9 @@ from sashimono.core.model import (
     Clip,
     MediaId,
     MediaItem,
+    Note,
     Project,
+    SceneId,
     SegmentId,
     Track,
     heard_stream,
@@ -36,23 +38,28 @@ from sashimono.core.timebase import Rounding, seconds_to_frame
 
 __all__ = [
     "KINDS",
+    "NOTE",
     "SCENE",
     "SUBTITLE",
     "Hit",
+    "NoteHit",
     "SceneNote",
     "fold",
     "hears_stream",
     "hit_places",
     "media_places",
+    "merged_hits",
     "prepared_queries",
     "scene_spans",
     "search_media",
+    "search_notes",
 ]
 
-#: 当たった物の種類 字幕の行と、場面の説明
+#: 当たった物の種類 字幕の行と、場面の説明と、タイムラインのメモ（#691）
 SUBTITLE = "subtitle"
 SCENE = "scene"
-KINDS = (SUBTITLE, SCENE)
+NOTE = "note"
+KINDS = (SUBTITLE, SCENE, NOTE)
 
 #: カタカナ（ァ〜ヶ）をひらがなへ 長音「ー」はどちらでも同じ字なので触らない
 _HIRAGANA = str.maketrans({chr(code): chr(code - 0x60) for code in range(0x30A1, 0x30F7)})
@@ -104,6 +111,16 @@ class Hit:
     segment_id: SegmentId | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class NoteHit:
+    """当たったタイムラインのメモ 1 つ（#691） 位置は素材の秒ではなくタイムラインのフレーム"""
+
+    note: Note
+    #: メモを貼ったシーン メインのタイムラインなら ``None``
+    scene_id: SceneId | None
+    matched: tuple[str, ...]
+
+
 def prepared_queries(raw: Sequence[str]) -> tuple[tuple[str, str], ...]:
     """引く語（渡された形, 揃えた形）の並び 揃えて同じになる語は 1 つにまとめる
 
@@ -136,6 +153,7 @@ def search_media(
     並びは当たった語の多い順、同じなら素材の並び（素材一覧と同じ）と時刻の順
     場面の説明（``notes_of``）は ``kinds`` に :data:`SCENE` があるときだけ読む 説明は
     作品の外の控えにあり、字幕だけを引くときに素材の数だけ読みに行かないため
+    タイムラインのメモは素材の物ではないので、ここでは引かない（:func:`search_notes`）
     """
     words = prepared_queries(queries)
     found: list[tuple[int, int, Hit]] = []
@@ -166,6 +184,38 @@ def search_media(
                     found.append((order, 1, hit))
     found.sort(key=lambda entry: (-len(entry[2].matched), entry[0], entry[2].start, entry[1]))
     return [hit for _order, _kind, hit in found]
+
+
+def search_notes(
+    project: Project, queries: Sequence[str], *, accept: Callable[[Note], bool] | None = None
+) -> list[NoteHit]:
+    """タイムラインのメモの本文から語を含む物を引く メインとすべてのシーンを見る
+
+    ``project`` は作品そのもの（シーンを開いた形ではない） 開いた形を渡すと、そのシーンの
+    メモがメインの物として出て、メインのメモが引けない
+    ``accept`` は引く前に外すメモを決める AI の道具は「AI に読ませない」メモを外して渡す
+    並びは当たった語の多い順、同じならメイン・シーンの並びと位置の順
+    """
+    words = prepared_queries(queries)
+    timelines = [
+        (None, project.timeline),
+        *((scene.id, scene.timeline) for scene in project.scenes),
+    ]
+    found: list[NoteHit] = []
+    for scene_id, timeline in timelines:
+        for note in timeline.notes:
+            if accept is not None and not accept(note):
+                continue
+            matched = _matched(note.text, words)
+            if matched:
+                found.append(NoteHit(note, scene_id, matched))
+    found.sort(key=lambda hit: -len(hit.matched))
+    return found
+
+
+def merged_hits(hits: Sequence[Hit], notes: Sequence[NoteHit]) -> list[Hit | NoteHit]:
+    """素材の当たりとメモの当たりを 1 つの並びにする 当たった語の多い順、同じなら素材が先"""
+    return sorted([*hits, *notes], key=lambda hit: -len(hit.matched))
 
 
 def _matched(text: str, words: tuple[tuple[str, str], ...]) -> tuple[str, ...]:

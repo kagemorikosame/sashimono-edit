@@ -29,7 +29,7 @@ from enum import Enum
 from typing import Any
 
 from sashimono.ai.fixes import fix_label, fix_stop
-from sashimono.core.commands import Author, Document
+from sashimono.core.commands import Author, Document, label_for_ai
 from sashimono.core.i18n import tr, tr_later
 
 __all__ = [
@@ -172,11 +172,16 @@ class Handoff:
         label, by = document.undo_label, document.undo_by
         return label, by, by is Author.AI and self._own_step(label)
 
-    def undo_note(self, document: Document) -> str:
-        """取り消しの段の案内 ``document`` の今の取り消しの並びに合わせて書く"""
+    def undo_note(self, document: Document, *, for_ai: bool = False) -> str:
+        """取り消しの段の案内 ``document`` の今の取り消しの並びに合わせて書く
+
+        ``for_ai`` は AI へ返す文 人がメモを触った段の名前を伏せる（:func:`label_for_ai`）
+        """
         if not self.changed:
             return "作品は変えていません"
         label, by, ours = self.undo_top(document)
+        if for_ai and label is not None:
+            label = label_for_ai(label)
         if not ours:
             # 先頭が人の段（AI が変えた後に人が変え、AI は何も足さずに止まった）か、後から
             # 積んだ段 「1 回押すと AI の段が戻る」と読んで押すと、人の変更が戻る
@@ -283,11 +288,11 @@ class Handoff:
             "detail": self.detail,
             "tools_called": self.tools,
             "last_tool": self.last_tool,
-            "changes": list(self.changes),
+            "changes": [label_for_ai(change) for change in self.changes],
             "checkpoint": self.checkpoint if self.changed else None,
             "split_by_person": self.split,
             "fix_parts": self.fix_parts,
-            "undo": self.undo_note(document),
+            "undo": self.undo_note(document, for_ai=True),
             "failures": list(self.failures),
             "refused": list(self.refused),
             "remaining": list(self.remaining),

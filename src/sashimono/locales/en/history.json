@@ -175,6 +175,10 @@
     "メモを削除": "Delete note",
     "メモを変更": "Change note",
     "メモを置く": "Add note",
+    "メモを置く: {count} 個": "Add notes: {count}",
+    "メモを変更: {count} 個": "Change notes: {count}",
+    "メモを削除: {count} 個": "Delete notes: {count}",
+    "人の操作": "Edit by a person",
     "同じ ID のメモがもうあります": "A note with the same ID already exists",
     "消すメモがありません": "No notes to delete",
     "置くメモがありません": "No notes to add"

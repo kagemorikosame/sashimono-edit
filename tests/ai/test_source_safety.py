@@ -175,6 +175,10 @@ UNDOABLE_TOOLS = frozenset(
         "add_markers",
         "update_marker",
         "delete_markers",
+        # タイムラインのメモ（#691） 作品の中の覚え書きで、ファイルには触らない
+        "add_notes",
+        "update_note",
+        "delete_notes",
         # 保存した見た目と棚（#328） 置き場と棚のファイルは読むだけ プロジェクトの中のクリップ
         # （と、棚や .exo が指す素材の登録）だけを変え、取り消し 1 回で戻る
         "apply_preset",
@@ -276,6 +280,7 @@ _WRITING_CALLS = frozenset(
 
 #: 道具が使ってよい、消す編集の命令 どれもプロジェクトの中だけを変え、取り消し 1 回で戻る
 #: クリップ（と、その縁取りの層）・目印（RemoveMarkers #330）
+#: タイムラインのメモ（RemoveNotes #691）
 #: 画面と同じ道具（#349）で、クリップの中のエフェクトとキーフレーム・字幕の 1 枚・空のトラック・
 #: 置いていないシーン・使っていない素材の素材一覧の行（RemoveMedia ファイルは消さない）を足した
 #: 入れ物の 3 つ（トラック・シーン・素材）は、中身があれば道具が断る（下の試験が見張る）
@@ -286,6 +291,7 @@ _ALLOWED_REMOVALS = frozenset(
         "RemoveStroke",
         "RippleCut",
         "RemoveMarkers",
+        "RemoveNotes",
         "RemoveEffect",
         "RemoveKeyframe",
         "RemoveSegment",

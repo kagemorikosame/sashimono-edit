@@ -39,6 +39,7 @@ from sashimono.compat.aviutl.catalog import ScriptCatalog
 from sashimono.compat.looks import capture_preset
 from sashimono.core.commands import (
     AddClip,
+    AddNotes,
     Command,
     Document,
     InScene,
@@ -54,6 +55,7 @@ from sashimono.core.model import (
     AnimatedValue,
     Clip,
     MediaItem,
+    Note,
     Project,
     Track,
     TrackKind,
@@ -502,6 +504,18 @@ def _standard_layout(material: Material) -> tuple[FakeHost, str, dict[str, Any]]
     return host, "use_standard_layout", {"clip_ids": [str(greyed.id)]}
 
 
+def _with_note(tool: str, arguments: Callable[[str], dict[str, Any]]) -> Example:
+    """置いてあるメモを指す例 WRITE_EXAMPLES は無い ID を指して断られる道を見る（#691）"""
+
+    def example(material: Material) -> tuple[FakeHost, str, dict[str, Any]]:
+        host = _text_host(material)
+        note = Note(0, 0, "直す")
+        host.apply_commands([AddNotes((note,))], "置く")
+        return host, tool, arguments(str(note.id))
+
+    return example
+
+
 #: ``WRITE_EXAMPLES`` の例では断られる道具と、別のコマンドを通る引数 足すときは、その例で
 #: 道具が断られずに通ることを ``test_every_example_goes_through`` が確かめる
 EXAMPLES: dict[str, Example] = {
@@ -557,6 +571,8 @@ EXAMPLES: dict[str, Example] = {
     "add_custom_object": _custom_object,
     "align_clip": _align,
     "use_standard_layout": _standard_layout,
+    "update_note": _with_note("update_note", lambda note: {"note_id": note, "frame": 5}),
+    "delete_notes": _with_note("delete_notes", lambda note: {"note_ids": [note]}),
 }
 
 

@@ -17,7 +17,9 @@ from fastapi.testclient import TestClient
 
 from sashimono.ai.outbound import ASKED, SendChoice
 from sashimono.ai.remote import ExternalBridge
+from sashimono.core.commands import AddNotes
 from sashimono.core.commands.history import Author
+from sashimono.core.model import Note
 from sashimono.http_api.app import create_app
 from sashimono.http_api.service import ApiService
 from tests.ai.conftest import FakeHost
@@ -179,3 +181,21 @@ def test_an_edit_that_started_but_did_not_finish_says_the_project_may_change(
         lambda: len(http.host.document.history_labels) == len(labels) + 1,
         "始めていた編集が入らない",
     )
+
+
+def test_unreadable_notes_are_not_there_over_http(http: Http) -> None:
+    """HTTP の口だけ別の道で読ませると、本人が AI に読ませないと決めたメモが外へ出る（#691）"""
+    hidden = Note(0, 0, "ZZ自分だけ", ai_readable=False)
+    readable = Note(5, 0, "ZZ読める")
+    http.host.document.execute(AddNotes((hidden, readable)), by=Author.PERSON)
+    listed = http.client.post("/v1/operations/list_notes", headers=AUTH, json={})
+    assert listed.status_code == 200, listed.json()
+    assert "ZZ読める" in listed.text
+    assert "ZZ自分だけ" not in listed.text and str(hidden.id) not in listed.text
+    answers = [
+        http.client.post("/v1/operations/delete_notes", headers=AUTH, json={"note_ids": [note_id]})
+        for note_id in (str(hidden.id), "無いメモ")
+    ]
+    assert answers[0].status_code == answers[1].status_code != 200
+    assert answers[0].text.replace(str(hidden.id), "無いメモ") == answers[1].text
+    assert http.host.document.project.timeline.notes == (hidden, readable)

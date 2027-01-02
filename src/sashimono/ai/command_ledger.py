@@ -26,8 +26,6 @@ __all__ = ["COMMANDS_WITHOUT_TOOLS", "Note", "Why"]
 
 #: 抜けている道具を足す Issue（E3） 人の操作だけのコマンドの多くはここで埋める
 _E3 = 349
-#: タイムラインのメモの道具を足す Issue（#458 の段 3）
-_NOTE_TOOLS = 691
 
 
 class Why(Enum):
@@ -61,9 +59,6 @@ def _neither(reason: str) -> Note:
 
 #: AI の道具が 1 つも通さないコマンド 名前はクラスの名前 道具を足したら行を消す
 COMMANDS_WITHOUT_TOOLS: dict[str, Note] = {
-    "AddNotes": _person("タイムラインのメモを置く（メモの帯・目盛りの右クリック）", _NOTE_TOOLS),
-    "RemoveNotes": _person("タイムラインのメモを消す（メモの帯・一覧）", _NOTE_TOOLS),
-    "UpdateNote": _person("タイムラインのメモを直す・動かす（メモの帯・一覧）", _NOTE_TOOLS),
     "AdoptLegacyStroke": _person(
         "設定パネルが前の版の縁取りを層へ移す下ごしらえ AI の縁取りの道具は層の ID を指すので、"
         "前の版の縁は指せない"
