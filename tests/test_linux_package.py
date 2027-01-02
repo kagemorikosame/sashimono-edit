@@ -143,6 +143,7 @@ def _elf(needed: list[str]) -> bytes:
 
 class TestNeeds:
     def test_needed_names_are_read(self, parts: ModuleType) -> None:
+        """読み違えると、足りない部品を見逃して、使う人の機械で起動しない物を配る"""
         assert parts.needed_libraries(_elf(["libc.so.6", "libnew.so.1"])) == [
             "libc.so.6",
             "libnew.so.1",
@@ -303,6 +304,7 @@ class TestBill:
     def test_every_part_is_listed(
         self, bom: ModuleType, contents: dict[str, bytes], tmp_path: Path
     ) -> None:
+        """部品が一覧から漏れると、脆弱性の知らせが出ても積んでいると気付けない"""
         bill = bom.generate(_archive(tmp_path / self.NAME, contents)).data
         found = {item["name"]: item for item in bill["components"]}
         assert {"FFmpeg", "Qt 6", "GnuTLS", "OpenSSL", "Python", "pyo3"} <= set(found)
@@ -342,6 +344,7 @@ class TestBill:
     def test_a_missing_license_copy_stops_it(
         self, bom: ModuleType, contents: dict[str, bytes], tmp_path: Path
     ) -> None:
+        """写しを添えずに配ると、その部品の使用許諾の条件を破る"""
         del contents["Sashimono/licenses/alsa-lib-1.2.14/COPYING"]
         with pytest.raises(bom.BomError) as caught:
             bom.generate(_archive(tmp_path / self.NAME, contents))
@@ -373,6 +376,7 @@ class TestStarting:
         assert environ == {"SSL_CERT_DIR": "/mine"}
 
     def test_development_is_left_alone(self) -> None:
+        """開発の環境で消すと、開発者が自分で足した部品の道が黙って効かなくなる"""
         environ = {"LD_LIBRARY_PATH": "/mine"}
         linux_bundle.prepare_environment(environ)
         assert environ == {"LD_LIBRARY_PATH": "/mine"}
@@ -384,6 +388,7 @@ class TestUpdating:
     def test_only_windows_replaces_itself(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
+        """逆になると、Windows の自動更新が止まるか、Linux が動かない版へ入れ替わる"""
         monkeypatch.setattr(update_package, "app_dir", lambda: tmp_path)
         for platform, replaceable in (("win32", True), ("linux", False)):
             monkeypatch.setattr(sys, "platform", platform)
