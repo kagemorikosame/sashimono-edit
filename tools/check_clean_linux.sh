@@ -38,10 +38,12 @@ inside() {
       ./Sashimono-cli new "$work/0.sme" --width 640 --height 360 --fps 30
       ./Sashimono-cli import "$work/0.sme" "$work/素材.png" "$work/音.wav" -o "$work/1.sme"
       ./Sashimono-cli run "$work/1.sme" add_text \
-        --args '{"text": "確かめる", "at_frame": 0, "duration": 60}' -o "$work/2.sme" | tee /tmp/text.json
+        --args '{"text": "確かめる", "at_frame": 0, "duration": 60}' -o "$work/2.sme"
+      ./Sashimono-cli run "$work/2.sme" list_clips > /tmp/clips.json
+      # 中に jq は無い 文字のクリップ（source が text）の clip_id を、その手前の行から取る
       local clip
-      clip=$(grep -o '"clip_id": *"[^"]*"' /tmp/text.json | head -1 | cut -d'"' -f4)
-      [ -n "$clip" ] || { echo "置いた文字の clip_id が返らない"; exit 1; }
+      clip=$(awk -F'"' '/"clip_id":/ { id = $4 } /"source": "text"/ { print id; exit }' /tmp/clips.json)
+      [ -n "$clip" ] || { cat /tmp/clips.json; echo "置いた文字のクリップが無い"; exit 1; }
       ./Sashimono-cli run "$work/2.sme" split_clip \
         --args "{\"clip_id\": \"$clip\", \"frame\": 30}" -o "$work/確かめ.sme"
       ./Sashimono-cli info "$work/確かめ.sme"
@@ -60,7 +62,9 @@ inside() {
       ./Sashimono-cli new "$HOME_IN/読み直し.sme"
       ./Sashimono-cli import "$HOME_IN/読み直し.sme" "$movie" -o "$HOME_IN/読み直し-2.sme"
       ./Sashimono-cli info "$HOME_IN/読み直し-2.sme" | tee /tmp/info.json
-      grep -q '"missing": false' /tmp/info.json
+      # 中身の無い動画を「書けた」と数えない
+      grep -q '"media_count": 1' /tmp/info.json
+      grep -q '"duration_frames": [1-9]' /tmp/info.json
       ;;
     *)
       echo "知らない段: $step"

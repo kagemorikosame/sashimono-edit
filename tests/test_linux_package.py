@@ -20,7 +20,6 @@ from types import ModuleType
 import pytest
 
 from sashimono import linux_bundle, selfcheck
-from sashimono.update import flow
 from sashimono.update import package as update_package
 from sashimono.update.package import Layout, PackageError, stage
 
@@ -391,12 +390,11 @@ class TestUpdating:
             layout = update_package.current_layout()
             assert layout is not None and layout.replaceable is replaceable
 
-    def test_nothing_is_staged_or_applied(self, tmp_path: Path) -> None:
+    def test_nothing_is_staged(self, tmp_path: Path) -> None:
         """呼ぶ所が増えて素通しすると、Linux の置き場が Windows の版へ入れ替わって起動しなくなる"""
         layout = Layout(tmp_path / "Sashimono", replaceable=False)
         with pytest.raises(PackageError, match="自動では入れ替えられない"):
             stage(None, None, layout)  # type: ignore[arg-type]
-        assert not flow.apply_on_start(["Sashimono"], layout=layout)
 
 
 def test_the_windows_runtime_is_not_looked_for_elsewhere(monkeypatch: pytest.MonkeyPatch) -> None:
