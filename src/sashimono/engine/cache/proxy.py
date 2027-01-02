@@ -549,6 +549,9 @@ def create_proxy(
             if made and (should_cancel is None or not should_cancel()):
                 working.replace(target)
                 return target
+            # 例外を出さずに作れないこともある（1 枚も復号できない控えになった など）
+            if not made and fell_back is not None and not (should_cancel and should_cancel()):
+                fell_back(f"{name} では控えを作れなかった: 映る絵が 1 枚もできなかった")
         except (av.error.FFmpegError, OSError, ValueError) as exc:
             # このコーデックでは作れなかった 次の候補へ移るので、ここで投げると
             # NVENC が使えない環境で控えが一切作れなくなる
@@ -1115,8 +1118,11 @@ class ProxyBuilder:
             fault_log.note(reason, source="sashimono-proxy")
 
         # 確かめで落ちたか間に合わなかった GPU は候補に入らない その時も理由を残す
-        proxy_codecs(self._encoder_priority)
-        skipped = trouble_notice(CODEC_PREFERENCE)
+        # 見るのは、選んだ物より先に試すはずだった物だけ 後ろの物の不調は選び方に関わらず、
+        # 残すと「GPU が使えなかったので」と違う訳を書くことになる
+        usable = proxy_codecs(self._encoder_priority)
+        wanted = order_by_priority(list(CODEC_PREFERENCE), self._encoder_priority)
+        skipped = trouble_notice(wanted[: wanted.index(usable[0])] if usable else wanted)
         if skipped is not None:
             fell_back(skipped)
         if self.separate_process:

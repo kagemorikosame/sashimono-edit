@@ -7,9 +7,10 @@
 
 from __future__ import annotations
 
-import threading
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import av
 import numpy as np
@@ -316,43 +317,55 @@ class TestProxy:
 class TestTheTablesAreKept:
     """コマを続けて変換する所は、変換の表を使い回す（配る版の PyAV 18 で 6 倍の差）"""
 
-    @pytest.fixture
-    def made(self, monkeypatch: pytest.MonkeyPatch) -> list[VideoReformatter]:
-        built: list[VideoReformatter] = []
+    class Counting:
+        """本物の表を包み、変換に使われた回数を数える"""
 
-        def build() -> VideoReformatter:
-            built.append(VideoReformatter())
+        def __init__(self) -> None:
+            self._real = VideoReformatter()
+            self.used = 0
+
+        def reformat(self, frame: av.VideoFrame, **options: Any) -> av.VideoFrame:
+            self.used += 1
+            return self._real.reformat(frame, **options)
+
+    @pytest.fixture
+    def made(self, monkeypatch: pytest.MonkeyPatch) -> list[Counting]:
+        built: list[TestTheTablesAreKept.Counting] = []
+
+        def build() -> TestTheTablesAreKept.Counting:
+            built.append(self.Counting())
             return built[-1]
 
         monkeypatch.setattr(colorspace, "VideoReformatter", build)
         monkeypatch.setattr(colorspace, "_tables", colorspace._Tables())
         return built
 
-    def test_frames_of_the_same_shape_share_one(self, made: list[VideoReformatter]) -> None:
+    def test_frames_of_the_same_shape_share_one(self, made: list[Counting]) -> None:
         # 壊れると、配る版でだけ、録画の控えが 64 分の素材で 2 分から 22 分に戻る
         for _ in range(5):
             to_bt709(av.VideoFrame(320, 240, "yuv420p"), "yuv420p", width=160, height=120)
             to_rgb_array(av.VideoFrame(180, 120, "yuv420p"), "rgba")
         # 縮める組・全体を RGBA へ直す組・右の端の切れ端の組
-        assert len(made) == 3
+        # 回数まで見ないと、表を作っておいて使わない（フレーム自身に任せる）形を見逃す
+        assert [table.used for table in made] == [5, 5, 5]
 
-    def test_only_a_few_are_kept(self, made: list[VideoReformatter]) -> None:
+    def test_only_a_few_are_kept(self, made: list[Counting]) -> None:
         # 壊れると、大きさの違う素材を開くたびに表とそのスレッドが溜まり続ける
         for step in range(20):
             colorspace.reformatted(av.VideoFrame(64 + step * 2, 64, "yuv420p"), pixel_format="gray")
         assert len(made) == 20
         assert len(colorspace._tables.kept) == colorspace._KEPT_TABLES
 
-    def test_threads_do_not_share(self, made: list[VideoReformatter]) -> None:
+    def test_threads_do_not_share(self, made: list[Counting]) -> None:
         # 壊れると、2 本の裏の仕事が 1 つの表を同時に使い、絵が混ざるか落ちる
         def convert() -> None:
             colorspace.reformatted(av.VideoFrame(64, 64, "yuv420p"), pixel_format="gray")
 
         convert()
-        other = threading.Thread(target=convert)
-        other.start()
-        other.join()
-        assert len(made) == 2
+        with ThreadPoolExecutor(max_workers=1) as other:
+            # result は裏で上がった例外をここで上げ直す
+            other.submit(convert).result()
+        assert [table.used for table in made] == [1, 1]
 
     def test_the_pixels_do_not_change(self) -> None:
         # 壊れると、前のコマの大きさや行列の表で次のコマを読み、色だけが静かにずれる
