@@ -114,7 +114,7 @@ from sashimono.ui.timeline.keyframes import (
 )
 from sashimono.ui.timeline.layout import TimelineLayout, TrackBand
 from sashimono.ui.timeline.markers import MarkerEditor
-from sashimono.ui.timeline.notes import NoteEditor, NoteStrip
+from sashimono.ui.timeline.notes import STRIP_HEIGHT, NoteEditor, NoteStrip
 from sashimono.ui.timeline.painter import (
     ADD_TRACK_BUTTON_SPACE,
     ADD_TRACK_BUTTON_TEXT,
@@ -3135,6 +3135,7 @@ class TimelineArea(QWidget):
         grid.setRowStretch(1, 1)
         # ビューの子として隠してあったので、並べたら出す 縦は要るときだけ出る
         view.horizontal_scroll_bar.show()
+        self._fit_minimum(shown=True)
         view.set_project(view.project)
 
     @property
@@ -3150,7 +3151,17 @@ class TimelineArea(QWidget):
         if self._note_strip.isHidden() is not shown:
             return False
         self._note_strip.setVisible(shown)
+        self._fit_minimum(shown=shown)
         return True
+
+    def _fit_minimum(self, *, shown: bool) -> None:
+        """帯を出しても、並べた全体の最小の高さを変えない
+
+        足したままだと窓の最小の高さが帯の分だけ伸び、行の高さが高い書体の機械では 1280x720 の
+        画面に窓が収まらない 一番狭い窓でだけトラックが帯の分低く見え、巻物で全部へ届く
+        """
+        least = Metrics.RULER_HEIGHT + Metrics.DEFAULT_TRACK_HEIGHT
+        self._view.setMinimumHeight(least - (STRIP_HEIGHT if shown else 0))
 
 
 def _action(menu: QMenu, text: str, slot: Callable[[], object]) -> QAction:
