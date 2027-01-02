@@ -24,6 +24,7 @@ from sashimono.core.io.serialize import project_from_dict, project_to_dict
 from sashimono.core.model import (
     AnimatedValue,
     AudioStreamInfo,
+    Author,
     Blending,
     Clip,
     Effect,
@@ -35,6 +36,7 @@ from sashimono.core.model import (
     Marker,
     MediaDefaults,
     MediaItem,
+    Note,
     PackedSpan,
     Project,
     ProjectSettings,
@@ -217,6 +219,7 @@ def _full_project() -> Project:
         tracks=(track,),
         markers=(Marker(3, "印", "#00ff00"),),
         work_area=(0, 60),
+        notes=(Note(5, 9, "覚え", "#0000ff", ai_readable=False, author=Author.AI),),
     )
     settings = ProjectSettings(
         width=1280,
@@ -262,6 +265,7 @@ def _instances(project: Project) -> dict[type, list[Any]]:
         ProjectSettings: [project.settings],
         Timeline: [project.timeline],
         Marker: list(project.timeline.markers),
+        Note: list(project.timeline.notes),
         Track: [track],
         Clip: list(track.clips),
         Effect: [
@@ -299,6 +303,7 @@ def _written(tree: _Reading) -> dict[type, list[_Reading]]:
         ProjectSettings: [_at(tree, "settings")],
         Timeline: [timeline],
         Marker: [_at(timeline, "markers", 0)],
+        Note: [_at(timeline, "notes", 0)],
         Track: [track],
         Clip: [filled, _at(track, "clips", 1)],
         Effect: [

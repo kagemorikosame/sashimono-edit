@@ -21,6 +21,7 @@ from sashimono.core.model import (
     GroupId,
     Marker,
     MediaItem,
+    Note,
     Project,
     ProjectSettings,
     Track,
@@ -78,9 +79,19 @@ def _work(media: MediaItem, seed: int) -> tuple[Project, list[tuple[int, int]]]:
         Track(kind=TrackKind.VIDEO, name="鍵", clips=tuple(words[:3]), locked=True),
     )
     marks = tuple(Marker(frame=rng.randrange(frame)) for _ in range(10))
+    notes = tuple(
+        Note(rng.randrange(frame), rng.choice((0, rng.randint(1, 90))), str(index))
+        for index in range(20)
+    )
     project = Project.create(ProjectSettings(frame_rate=RATE_30), media=(media,))
     project = project.with_timeline(
-        replace(project.timeline, tracks=tracks, markers=marks, work_area=(10, frame - 10))
+        replace(
+            project.timeline,
+            tracks=tracks,
+            markers=marks,
+            work_area=(10, frame - 10),
+            notes=notes,
+        )
     )
     ranges = []
     cursor = 0
@@ -104,6 +115,7 @@ class TestManyRangesAtOnce:
         assert _links(together) == _links(apart)
         assert together.timeline.markers == apart.timeline.markers
         assert together.timeline.work_area == apart.timeline.work_area
+        assert together.timeline.notes == apart.timeline.notes
 
     def test_overlapping_and_empty_ranges(self, video_media: MediaItem) -> None:
         """壊れると、重なった範囲を 2 回切るか、長さ 0 の範囲で落ちる"""

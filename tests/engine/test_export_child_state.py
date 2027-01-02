@@ -104,6 +104,7 @@ NOT_FOR_THE_CHILD = frozenset(
         "preview_margin",
         "keyframe_drag",
         "value_lines",
+        "note_strip",
         "detail_min_width",
         "stretch_waves",
         "double_click_reset",

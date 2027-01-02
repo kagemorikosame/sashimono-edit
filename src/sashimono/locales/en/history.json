@@ -165,6 +165,18 @@
     "語の時刻を足す: {name} 音声 {number}": "Add word timings: {name} Audio {number}",
     "{name}を追加（{count} 本）": "Add {name} ({count} clips)",
     "カメラを回す": "Orbit camera",
-    "カメラを寄せる": "Dolly camera"
+    "カメラを寄せる": "Dolly camera",
+    "メモが見つかりません": "Note not found",
+    "メモの位置が負です: {frame}": "The note position is negative: {frame}",
+    "メモの本文が空です": "The note is empty",
+    "メモの本文が長すぎます（{count} 文字 上限 {limit}）": "The note is too long ({count} characters, limit {limit})",
+    "メモの色は #RRGGBB で渡してください: {color}": "Specify the note color as #RRGGBB: {color}",
+    "メモの長さが負です: {length}": "The note length is negative: {length}",
+    "メモを削除": "Delete note",
+    "メモを変更": "Change note",
+    "メモを置く": "Add note",
+    "同じ ID のメモがもうあります": "A note with the same ID already exists",
+    "消すメモがありません": "No notes to delete",
+    "置くメモがありません": "No notes to add"
   }
 }

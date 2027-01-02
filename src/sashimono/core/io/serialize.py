@@ -35,8 +35,10 @@ from sashimono.core.io.bounded import read_bounded
 from sashimono.core.io.folder_pin import is_pinned
 from sashimono.core.model import (
     CAMERA_KIND,
+    DEFAULT_NOTE_COLOR,
     AnimatedValue,
     AudioStreamInfo,
+    Author,
     Blending,
     Clip,
     ClipId,
@@ -51,6 +53,8 @@ from sashimono.core.model import (
     MediaDefaults,
     MediaId,
     MediaItem,
+    Note,
+    NoteId,
     PackedSpan,
     ParamValue,
     Project,
@@ -70,11 +74,13 @@ from sashimono.core.model import (
     TranscriptSegment,
     VideoStreamInfo,
     Word,
+    new_note_id,
 )
 from sashimono.core.model.easing import CURVES
 from sashimono.core.timebase import FrameRate
 
 __all__ = [
+    "AVIUTL2_FORMAT_VERSION",
     "FORMAT_NAME",
     "FORMAT_VERSION",
     "LEGACY_SUFFIXES",
@@ -83,6 +89,7 @@ __all__ = [
     "NEWER_PARAM_NEEDS",
     "NEWER_PARAM_RANGES",
     "NEWEST_FORMAT_VERSION",
+    "NOTES_FORMAT_VERSION",
     "PRE_UPGRADE_SUFFIX",
     "ProjectFileError",
     "checked_older_format",
@@ -182,7 +189,7 @@ FORMAT_NAME = "sashimono-project"
 #: 決めたときだけ書く 9 までのファイルと方針の無いファイルは、空の方針（決めていない）で読む
 #: 同じ 10 で作った声の表記（``credits`` #335）も足した 同じ理由で版を分けない 声を作ったとき
 #: だけ書く 9 までのファイルと表記の無いファイルは、表記なしで読む
-#: 0.2.10 の AviUtl2 互換（#592〜#606）で足した物は、使った作品だけ :data:`NEWEST_FORMAT_VERSION`
+#: 0.2.10 の AviUtl2 互換（#592〜#606）で足した物は、使った作品だけ :data:`AVIUTL2_FORMAT_VERSION`
 #: で書く 使わない作品はこの 10 のまま書き、0.2.9 でも開ける 一律に上げると、通常の保存の
 #: 控え・自動の退避・エイリアスまで前の版で開けなくなり、0.2.10 を試して戻る人の作品が
 #: 前の版に戻れない（PR #643 の承認時の講評）
@@ -199,7 +206,16 @@ FORMAT_VERSION = 10
 #: 11 は 0.2.10 の作りかけの間に書いた番号で、公開版は書いていない 段を 1 つにまとめた後も
 #: 読む（作りかけの版で保存した手元の作品を開けるように） 11 は 12 で足した物の一部しか持た
 #: ないので、何も直さずに読める 10 までのファイルも何も直さずに読める
-NEWEST_FORMAT_VERSION = 12
+AVIUTL2_FORMAT_VERSION = 12
+
+#: タイムラインのメモ（#690）を 1 つでも置いた作品の版 0.2.10 までの本体はメモの欄を知らずに
+#: 捨てて開き、保存し直すとメモが全部消えるので「更新してください」で止める
+#: メモの無い作品は今までの版（10 か 12）のまま書き、前の版でも開ける
+#: 12 までのファイルはメモ無しで、何も直さずに読める
+NOTES_FORMAT_VERSION = 13
+
+#: この本体が読める一番新しい版 これより新しい物は断る
+NEWEST_FORMAT_VERSION = NOTES_FORMAT_VERSION
 
 #: 0.2.10 で足したエフェクトと生成物の種類 10 を読む本体は知らずに描かない
 #: 名前は effects の物と同じ（コア層は effects を import しないので文字で持つ）
@@ -1157,7 +1173,54 @@ def _timeline_to_json(timeline: Timeline) -> dict[str, Any]:
             {"frame": m.frame, "label": m.label, "color": m.color} for m in timeline.markers
         ],
         "work_area": list(timeline.work_area) if timeline.work_area is not None else None,
+        # 置いたときだけ書く メモを使わない作品のファイルは前と同じ中身のまま
+        **({"notes": [_note_to_json(note) for note in timeline.notes]} if timeline.notes else {}),
     }
+
+
+def _note_to_json(note: Note) -> dict[str, Any]:
+    return {
+        "id": note.id,
+        "frame": note.frame,
+        "duration": note.duration,
+        "text": note.text,
+        "color": note.color,
+        "ai_readable": note.ai_readable,
+        "author": note.author.value,
+    }
+
+
+def _notes_from_json(data: dict[str, Any]) -> tuple[Note, ...]:
+    """メモを読む 位置・色・長さの中身は確かめない（目印と同じ 確かめるのは変えるとき）
+
+    ID が無いか重なる物（手で写して増やした作品）には新しい ID を付ける そのまま持つと、
+    1 つを消したつもりで同じ ID のメモが全部消える
+    """
+    notes: list[Note] = []
+    taken: set[NoteId] = set()
+    for raw in _get_list(data, "notes"):
+        entry = _require(raw, "note")
+        note_id = NoteId(_get_str(entry, "id"))
+        if not note_id or note_id in taken:
+            note_id = new_note_id()
+        taken.add(note_id)
+        try:
+            author = Author(_get_str(entry, "author", Author.PERSON.value))
+        except ValueError:
+            # 知らない作者の 1 つのために作品ごと開けなくしない
+            author = Author.PERSON
+        notes.append(
+            Note(
+                frame=_get_int(entry, "frame"),
+                duration=max(0, _get_int(entry, "duration", 0)),
+                text=_get_str(entry, "text"),
+                color=_get_str(entry, "color", DEFAULT_NOTE_COLOR),
+                ai_readable=_get_bool(entry, "ai_readable", True),
+                author=author,
+                id=note_id,
+            )
+        )
+    return tuple(sorted(notes, key=lambda note: note.frame))
 
 
 def _timeline_from_json(raw: object) -> Timeline:
@@ -1182,6 +1245,7 @@ def _timeline_from_json(raw: object) -> Timeline:
         tracks=tuple(_track_from_json(t) for t in _get_list(data, "tracks")),
         markers=markers,
         work_area=work_area,
+        notes=_notes_from_json(data),
     )
 
 
@@ -1633,10 +1697,31 @@ def uses_newer(written: object) -> bool:
 def written_version(written: object) -> int:
     """書いた中身（JSON にする辞書）を読める一番低い版
 
-    0.2.10 で足した物を使えば（:func:`uses_newer`） :data:`NEWEST_FORMAT_VERSION`、使わなければ
+    メモを置いた作品は :data:`NOTES_FORMAT_VERSION`、0.2.10 で足した物を使えば
+    （:func:`uses_newer`） :data:`AVIUTL2_FORMAT_VERSION`、どちらも使わなければ
     :data:`FORMAT_VERSION`
     """
-    return NEWEST_FORMAT_VERSION if uses_newer(written) else FORMAT_VERSION
+    if _has_notes(written):
+        return NOTES_FORMAT_VERSION
+    return AVIUTL2_FORMAT_VERSION if uses_newer(written) else FORMAT_VERSION
+
+
+def _has_notes(written: object) -> bool:
+    """書いた作品のメインかシーンのタイムラインに、メモが 1 つでもあるか
+
+    タイムラインの決まった所だけを見る 欄の名前で全体をたどると、編集の方針の ``notes`` や
+    スクリプトの同じ名前の欄まで数え、メモの無い作品を前の版で開けなくする
+    """
+    if not isinstance(written, dict):
+        return False
+    scenes = written.get("scenes")
+    holders = [written, *(scenes if isinstance(scenes, list) else ())]
+    return any(
+        isinstance(holder, dict)
+        and isinstance(holder.get("timeline"), dict)
+        and bool(holder["timeline"].get("notes"))
+        for holder in holders
+    )
 
 
 def project_version(project: Project) -> int:

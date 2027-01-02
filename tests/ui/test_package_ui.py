@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
 
 from sashimono.ai.host import UNSAVED_REFUSAL, ToolError
 from sashimono.ai.safety import pin_holds_the_folder
@@ -168,6 +168,18 @@ def test_reencoding_starts_off_and_says_what_changes(
     # 覚えない 次に開いた窓はまた切った状態から
     again = PackageExportDialog(some.remembered(preferences), tmp_path / "a.smex", editing=("x",))
     assert not again._reencode.isChecked()
+
+
+def test_notes_in_the_package_are_told(qt_application: QApplication, tmp_path: Path) -> None:
+    """壊れると、AI に読ませないと決めた自分だけのメモ（#690）まで、渡した相手が読めることに
+    気付かないまま持ち出す"""
+
+    def texts(dialog: PackageExportDialog) -> str:
+        return " ".join(label.text() for label in dialog.findChildren(QLabel))
+
+    noted = PackageExportDialog(Preferences(), tmp_path / "a.smex", notes=3)
+    assert "メモ 3 個" in texts(noted)
+    assert "メモ" not in texts(PackageExportDialog(Preferences(), tmp_path / "a.smex"))
 
 
 def _held_open(monkeypatch: pytest.MonkeyPatch) -> threading.Event:

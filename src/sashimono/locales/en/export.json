@@ -138,6 +138,7 @@
     "書き出しを中止した": "Export was cancelled",
     "色のタグは BT.709 に固定している オプションでは変えられない: {names}": "Color tags are fixed to BT.709 and can't be changed with options: {names}",
     "プレビューで確かめた後に AviUtl の台本か、GPU での描き方か DLL を読む設定が変わった 台本を読み直し（GPU や DLL の設定を変えたなら、そのまま）、変わった所をプレビューで描いてから書き出してください": "The AviUtl scripts, how they draw on the GPU, or the setting for loading DLLs changed after you checked them in the preview. Rescan the scripts (or, if you changed the GPU or DLL setting, skip that), preview the changed parts, and export again.",
-    "書き出しに使う AviUtl の DLL が書き出しの始めと違う もう一度書き出してください: {reason}": "An AviUtl DLL used by the export differs from the one at the start of the export. Export again: {reason}"
+    "書き出しに使う AviUtl の DLL が書き出しの始めと違う もう一度書き出してください: {reason}": "An AviUtl DLL used by the export differs from the one at the start of the export. Export again: {reason}",
+    "タイムラインのメモ {count} 個も入り、渡した相手が読める（AI に読ませないメモも） 見せたくないメモは先に消す": "{count} timeline notes are included and can be read by whoever receives the package, even the ones hidden from AI. Delete any you do not want to share first."
   }
 }

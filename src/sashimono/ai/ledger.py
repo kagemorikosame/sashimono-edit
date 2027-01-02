@@ -47,10 +47,18 @@ __all__ = [
 
 #: 足りない道具を足す先の Issue #298 の子（A1〜E6） 台帳の ``issue`` はこの範囲から選ぶ
 #: 範囲の外の番号を書くと、どの段で足すのかが親の Issue から辿れなくなる
-CHILD_ISSUES = range(319, 353)
+#: #691 は #458（タイムラインのメモ）の子 #298 が閉じた後に足した画面の操作なので、ここに加える
+CHILD_ISSUES = frozenset({*range(319, 353), 691})
 
 #: AI に出さない線引きを決める Issue（E4）
 _LINE_DRAWING = 350
+
+#: タイムラインのメモ（#690）を読み書きする道具を足す先 画面を先に出し、道具は別の PR で足す
+_NOTE_TOOLS = 691
+_NOTE = (
+    "メモの道具（list_notes・add_notes・update_note・delete_notes）は #691 で足す それまでは"
+    "メモがあることも本文も、どの道具の結果にも出ない"
+)
 
 #: 利用者が決めた線引き（2026-10-14 #298 #350 のコメント）
 #: アプリ自身の操作（設定・更新・画面配置・ショートカット・ヘルプ）は、AI は読むだけ
@@ -315,6 +323,7 @@ LEDGER: tuple[Entry, ...] = (
         safety=Safety.READ_ONLY,
     ),
     same("メニュー/編集/書き出し範囲を解除", "set_work_area", note="clear を真にする"),
+    missing("メニュー/編集/再生ヘッドにメモを置く…", _NOTE_TOOLS, _NOTE),
     same("メニュー/編集/グループ化", "group_clips"),
     same("メニュー/編集/グループ解除", "ungroup_clips"),
     same("メニュー/編集/トラックをミュート", "set_track_state"),
@@ -404,6 +413,8 @@ LEDGER: tuple[Entry, ...] = (
     ),
     read_only("メニュー/表示/ショートカットの設定…", _SHORTCUTS, "shortcuts"),
     read_only("メニュー/表示/エクスプローラー", _LAYOUT, "layout.docks.explorer.visible"),
+    read_only("メニュー/表示/メモの帯", _SETTINGS, "preferences.note_strip"),
+    missing("メニュー/表示/メモの一覧…", _NOTE_TOOLS, _NOTE, Safety.READ_ONLY),
     read_only("メニュー/表示/設定…", _SETTINGS, "preferences"),
     missing(
         "メニュー/再生/再生 / 停止",
@@ -534,6 +545,26 @@ LEDGER: tuple[Entry, ...] = (
     same("タイムラインの右クリック/ここにマーカーを置く", "add_markers"),
     same("タイムラインの右クリック/マーカーの名前を変更…", "update_marker"),
     same("タイムラインの右クリック/マーカーを削除", "delete_markers"),
+    # --- メモ（#690） 目盛りの右クリックと、目盛りの上のメモの帯 ---
+    missing("タイムラインの右クリック/ここにメモを置く…", _NOTE_TOOLS, _NOTE),
+    missing("タイムラインの右クリック/書き出し範囲をメモにする…", _NOTE_TOOLS, _NOTE),
+    missing("タイムラインの右クリック/メモの一覧…", _NOTE_TOOLS, _NOTE, Safety.READ_ONLY),
+    missing("メモの帯の右クリック/ここにメモを置く…", _NOTE_TOOLS, _NOTE),
+    missing("メモの帯の右クリック/書き出し範囲をメモにする…", _NOTE_TOOLS, _NOTE),
+    missing("メモの帯の右クリック/メモを直す…", _NOTE_TOOLS, _NOTE),
+    missing("メモの帯の右クリック/AI に読ませる", _NOTE_TOOLS, _NOTE),
+    missing("メモの帯の右クリック/メモを削除", _NOTE_TOOLS, _NOTE),
+    missing("メモの帯の右クリック/メモの一覧…", _NOTE_TOOLS, _NOTE, Safety.READ_ONLY),
+    missing(
+        "メモの帯/メモ｜メモの一覧を開く メモは動画にも書き出しにも出ない",
+        _NOTE_TOOLS,
+        _NOTE,
+        Safety.READ_ONLY,
+    ),
+    missing("メモの一覧/再生ヘッドに置く…", _NOTE_TOOLS, _NOTE),
+    missing("メモの一覧/直す…", _NOTE_TOOLS, _NOTE),
+    missing("メモの一覧/削除", _NOTE_TOOLS, _NOTE),
+    hidden("メモの一覧/閉じる", "窓を閉じるだけで、作品も設定も変えない"),
     same("タイムラインの右クリック/トラックを追加/映像トラック", "add_track"),
     same("タイムラインの右クリック/トラックを追加/音声トラック", "add_track"),
     same(

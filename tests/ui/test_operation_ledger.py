@@ -62,6 +62,7 @@ from sashimono.core.model import (
     LayerMode,
     Marker,
     MediaItem,
+    Note,
     Project,
     ProjectSettings,
     Scene,
@@ -77,6 +78,7 @@ from sashimono.ui.inspector.panel import InspectorPanel, KeyframeControls
 from sashimono.ui.inspector.widgets import ParameterEditor
 from sashimono.ui.library_save import SaveChoice
 from sashimono.ui.main_window import MainWindow
+from sashimono.ui.note_dialogs import NoteListDialog
 from sashimono.ui.theme import Metrics
 from sashimono.ui.timeline import TimelineView
 from sashimono.ui.timeline.add_menu import AddSources
@@ -462,7 +464,11 @@ def _separated(media: MediaItem) -> _Stage:
     )
     # 目印の上の右クリックでだけ、名前の変更と削除が出る（#330）
     timeline = replace(
-        base.timeline, tracks=tracks, work_area=(600, 700), markers=(Marker(300, "印"),)
+        base.timeline,
+        tracks=tracks,
+        work_area=(600, 700),
+        markers=(Marker(300, "印"),),
+        notes=(Note(40, 0, "覚え"),),
     )
     project = replace(base, scenes=(scene,), timeline=timeline)
     return _Stage(
@@ -520,6 +526,15 @@ def _scan_stage(window: MainWindow, stage: _Stage, folder: Path, scan: Scan) -> 
         else:
             position = _point(view, track, frame)
         walk_menu(view.build_context_menu(position), "タイムラインの右クリック", scan)
+    if stage.project.timeline.notes:
+        strip = window._timeline_area.note_strip
+        for frame in (40, 90):  # メモの上と、何も無い所
+            x = view._layout.frame_to_x(frame) + 1
+            walk_menu(strip.build_menu(x), "メモの帯の右クリック", scan)
+        walk_buttons(strip, "メモの帯", scan)
+        listed = NoteListDialog()
+        walk_buttons(listed, "メモの一覧", scan)
+        listed.deleteLater()
     walk_menu(view.build_track_add_menu(), "タイムラインの〔＋ トラック追加〕", scan)
     walk_menu(window._preview_menu, "プレビューの右クリック", scan)
 

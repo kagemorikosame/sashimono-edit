@@ -1098,6 +1098,15 @@ class PreferencesDialog(QDialog):
             )
         )
         form.addRow(self._value_lines)
+        self._note_strip = QCheckBox(tr("タイムラインの目盛りの上にメモの帯を出す"), self)
+        self._note_strip.setChecked(preferences.note_strip)
+        self._note_strip.setToolTip(
+            tr(
+                "動画にも書き出しにも出ない覚え書きを置く帯 ダブルクリックで置く・直す "
+                "切ってもメモは消えず、表示 → メモの一覧… で読める"
+            )
+        )
+        form.addRow(self._note_strip)
         self._detail_min_width = QSpinBox(self)
         self._detail_min_width.setRange(*DETAIL_MIN_WIDTHS)
         self._detail_min_width.setSuffix(" px")
@@ -2526,6 +2535,7 @@ class PreferencesDialog(QDialog):
             preview_margin=str(self._preview_margin.currentData()),
             keyframe_drag=str(self._keyframe_drag.currentData()),
             value_lines=self._value_lines.isChecked(),
+            note_strip=self._note_strip.isChecked(),
             detail_min_width=self._detail_min_width.value(),
             stretch_waves=self._stretch_waves.isChecked(),
             double_click_reset=self._double_click_reset.isChecked(),

@@ -17,6 +17,7 @@ from fractions import Fraction
 from itertools import accumulate
 
 from sashimono.core.commands.base import Command
+from sashimono.core.commands.notes import pulled_notes, pushed_notes
 from sashimono.core.i18n import fill_later, tr_later
 from sashimono.core.model import (
     TRANSITION_KIND,
@@ -551,7 +552,7 @@ def _pull_layers(
     消したクリップの後ろに合わせて置いた物（場面切り替え・焼き込んだ字幕・テロップ・効果音）が
     元の時刻に残ると、つなぎ目や話している絵からずれる 通しの確かめで AI が全部を戻す
     ことになった（#413） ロックしたトラックと、中身が範囲をまたいだトラックは動かさない
-    目印と書き出す範囲も、中身と一緒に動かす
+    目印・メモ・書き出す範囲も、中身と一緒に動かす
     """
     length = end - start
     own = {track_id for track_id, _ in members}
@@ -577,7 +578,12 @@ def _pull_layers(
         if not start <= marker.frame < end
     )
     return project.with_timeline(
-        replace(timeline, markers=markers, work_area=_pulled_area(timeline.work_area, start, end))
+        replace(
+            timeline,
+            markers=markers,
+            notes=pulled_notes(timeline.notes, [(start, end)]),
+            work_area=_pulled_area(timeline.work_area, start, end),
+        )
     )
 
 
@@ -1197,6 +1203,7 @@ class InsertGap(Command):
             timeline = replace(
                 timeline,
                 markers=markers,
+                notes=pushed_notes(timeline.notes, frame, self.length),
                 work_area=_pushed_area(timeline.work_area, frame, self.length),
             )
         return project.with_timeline(timeline)
@@ -1994,7 +2001,14 @@ def _cut_ranges(project: Project, ranges: list[tuple[int, int]], *, keep_area: b
     area = timeline.work_area if keep_area else None
     for start, end in reversed(ranges):
         area = _pulled_area(area, start, end)
-    return project.with_timeline(replace(timeline, markers=tuple(markers), work_area=area))
+    return project.with_timeline(
+        replace(
+            timeline,
+            markers=tuple(markers),
+            notes=pulled_notes(timeline.notes, ranges),
+            work_area=area,
+        )
+    )
 
 
 def _cut_clip(

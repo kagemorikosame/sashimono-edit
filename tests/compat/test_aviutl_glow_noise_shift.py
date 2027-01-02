@@ -20,8 +20,8 @@ from sashimono.compat.aviutl.report import CompatibilityReport
 from sashimono.core.io.aliases import Alias
 from sashimono.core.io.presets import FORMAT_VERSION as PRESET_VERSION
 from sashimono.core.io.presets import Preset
-from sashimono.core.io.serialize import FORMAT_VERSION as PROJECT_VERSION
 from sashimono.core.io.serialize import (
+    AVIUTL2_FORMAT_VERSION,
     NEWEST_FORMAT_VERSION,
     ProjectFileError,
     effect_from_json,
@@ -29,6 +29,7 @@ from sashimono.core.io.serialize import (
     project_from_dict,
     project_to_dict,
 )
+from sashimono.core.io.serialize import FORMAT_VERSION as PROJECT_VERSION
 from sashimono.core.model import (
     AnimatedValue,
     Clip,
@@ -799,8 +800,8 @@ class TestKeepingNativeLooks:
         # 断れず、立体や小物やモデルの無い絵を正しい物として開く（#654 の CodeRabbit の講評）
         from sashimono.core.commands import AddClip, AddTrack
         from sashimono.core.io.serialize import (
+            AVIUTL2_FORMAT_VERSION,
             FORMAT_VERSION,
-            NEWEST_FORMAT_VERSION,
             project_version,
         )
         from sashimono.core.model import Clip, Project, Track, TrackKind
@@ -821,7 +822,7 @@ class TestKeepingNativeLooks:
             track.id, Clip(timeline_start=0, duration=30, source=_source("text"))
         ).apply(project)
         assert project_version(plain) == FORMAT_VERSION
-        assert project_version(AddClip(track.id, clip).apply(project)) == NEWEST_FORMAT_VERSION
+        assert project_version(AddClip(track.id, clip).apply(project)) == AVIUTL2_FORMAT_VERSION
 
     @pytest.mark.parametrize(
         "effect",
@@ -866,7 +867,7 @@ class TestKeepingNativeLooks:
             )
         )
         written = project_to_dict(project)
-        assert written["version"] == NEWEST_FORMAT_VERSION > PROJECT_VERSION
+        assert written["version"] == AVIUTL2_FORMAT_VERSION > PROJECT_VERSION
         back = project_from_dict(json.loads(json.dumps(written)))
         assert back.timeline.tracks[0].clips[0].effects[0].params == aviutl.params
         with pytest.raises(ProjectFileError, match="更新"):
@@ -890,7 +891,7 @@ class TestKeepingNativeLooks:
         assert project_to_dict(holding(native_fill))["version"] == 10
         aviutl_fill = Effect("fill", params={"keep_luma": True, "manner": "aviutl"})
         written = project_to_dict(holding(aviutl_fill))
-        assert written["version"] == NEWEST_FORMAT_VERSION == 12
+        assert written["version"] == AVIUTL2_FORMAT_VERSION == 12
         assert (
             project_from_dict(json.loads(json.dumps(written)))
             .scenes[0]
@@ -908,7 +909,7 @@ class TestKeepingNativeLooks:
         aviutl, _ = _mapped("ノイズ", NOISE)
         clip = Clip(timeline_start=0, duration=10, source=_square(100), effects=(aviutl,))
         written = Alias.of("互換のノイズ", clip).to_dict()
-        assert written["clip_version"] == NEWEST_FORMAT_VERSION > PROJECT_VERSION
+        assert written["clip_version"] == AVIUTL2_FORMAT_VERSION > PROJECT_VERSION
         assert Alias.from_dict(json.loads(json.dumps(written))).clip.effects[0].params == (
             aviutl.params
         )

@@ -236,6 +236,7 @@ from sashimono.core.model import (
     MediaDefaults,
     MediaId,
     MediaItem,
+    NoteId,
     Project,
     ProjectSettings,
     SceneId,
@@ -344,6 +345,7 @@ from sashimono.ui.media_search import MediaSearchDialog
 from sashimono.ui.missing_media import MissingMediaDialog
 from sashimono.ui.mix_dialogs import ask_duck, ask_loudness
 from sashimono.ui.narration_dialog import ask_narration
+from sashimono.ui.note_dialogs import NoteListDialog
 from sashimono.ui.package_dialog import (
     PackageExportDialog,
     opened_summary,
@@ -371,6 +373,7 @@ from sashimono.ui.text_keys import install_text_field_keys
 from sashimono.ui.theme import Colors, apply_theme, themed_style
 from sashimono.ui.timeline import TimelineArea, TimelineView
 from sashimono.ui.timeline.drop import DropSpot
+from sashimono.ui.timeline.notes import STRIP_HEIGHT
 from sashimono.ui.timeline.snap import PlayheadSnap
 from sashimono.ui.timeline.view import HEIGHT_STEP
 from sashimono.ui.transport import TransportBar
@@ -918,6 +921,8 @@ class MainWindow(QMainWindow):
     def _build_widgets(self) -> None:
         project = self._document.project
 
+        #: メモの一覧の窓（#690） 初めて開いたときに作り、閉じても並びを持ったまま隠す
+        self._note_list: NoteListDialog | None = None
         self._preview = PreviewWidget(
             project,
             self,
@@ -1108,11 +1113,16 @@ class MainWindow(QMainWindow):
         timeline_layout.setContentsMargins(0, 0, 0, 0)
         timeline_layout.setSpacing(0)
         timeline_layout.addWidget(self._scene_bar)
-        timeline_layout.addWidget(TimelineArea(self._timeline), 1)
+        self._timeline_area = TimelineArea(self._timeline)
+        self._timeline_area.set_note_strip(self._preferences.note_strip)
+        timeline_layout.addWidget(self._timeline_area, 1)
         timeline_dock.setWidget(timeline_panel)
         timeline_dock.setAllowedAreas(Qt.DockWidgetArea.BottomDockWidgetArea)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, timeline_dock)
-        self.resizeDocks([timeline_dock], [320], Qt.Orientation.Vertical)
+        self._timeline_dock = timeline_dock
+        # メモの帯を出すぶんだけ高くする 同じ高さのままだと、見えるトラックが帯の分だけ減る
+        height = 320 + (STRIP_HEIGHT if self._preferences.note_strip else 0)
+        self.resizeDocks([timeline_dock], [height], Qt.Orientation.Vertical)
 
         self.statusBar().showMessage(tr("素材を読み込んでください"))
         # 進み具合は右端に常駐させる 左の一時的な文言に出すと、ほかの操作の
@@ -1342,6 +1352,9 @@ class MainWindow(QMainWindow):
             QKeySequence(),
             self._timeline.clear_work_area,
         )
+        # 再生しながら気付いた所に、止めてすぐ書けるようにする 目盛りの右クリックだけだと、
+        # 再生ヘッドの真上を狙って押すことになる
+        self._add(edit_menu, tr_later("再生ヘッドにメモを置く…"), QKeySequence(), self.place_note)
         edit_menu.addSeparator()
         # Ctrl+G はグラフエディタが先に使っている 今ある割り当ては変えない
         self._add(
@@ -1484,6 +1497,15 @@ class MainWindow(QMainWindow):
             lambda: self._graph_dock.setVisible(not self._graph_dock.isVisible()),
         )
         self._add(view_menu, tr_later("エクスプローラー"), QKeySequence(), self.show_explorer)
+        self._note_strip_action = self._add(
+            view_menu,
+            tr_later("メモの帯"),
+            QKeySequence(),
+            lambda: self._set_note_strip(not self._preferences.note_strip),
+        )
+        self._note_strip_action.setCheckable(True)
+        self._note_strip_action.setChecked(self._preferences.note_strip)
+        self._add(view_menu, tr_later("メモの一覧…"), QKeySequence(), self.show_notes)
         view_menu.addSeparator()
         self._add(
             view_menu,
@@ -1741,6 +1763,7 @@ class MainWindow(QMainWindow):
         self._media_pool.set_view_mode(preferences.media_view)
         self._chat.apply_preferences(preferences)
         self._timeline.set_value_lines(preferences.value_lines)
+        self._show_note_strip(preferences.note_strip)
         self._apply_subtitle_preferences(preferences)
         self._timeline.set_detail_min_width(preferences.detail_min_width)
         self._timeline.set_stretch_waves(preferences.stretch_waves)
@@ -2017,6 +2040,7 @@ class MainWindow(QMainWindow):
         self._timeline.ripple_landed.connect(self._on_ripple_landed)
         self._timeline.template_requested.connect(self.place_template_entry)
         self._timeline.preview_requested.connect(self._preview_command)
+        self._timeline.note_list_requested.connect(self.show_notes)
 
         self._media_pool.import_requested.connect(self.import_media)
         self._media_pool.insert_requested.connect(self._insert_media_by_id)
@@ -2429,6 +2453,8 @@ class MainWindow(QMainWindow):
         self._scene_bar.set_project(root, self._active_scene)
         self._timeline.set_open_scene(self._active_scene)
         self._timeline.set_project(project)
+        if self._note_list is not None:
+            self._note_list.set_project(project)
         self._media_pool.set_project(root)
         self._inspector.set_project(project)
         self._graph.set_project(project)
@@ -3174,6 +3200,44 @@ class MainWindow(QMainWindow):
         preferences = replace(self._preferences, playhead_snap=enabled)
         self._timeline.set_playhead_snap(PlayheadSnap.from_preferences(preferences))
         self._remember_preferences(preferences)
+
+    def _set_note_strip(self, shown: bool) -> None:
+        """表示メニューの〔メモの帯〕 設定画面の同じ項目とそろえ、次に開いたときも同じにする"""
+        self._show_note_strip(shown)
+        self._remember_preferences(replace(self._preferences, note_strip=shown))
+
+    def _show_note_strip(self, shown: bool) -> None:
+        self._note_strip_action.setChecked(shown)
+        if not self._timeline_area.set_note_strip(shown):
+            return
+        # 帯の分だけパネルの高さも変える 変えないと、出すたびに見えるトラックが減る
+        height = self._timeline_dock.height() + (STRIP_HEIGHT if shown else -STRIP_HEIGHT)
+        self.resizeDocks([self._timeline_dock], [height], Qt.Orientation.Vertical)
+
+    def place_note(self) -> None:
+        """再生ヘッドの位置にメモを置く（編集メニューと一覧のボタン） 書く間は再生を止める"""
+        self._playback.stop()
+        self._timeline.notes.place(self._timeline.playhead)
+
+    def show_notes(self) -> None:
+        """メモの一覧を出す 開いたまま編集できる窓で、もう 1 度頼むと前へ出す"""
+        if self._note_list is None:
+            listed = NoteListDialog(self)
+            notes = self._timeline.notes
+            listed.jump_requested.connect(self._jump_to_note)
+            listed.place_requested.connect(self.place_note)
+            listed.edit_requested.connect(lambda note_id: notes.edit(NoteId(note_id)))
+            listed.delete_requested.connect(notes.delete)
+            self._note_list = listed
+        self._note_list.set_project(self.view_project)
+        self._note_list.show()
+        self._note_list.raise_()
+        self._note_list.activateWindow()
+
+    def _jump_to_note(self, frame: int) -> None:
+        # 作品の終わりより先のメモでは再生ヘッドは終わりで止まるので、表示だけはメモまで送る
+        self._seek(frame)
+        self._timeline.reveal(frame)
 
     def _apply_subtitle_preferences(self, preferences: Preferences) -> None:
         """字幕を置く窓へ本人の設定を渡す 着せ替えの決まりは設定パネルや棚と同じにする"""
@@ -4952,6 +5016,10 @@ class MainWindow(QMainWindow):
             folder / f"{stem}{PACKAGE_SUFFIX}",
             self,
             editing=editing_media(project),
+            notes=sum(
+                len(timeline.notes)
+                for timeline in (project.timeline, *(scene.timeline for scene in project.scenes))
+            ),
         )
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted:

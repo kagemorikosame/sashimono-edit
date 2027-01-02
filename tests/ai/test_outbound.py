@@ -47,13 +47,26 @@ from sashimono.compat.subtitle_looks import template_choice
 from sashimono.core.commands import (
     AddEffect,
     AddMarkers,
+    AddNotes,
     ParamPath,
     RemoveMedia,
+    RemoveNotes,
     SetParam,
     SetStyleGuide,
     SetTranscript,
+    UpdateNote,
 )
-from sashimono.core.model import ClipId, Effect, Marker, MediaItem, StyleGuide, Transcript
+from sashimono.core.model import (
+    ClipId,
+    Effect,
+    Marker,
+    MediaItem,
+    Note,
+    Scene,
+    StyleGuide,
+    Timeline,
+    Transcript,
+)
 from sashimono.core.timebase import format_timecode
 from sashimono.effects import registry
 from sashimono.effects.definition import EffectDefinition
@@ -1197,6 +1210,8 @@ class TestPlacesOutsideTheTable:
 
 #: 目印 素材・作品・置き場の名前に入れ、結果のどこかに出たら漏れ
 MARK = "ZZSECRET"
+#: メモの本文の目印
+NOTE_MARK = "ZZNOTE"
 
 
 def _answer_sends_and_allow(bridge: EditorBridge, done: threading.Event) -> None:
@@ -1699,3 +1714,53 @@ class TestTypedTextIsHidden:
         sentences = {SCRIPT_TEXT, TYPED_TEXT}
         assert not undeclared(operation, result, sentences=sentences, places=READ_PLACES)
         assert undeclared(weakened, result, sentences=sentences, places=READ_PLACES)
+
+
+class TestTimelineNotesStayInside:
+    """タイムラインのメモ（#690）を読む道具はまだ無い（#691） それまでは、字幕と文字を送る同意が
+    あっても、本文がどの道具の結果にも断りの文にも出ない"""
+
+    @pytest.mark.parametrize("readable", [True, False])
+    def test_the_text_never_reaches_any_tool(
+        self, readable: bool, video_media: MediaItem, transcript: Transcript, tmp_path: Path
+    ) -> None:
+        """壊れると、AI に読ませないと決めた自分だけの覚え書きが、外の AI へ黙って送られる"""
+        secret = f"{NOTE_MARK}の覚え"
+
+        def prepared() -> FakeHost:
+            host = _marked_host(video_media, transcript, "そのまま", tmp_path)
+            # 置く・直す・消すも履歴に残し、履歴を読む道具からも漏れないことを見る
+            first = Note(0, 5, secret, ai_readable=readable)
+            gone = Note(1, 0, secret, ai_readable=readable)
+            host.apply_commands([AddNotes((first, gone))], AddNotes((first,)).label)
+            host.apply_commands([UpdateNote(replace(first, frame=2))], UpdateNote(first).label)
+            host.apply_commands([RemoveNotes((gone.id,))], RemoveNotes((gone.id,)).label)
+            assert len(host.document.project.timeline.notes) == 1
+            return host
+
+        leaks: list[str] = []
+        for name, arguments in _every_example(prepared()):
+            bridge = EditorBridge(prepared(), auto_approve=True)
+            bridge.set_send_choices(dict.fromkeys(Outbound, SendChoice.ALLOW))
+            done, box = call_in_thread(bridge, _operation(name), arguments)
+            _answer_sends_and_allow(bridge, done)
+            sent = json.dumps(
+                {"result": box.get("result"), "error": str(box.get("error") or "")},
+                ensure_ascii=False,
+                default=str,
+            )
+            if NOTE_MARK in sent:
+                leaks.append(f"{name}: {sent[:200]}")
+        assert not leaks
+
+    def test_the_table_of_hidden_texts_has_the_notes(self, host: FakeHost) -> None:
+        """壊れると、診断情報や断りの文に紛れたメモの本文を伏せられない シーンの中も同じ"""
+        project = host.document.project
+        scene = Scene("場面", Timeline(project.rate, notes=(Note(0, 0, f"{NOTE_MARK}中"),)))
+        project = replace(
+            project.with_timeline(
+                replace(project.timeline, notes=(Note(0, 0, f"{NOTE_MARK}外", ai_readable=False),))
+            ),
+            scenes=(scene,),
+        )
+        assert {f"{NOTE_MARK}中", f"{NOTE_MARK}外"} <= set(text_secrets(project))

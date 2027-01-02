@@ -8,6 +8,7 @@
 トラックあたり数千クリップの規模では問題にならない
 """
 
+from sashimono.core.model.author import Author
 from sashimono.core.model.effect import (
     AnimatedValue,
     Effect,
@@ -20,6 +21,7 @@ from sashimono.core.model.ids import (
     EffectId,
     GroupId,
     MediaId,
+    NoteId,
     SceneId,
     SegmentId,
     StrokeId,
@@ -28,6 +30,7 @@ from sashimono.core.model.ids import (
     new_effect_id,
     new_group_id,
     new_media_id,
+    new_note_id,
     new_scene_id,
     new_segment_id,
     new_stroke_id,
@@ -40,6 +43,7 @@ from sashimono.core.model.media import (
     PackedSpan,
     VideoStreamInfo,
 )
+from sashimono.core.model.note import DEFAULT_NOTE_COLOR, Note
 from sashimono.core.model.project import Blending, LayerMode, Project, ProjectSettings, Scene
 from sashimono.core.model.stroke import (
     LEGACY_BORDER_COLOR,
@@ -95,6 +99,7 @@ from sashimono.core.model.transcript import Transcript, TranscriptSegment, Word
 __all__ = [
     "CAMERA_KIND",
     "CAMERA_LAYERS",
+    "DEFAULT_NOTE_COLOR",
     "FILTER_KIND",
     "GROUP_AS_ONE",
     "GROUP_KIND",
@@ -108,6 +113,7 @@ __all__ = [
     "TRANSITION_KIND",
     "AnimatedValue",
     "AudioStreamInfo",
+    "Author",
     "Blending",
     "Clip",
     "ClipId",
@@ -123,6 +129,8 @@ __all__ = [
     "MediaDefaults",
     "MediaId",
     "MediaItem",
+    "Note",
+    "NoteId",
     "PackedSpan",
     "ParamValue",
     "PictureStage",
@@ -163,6 +171,7 @@ __all__ = [
     "new_effect_id",
     "new_group_id",
     "new_media_id",
+    "new_note_id",
     "new_scene_id",
     "new_segment_id",
     "new_stroke_id",

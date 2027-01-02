@@ -29,10 +29,12 @@ from sashimono.core.io.recovery import (
     trim_state,
 )
 from sashimono.core.io.serialize import (
+    AVIUTL2_FORMAT_VERSION,
     FORMAT_NAME,
     FORMAT_VERSION,
     LEGACY_SUFFIXES,
     NEWEST_FORMAT_VERSION,
+    NOTES_FORMAT_VERSION,
     SUFFIX,
     ProjectFileError,
     load_project,
@@ -51,10 +53,12 @@ from sashimono.core.io.subtitles import (
 )
 
 __all__ = [
+    "AVIUTL2_FORMAT_VERSION",
     "FORMAT_NAME",
     "FORMAT_VERSION",
     "LEGACY_SUFFIXES",
     "NEWEST_FORMAT_VERSION",
+    "NOTES_FORMAT_VERSION",
     "SUBTITLE_FILTER",
     "SUFFIX",
     "HeldLock",

@@ -646,6 +646,9 @@ class Preferences:
     #: 見て気付く サムネイルや波形に線が重なるのが目障りな人、クリップの真ん中を掴んで動かす
     #: つもりで線を掴んでしまう人は切れるようにする
     value_lines: bool = True
+    #: 目盛りの上にメモ（#690）の帯を出す 既定は出す 帯が見えていないと、動画に出ない覚え書きを
+    #: 置けることに気付けない 使わない人は切れば、その高さだけトラックが広く見える
+    note_strip: bool = True
     #: タイムラインで、これより細いクリップは名前・サムネイル・波形を描かず細い帯にする（画素）
     #: 細い帯には絵の平均の色と音の大きさだけを描く 既定は 24（名前の頭の 1 字が入る幅
     #: 今までの値） 細かく見たい人は 8 まで下げ、短いクリップが数千本あって描くのが重い
@@ -1514,6 +1517,7 @@ class PreferenceStore:
                 data.get("keyframe_drag"), KEYFRAME_DRAG_MODES, plain.keyframe_drag
             ),
             value_lines=_flag(data.get("value_lines"), plain.value_lines),
+            note_strip=_flag(data.get("note_strip"), plain.note_strip),
             detail_min_width=_detail_min_width(
                 data.get("detail_min_width"), plain.detail_min_width
             ),

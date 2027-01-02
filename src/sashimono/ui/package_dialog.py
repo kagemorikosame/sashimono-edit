@@ -107,6 +107,7 @@ class PackageExportDialog(QDialog):
         parent: QWidget | None = None,
         *,
         editing: tuple[str, ...] = (),
+        notes: int = 0,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(tr("持ち出し用に書き出す"))
@@ -193,6 +194,18 @@ class PackageExportDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(note)
+        if notes:
+            # 動画に出ない物なので、渡した相手に読めることに気付けない（#690）
+            noted = QLabel(
+                tr(
+                    "タイムラインのメモ {count} 個も入り、渡した相手が読める"
+                    "（AI に読ませないメモも） 見せたくないメモは先に消す",
+                    count=notes,
+                ),
+                self,
+            )
+            noted.setWordWrap(True)
+            layout.addWidget(noted)
         layout.addWidget(buttons)
 
     def target(self) -> Path:
