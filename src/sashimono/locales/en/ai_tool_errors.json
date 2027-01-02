@@ -11,6 +11,7 @@
     "効果音に使えるのは {seconds} 秒以下の音です": "Sound effects must be {seconds} s or shorter",
     "映像のある素材は効果音に使えません 音だけの素材を選んでください": "Media with video can't be used as sound effects. Choose audio-only media",
     "音の無い素材は効果音に使えません": "Media without audio can't be used as sound effects",
+    "{name} は {limit} フレームまでです": "{name} can be at most {limit} frames",
     "1 回に置ける目印は {MAX_MARKERS_PER_CALL} 個までです（{count} 個）": "Up to {MAX_MARKERS_PER_CALL} markers can be placed at once ({count})",
     "1 回に消せるメモは {limit} 個までです（{count} 個）": "Up to {limit} notes can be deleted at once ({count})",
     "1 回に置けるメモは {limit} 個までです（{count} 個）": "Up to {limit} notes can be placed at once ({count})",

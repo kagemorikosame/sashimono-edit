@@ -168,6 +168,10 @@ class TestReadAndWrite:
                 "add_notes",
                 {"notes": [{"frame": 0, "text": "a"}] * (MAX_TIMELINE_NOTES_PER_CALL + 1)},
             ),
+            # 秒へ直せない大きさ 置いた後で結果を組めずに落ちると、置けたのに失敗と伝わる
+            ("add_notes", {"notes": [{"frame": 10**400, "text": "a"}]}),
+            ("add_notes", {"notes": [{"frame": 0, "text": "a", "duration": 10**400}]}),
+            ("add_markers", {"markers": [{"frame": 10**400}]}),
             ("update_note", {"note_id": 3, "frame": 1}),
             ("delete_notes", {}),
             ("delete_notes", {"note_ids": []}),
@@ -379,6 +383,8 @@ class TestConsent:
         # 確かめの窓の下見に、読ませないメモは出ない（送らない物なので）
         assert SECRET not in str(seen[0].samples)
         assert "間が長い" in _plain(box["result"])
+        # 許した後に「伏せてある」と添えると、AI が読めた本文を伏せ字と取り違える
+        assert "伏せて" not in _plain(box["result"])
 
     def test_denying_in_the_window_masks_the_text(self, host: FakeHost) -> None:
         """壊れると、窓で「送らない」と答えたのに、下見のために作った結果がそのまま出る"""

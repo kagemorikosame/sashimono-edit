@@ -2805,6 +2805,12 @@ def _get_handoff(host: EditorHost, arguments: dict[str, Any]) -> object:
 MAX_MARKERS_PER_CALL = 200
 
 
+#: 目印とメモの位置と長さの上限（フレーム） 60 fps で 190 日ほど 上限が無いと、桁を間違えた
+#: 位置が置けた後で秒へ直せずに落ち、失敗と伝わった AI がもう 1 度置く 置かれた物は一覧も
+#: 読めなくする 位置と長さを足しても、画面が使う 32 ビットの整数に収まる大きさにしてある
+MAX_MARK_FRAME = 1_000_000_000
+
+
 def _marker_row(marker: Marker, rate: FrameRate) -> dict[str, Any]:
     return {
         "frame": marker.frame,
@@ -2828,6 +2834,11 @@ def _marker_frame(value: object, name: str) -> int:
                 name=name,
                 value=repr(value),
             )
+        )
+    if value > MAX_MARK_FRAME:
+        # 渡された値は文に入れない 桁が多すぎる整数は文字にする所でも落ちる
+        raise ToolError(
+            fill_later("{name} は {limit} フレームまでです", name=name, limit=MAX_MARK_FRAME)
         )
     return value
 
