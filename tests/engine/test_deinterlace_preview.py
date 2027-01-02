@@ -81,6 +81,17 @@ def gl_context() -> Iterator[OffscreenGLContext]:
     context.release()
 
 
+def _gl_error(code: int) -> Exception:
+    """GL の失敗を作る
+
+    PyOpenGL の版によって :class:`GLError` に型が無く、直に呼ぶと古い版を入れる CI の mypy だけが
+    落ちる 型の無い物として 1 か所で呼ぶ
+    """
+    make: Any = GLError
+    error: Exception = make(code)
+    return error
+
+
 def _write(path: Path, pixels: np.ndarray) -> MediaItem:
     from PySide6.QtGui import QImage
 
@@ -500,7 +511,7 @@ def test_a_full_gpu_still_shows_the_preview(
         if (self.width, self.height) == (320, 176):
             taken += 1
             if taken > allowed:
-                raise GLError(GL.GL_OUT_OF_MEMORY)
+                raise _gl_error(GL.GL_OUT_OF_MEMORY)
         real_build(self)
         alive.add(id(self))
 
@@ -581,7 +592,7 @@ def test_a_failed_effect_processor_releases_its_compositor(
         real_release(self)
 
     def failing(self: EffectProcessor, *_: object) -> None:
-        raise GLError(GL.GL_OUT_OF_MEMORY)
+        raise _gl_error(GL.GL_OUT_OF_MEMORY)
 
     with monkeypatch.context() as patch:
         patch.setattr(Compositor, "__init__", init)
@@ -601,7 +612,7 @@ def test_other_gl_errors_are_not_hidden(
 
     def broken(self: FrameRenderer, *args: Any, **kwargs: Any) -> None:
         if self._scale == (1.0, 1.0):
-            raise GLError(GL.GL_INVALID_OPERATION)
+            raise _gl_error(GL.GL_INVALID_OPERATION)
         real(self, *args, **kwargs)
 
     renderer = FrameRenderer(
