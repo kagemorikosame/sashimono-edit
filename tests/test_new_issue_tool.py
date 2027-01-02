@@ -631,6 +631,11 @@ def test_agent_rules_ask_for_both_languages_in_the_wiki(name: str) -> None:
     # 1 つにだけ書くと、それを読まないエージェントが日本語だけのページを足し、
     # 英語で使う人が操作を調べられない
     heading = "Wiki のページは日本語と英語の両方を用意する"
-    assert heading in (ROOT / name).read_text(encoding="utf-8")
+    text = (ROOT / name).read_text(encoding="utf-8")
+    assert heading in text
+    # 節の名前は案内の行にも入っているので、それだけを見ると決まりの本文が消えても通る
+    assert "Wiki にページや節を足すときは、日本語と英語の両方を同じ時に用意する" in text
+    assert "英語版のあるページは両方を一緒に直す" in text
+    assert "終わりの条件に「日本語と英語の両方がある」を入れる" in text
     # 案内する先の節の名前を変えたら、案内も直す
     assert heading in (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
