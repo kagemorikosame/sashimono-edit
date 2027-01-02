@@ -3569,7 +3569,9 @@ mod os {
             descriptor: before,
             dacl: before_dacl,
         };
-        inherit_from(opened, source, before_dacl)?;
+        // 今の利用者だけに絞った物を名前で開けるか 開けなければ、この PC の SID の効かない共有
+        let known = readable(source);
+        inherit_from(opened, source, before_dacl, known)?;
         Ok(Some(before))
     }
 
@@ -3608,7 +3610,12 @@ mod os {
         .is_ok()
     }
 
-    fn inherit_from(opened: RawHandle, source: &Path, before_dacl: *mut c_void) -> io::Result<()> {
+    fn inherit_from(
+        opened: RawHandle,
+        source: &Path,
+        before_dacl: *mut c_void,
+        known: bool,
+    ) -> io::Result<()> {
         // 空の ACL（版・大きさ 8・許しの数 0） 4 バイトに揃えた入れ物に置く
         let empty: [u32; 2] = [u32::from(ACL_REVISION) | (8 << 16), 0];
         // SAFETY: empty は形の正しい空の ACL で、呼ぶ間生きている
@@ -3630,7 +3637,16 @@ mod os {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
         if entries_of(opened)? > 0 {
-            return Ok(());
+            if known || readable(source) {
+                return Ok(());
+            }
+            // この PC の SID が効かない共有で、棚が受け継がせる許しに置く本人の読む分も無い 置くと、
+            // 本人が開いて戻せない控えが世代になり、置けたと見て既定の置き場へも控えない（#695 の
+            // CodeRabbit） 絞った許しへ戻して断る
+            // SID の効く所（NTFS など）では断らない 保存する人に読む許しの無い棚へも置き、戻す人が
+            // 見る棚に直前の版を残す決まり（#653）のまま
+            protect_again(opened, before_dacl);
+            return Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED));
         }
         // 棚が中の物へ何も受け継がせない 受け継ぐ形のままでは誰も読めない物になる 前の作り方
         // （棚へじかに作った時）と同じ、作った人のトークンの既定の許し（普通は作った人と SYSTEM
@@ -3660,6 +3676,13 @@ mod os {
                 }
             }
         }
+        protect_again(opened, before_dacl);
+        Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED))
+    }
+
+    /// 当て直せなかった物を、受け継がない元の DACL へ戻す 呼ぶ側はすぐに消すので、戻せなくても
+    /// 止めない（消えるまでの間に開ける人を狭めるだけ）
+    fn protect_again(opened: RawHandle, before_dacl: *mut c_void) {
         // SAFETY: before_dacl は呼ぶ側が生かしている元の記述子の中の ACL
         unsafe {
             SetSecurityInfo(
@@ -3672,7 +3695,6 @@ mod os {
                 std::ptr::null(),
             )
         };
-        Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED))
     }
 
     /// 開いた物の DACL の許しの数 DACL が無ければ 0

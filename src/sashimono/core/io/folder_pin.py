@@ -528,9 +528,15 @@ class Folder:
         made = self._made.get(name)
         if made is not None:
             copied = os.dup(made)
-            # 読み書きの位置は書いた手と共有で、書き終えた所にある
-            os.lseek(copied, 0, os.SEEK_SET)
-            return os.fdopen(copied, "rb")
+            try:
+                # 読み書きの位置は書いた手と共有で、書き終えた所にある
+                os.lseek(copied, 0, os.SEEK_SET)
+                return os.fdopen(copied, "rb")
+            except BaseException:
+                # 渡し終えるまでは誰も閉じない 開いたまま残すと、消した一時の控えが棚に残る
+                with contextlib.suppress(OSError):
+                    os.close(copied)
+                raise
         number = native.safe_io_open_read(self._handle, str(self.path), name)
         return os.fdopen(number, "rb")
 

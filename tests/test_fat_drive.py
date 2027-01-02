@@ -310,6 +310,21 @@ class TestAShelfWhereOnlyTheMakingHandleWorks:
                 backup_before_save(target, root)
         assert list(shelf.iterdir()) == []
 
+    @pytest.mark.parametrize("by_hand", [True, False])
+    def test_a_backup_its_maker_cannot_read_is_refused(
+        self, shelf: Path, tmp_path: Path, by_hand: bool
+    ) -> None:
+        # 読む分の無い許しだけを受け継がせる共有に置くと、本人が開いて戻せない控えが世代に溜まり、
+        # 呼ぶ側は置けたと見て既定の置き場へも控えない（#695 の CodeRabbit）
+        _put_dacl(shelf, "D:P(A;;0x1f01bf;;;OW)(A;OIIO;0x110116;;;WD)")
+        target, root = tmp_path / "作品.sme", tmp_path / "置き場"
+        with pytest.raises(PermissionError):
+            if by_hand:
+                _back_up_by_hand(target, root)
+            else:
+                backup_before_save(target, root)
+        assert list(shelf.iterdir()) == []
+
     @staticmethod
     def _access(number: int) -> bytes:
         """開いた物の許し 受け継ぎを計算済みの印（SE_DACL_AUTO_INHERITED）は、許しを当てるたびに
@@ -343,6 +358,39 @@ class TestAShelfWhereOnlyTheMakingHandleWorks:
 
 @_WINDOWS_ONLY
 class TestTheMakingHandleOnWindows:
+    def test_a_shelf_its_saver_cannot_read_still_gets_a_backup(self, tmp_path: Path) -> None:
+        # NTFS の棚が保存する人に読む許しを渡さなくても置く 共有のための断り方（上の試験）を
+        # ここまで広げると、戻す人が別の人の棚に直前の版が残らない（#653 の CodeRabbit）
+        target, root = tmp_path / "作品.sme", tmp_path / "置き場"
+        save_project(Project.create(), target)
+        shelf = backup_folder(target, root)
+        shelf.mkdir(parents=True)
+        # 中の物へは、書く・消す許しだけを受け継がせる
+        _put_dacl(shelf, "D:P(A;;FA;;;OW)(A;OIIO;0x110116;;;WD)")
+        made = _back_up_by_hand(target, root)
+        assert made is not None
+        assert [item.name for item in shelf.iterdir()] == [made.path.name]
+        assert made.path.stat().st_size == target.stat().st_size
+        with pytest.raises(PermissionError):
+            made.path.read_bytes()
+
+    def test_a_failed_reading_closes_its_copy_of_the_handle(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 写した手が開いたまま残ると、消した一時の控えが消えずに棚に残り、同じ失敗のたびに手が溜まる
+        def refuse(*_args: object) -> int:
+            raise OSError("先頭へ戻せない")
+
+        with folder_of(tmp_path, steady=True) as held:
+            with held.create_unshared("仮.copying", "仮.private") as writer:
+                writer.write(b"data")
+            with monkeypatch.context() as patch:
+                patch.setattr(os, "lseek", refuse)
+                with pytest.raises(OSError, match="先頭へ戻せない"):
+                    held.open_read("仮.copying")
+            held.unlink("仮.copying")
+            assert list(tmp_path.iterdir()) == []
+
     def test_a_failed_placing_leaves_nothing_behind(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
