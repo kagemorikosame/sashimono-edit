@@ -624,3 +624,13 @@ def test_agent_rules_point_to_the_tool(name: str) -> None:
     text = (ROOT / name).read_text(encoding="utf-8")
     assert "tools\\new_issue.py" in text
     assert "docs/issue-templates/" in text
+
+
+@pytest.mark.parametrize("name", ["CLAUDE.md", "AGENTS.md", ".cursor/rules/sashimono.mdc"])
+def test_agent_rules_ask_for_both_languages_in_the_wiki(name: str) -> None:
+    # 1 つにだけ書くと、それを読まないエージェントが日本語だけのページを足し、
+    # 英語で使う人が操作を調べられない
+    heading = "Wiki のページは日本語と英語の両方を用意する"
+    assert heading in (ROOT / name).read_text(encoding="utf-8")
+    # 案内する先の節の名前を変えたら、案内も直す
+    assert heading in (ROOT / "docs" / "development.md").read_text(encoding="utf-8")

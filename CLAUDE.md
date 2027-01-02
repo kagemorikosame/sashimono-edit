@@ -64,6 +64,12 @@ Issue は白紙から `gh issue create` で作らず、`docs/issue-templates/` �
 `.github/ISSUE_TEMPLATE/` に雛形を置かない（使う人が Discussions を通らずに Issue を作れてしまう）
 詳しくは [docs/development.md](docs/development.md) の「Issue の書き方」
 
+## Wiki のページ
+
+Wiki にページや節を足すときは、日本語と英語の両方を同じ時に用意する 英語版のあるページは両方を一緒に直す
+Wiki に足す Issue には、終わりの条件に「日本語と英語の両方がある」を入れる
+詳しくは [docs/development.md](docs/development.md) の「Wiki のページは日本語と英語の両方を用意する」
+
 ## 覚えておくと早いこと
 
 - 版の出どころは `src/sashimono/__init__.py` の `__version__` 1 か所だけ
